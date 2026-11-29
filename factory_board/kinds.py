@@ -811,6 +811,63 @@ class Live(_Model):
         return self
 
 
+class Capability(StrEnum):
+    """What a stage's role may be given and a run did not have. A fixed list, so the wants
+    of many runs can be counted."""
+
+    # Metrics and logs: the Grafana MCP (Prometheus, Loki).
+    METRICS = "metrics"
+    # A library's or a tool's current documentation (context7).
+    LIBRARY_DOCS = "library-docs"
+    # A web search or a fetched page: an upstream changelog, a bug report.
+    WEB = "web"
+    # Running the repository's own code: its tests, a script, a build.
+    RUN_CODE = "run-code"
+    # Rendering without running: `kubectl kustomize`, `terraform fmt` or `validate`.
+    RENDER = "render"
+    # Reading the live cluster, for a stage that has no kubectl.
+    CLUSTER = "cluster"
+    # A read of the music library (music-mcp's read tier).
+    MUSIC = "music"
+    # The clone of a repository other than the item's own.
+    OTHER_REPOS = "other-repos"
+    # A read-only subagent, to search widely without filling the run's own context.
+    SUBAGENTS = "subagents"
+    # A GitHub read or write the role's rules or the run's token refused.
+    GITHUB = "github"
+    OTHER = "other"
+
+
+class WantEffect(StrEnum):
+    # The run could not do part of its work, or guessed: the result is worse for it.
+    BLOCKED = "blocked"
+    # The run found another way, at a cost in time or turns.
+    SLOWER = "slower"
+
+
+# Why a run wanted a capability. One line, shorter than other prose.
+Why = Annotated[str, StringConstraints(min_length=1, max_length=300), AfterValidator(_one_line)]
+
+
+class Want(_Model):
+    """One capability a run did not have and would have used. It grants nothing: the
+    operator reads the count over many runs and decides what a role gets."""
+
+    capability: Capability
+    effect: WantEffect
+    why: Why
+
+
+def _wants_differ(wanted: tuple[Want, ...]) -> tuple[Want, ...]:
+    if len({want.capability for want in wanted}) != len(wanted):
+        raise ValueError("a capability is wanted twice")
+    return wanted
+
+
+# On every stage's close: at most five, each capability once.
+Wanted = Annotated[tuple[Want, ...], Field(default=(), max_length=5), AfterValidator(_wants_differ)]
+
+
 class DeployCheckResult(_Model):
     """A deploy-check run's close. A change that is not live yet is no result: the run
     releases its claim until a later time instead."""
@@ -821,6 +878,8 @@ class DeployCheckResult(_Model):
     live: Live | None = None
     # What was found, in a line.
     summary: Prose
+    # What the run did not have and would have used.
+    wanted: Wanted
     # Where to look: a log query, a pod, an Application, an alert. Pointers, not quotes.
     evidence: tuple[Prose, ...] = Field(min_length=1, max_length=10)
     # For `stuck` only: the decision item the run wrote for the operator.
@@ -870,6 +929,8 @@ class ReviewResult(_Model):
     block: BlockClass | None = None
     # The reason, in a line. The status's description is cut from it.
     summary: Prose
+    # What the run did not have and would have used.
+    wanted: Wanted
     # Every check of the list, once each.
     checks: tuple[Checked, ...] = Field(min_length=len(ReviewCheck), max_length=len(ReviewCheck))
     # The PR comment the run wrote with the checklist result.
@@ -995,6 +1056,8 @@ class AssessResult(_Model):
     outcome: AssessOutcome
     # The reason, in a line.
     summary: Prose
+    # What the run did not have and would have used.
+    wanted: Wanted
     # A row per done-when item. None for an issue that names no done-when.
     done_when: tuple[DoneWhen, ...] = Field(default=(), max_length=30)
     # Every check of the rubric, once each.
@@ -1062,6 +1125,8 @@ class WorkResult(_Model):
     outcome: WorkOutcome
     # What was done, or why not, in a line.
     summary: Prose
+    # What the run did not have and would have used.
+    wanted: Wanted
     # The PR the run worked on. Needed for `ready`.
     pr: PullRequest | None = None
     # For `ready` only: the commit the run marked ready, with green checks.

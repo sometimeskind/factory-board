@@ -27,6 +27,7 @@ board = test_server.board
 PR = {"repo": REPO, "number": 202}
 READY: dict[str, Any] = {
     "kind": "work",
+    "wanted": [],
     "outcome": "ready",
     "summary": "The press config is moved.",
     "pr": PR,
