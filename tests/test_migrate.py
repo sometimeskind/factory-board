@@ -216,6 +216,7 @@ def test_0014_applies_on_a_database_at_0013(
         "0014_result_refused",
         "0015_urgent_failed_run_decision",
         "0016_assess_run",
+        "0017_work_run",
     ]
     with as_tier(app_url, DISPATCHER) as tier:
         tier.execute(

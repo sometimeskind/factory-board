@@ -203,7 +203,7 @@ class CheckOutcome(StrEnum):
 class AssessOutcome(StrEnum):
     """What an assess run decided for its issue."""
 
-    # The issue fits one PR per repo and passes the rubric: the run wrote the `work` item.
+    # The issue fits a few PRs in one repo and passes the rubric: the run wrote the `work` item.
     WORK = "work"
     # A step or a decision is the operator's: the run wrote the items.
     OPERATOR = "operator"
@@ -215,6 +215,17 @@ class AssessOutcome(StrEnum):
     PLAN = "plan"
     # Open items already cover the issue: nothing was written.
     NONE = "none"
+
+
+class WorkOutcome(StrEnum):
+    """How a work run ended."""
+
+    # The PR is ready for review, with green checks on its head.
+    READY = "ready"
+    # The run could not finish: `summary` says why. Nothing is asked of the operator.
+    GAVE_UP = "gave-up"
+    # A choice the issue does not make: the run wrote a `decision` item.
+    FORK = "fork"
 
 
 class DoneWhenState(StrEnum):
@@ -907,19 +918,29 @@ RepoPath = Annotated[
 ]
 
 
+# How many PRs one issue's work may take, one after the other.
+MAX_WORK_PULL_REQUESTS = 3
+
+
 class IssueWork(_Model):
-    """The `work` item an assess run writes for its issue: one PR in one repo. It is no
-    member of StageItem: only an assess run writes one, with write_work_item, and the
-    continuation item (`Work`) stays the reconciler's."""
+    """The `work` item of an issue: its next PR, in one repo. It is no member of StageItem.
+    An assess run writes the first, with write_work_item. When a PR whose work run said
+    `more` is live and healthy, the board writes the next from the one before (`follows`),
+    so one agent takes the issue from its first PR to its last. The continuation item
+    (`Work`), for a PR that goes back to work, stays the reconciler's."""
 
     kind: Literal["work"] = "work"
     issue: Ticket
-    # The repo the PR goes in.
+    # The repo the PRs go in.
     repo: Repo
-    # The files the fix will touch, as far as assess could tell.
+    # The files the work will touch, as far as assess could tell.
     files: tuple[RepoPath, ...] = Field(min_length=1, max_length=30)
     # For a fix forward: where the fault shows. Pointers, not quotes.
     evidence: tuple[Prose, ...] = Field(default=(), max_length=10)
+    # How many PRs assess expects the issue to take.
+    pull_requests: int = Field(default=1, ge=1, le=MAX_WORK_PULL_REQUESTS)
+    # On an item the board wrote: the issue's PR that went live before this one.
+    follows: PullRequest | None = None
 
     @model_validator(mode="after")
     def _files_differ(self) -> Self:
@@ -1027,16 +1048,61 @@ class AssessResult(_Model):
         return self
 
 
+# A stage's note, proposed by a run: shorter than other prose, one a run.
+Note = Annotated[str, StringConstraints(min_length=1, max_length=300), AfterValidator(_one_line)]
+
+
+class WorkResult(_Model):
+    """A work run's close, for an issue's `work` item and for a PR's continuation item.
+    The PR is the unit of review and of deploy: what follows a `ready` close is the
+    reconciler's (the `review` item) and, once the PR is live and healthy, the board's
+    (the issue's next `work` item when `more`, the `assess` item otherwise)."""
+
+    kind: Literal["work"] = "work"
+    outcome: WorkOutcome
+    # What was done, or why not, in a line.
+    summary: Prose
+    # The PR the run worked on. Needed for `ready`.
+    pr: PullRequest | None = None
+    # For `ready` only: the commit the run marked ready, with green checks.
+    head_sha: HeadSha | None = None
+    # For `ready` only: the issue needs another PR after this one is live.
+    more: bool = False
+    # For `fork` only: the decision item the run wrote for the operator.
+    decision: ItemRef | None = None
+    # What the next run of this stage should know, if anything: at most one a run.
+    note: Note | None = None
+
+    @model_validator(mode="after")
+    def _fields_fit_the_outcome(self) -> Self:
+        ready = self.outcome is WorkOutcome.READY
+        if ready and (self.pr is None or self.head_sha is None):
+            raise ValueError("ready needs `pr` and `head_sha`: the PR and the commit marked ready")
+        if not ready and self.head_sha is not None:
+            raise ValueError("`head_sha` is for the outcome ready only")
+        if not ready and self.more:
+            raise ValueError("`more` is for the outcome ready only")
+        fork = self.outcome is WorkOutcome.FORK
+        if fork and self.decision is None:
+            raise ValueError("fork needs `decision`: the decision item written for it")
+        if not fork and self.decision is not None:
+            raise ValueError("`decision` is for the outcome fork only")
+        return self
+
+
 # Not discriminated by `kind`: a run's close may leave `kind` out. Each model forbids a
 # field it does not know and needs one the others lack, so one fits at most. close_my_item
 # then holds the result to the run's own stage.
-StageResult = DeployCheckResult | ReviewResult | AssessResult
+StageResult = DeployCheckResult | ReviewResult | AssessResult | WorkResult
 
 # A stage's result model. A stage that is not here has no run's close yet.
-STAGE_RESULTS: dict[str, type[DeployCheckResult] | type[ReviewResult] | type[AssessResult]] = {
+STAGE_RESULTS: dict[
+    str, type[DeployCheckResult] | type[ReviewResult] | type[AssessResult] | type[WorkResult]
+] = {
     StageKind.DEPLOY_CHECK.value: DeployCheckResult,
     StageKind.REVIEW.value: ReviewResult,
     StageKind.ASSESS.value: AssessResult,
+    StageKind.WORK.value: WorkResult,
 }
 
 # The operator kinds a stage's run may write. A stage that is not here writes none. An
@@ -1047,6 +1113,8 @@ RUN_CREATES: dict[str, frozenset[str]] = {
     StageKind.DEPLOY_CHECK.value: frozenset({OperatorKind.DECISION.value}),
     StageKind.REVIEW.value: frozenset({OperatorKind.DECISION.value}),
     StageKind.ASSESS.value: frozenset({OperatorKind.DECISION.value, OperatorKind.SESSION.value}),
+    # A work run reads issue and PR text too: the same rule as assess, and no `session`.
+    StageKind.WORK.value: frozenset({OperatorKind.DECISION.value}),
 }
 
 # How far ahead an assess run's `wait` may set the issue's next assess item.

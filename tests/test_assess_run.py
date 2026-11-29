@@ -181,6 +181,8 @@ async def test_an_assess_run_writes_its_issue_s_work_item_and_closes_with_it(
         "repo": REPO,
         "files": FILES,
         "evidence": ["the widgets Application"],
+        "pull_requests": 1,
+        "follows": None,
     }
     # A second write answers with the open one.
     again = await board.call(run, "write_work_item", repo=REPO, files=["other.md"])
