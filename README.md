@@ -255,6 +255,14 @@ A stage's run has four tools, and none takes an item's ID: the token says which 
 run holds.
 
 - `my_item` reads that item, as `get_item` shows it. A run reads no other item.
+- Every stage's result takes an optional `wanted`: at most five entries, each a
+  `capability` off a fixed list (`Capability` in `factory_board/kinds.py`: `metrics`,
+  `library-docs`, `web`, `run-code`, `render`, `cluster`, `music`, `other-repos`,
+  `subagents`, `github`, `other`), an `effect` (`blocked`: the result is worse for the lack;
+  `slower`: the run found another way) and a one-line `why`. Roles start with few tools,
+  and this is how a run says which one it needed. It grants nothing and the board does
+  nothing with it: the orchestrator logs it per run, and the operator decides what a role
+  gets.
 - `close_my_item` closes it as done, with the stage's result fields as the item's `result`.
   It is the run's last act. The fields are a model per stage (`STAGE_RESULTS` in
   `factory_board/kinds.py`); a stage without one can't close yet. `deploy-check`,

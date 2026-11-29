@@ -45,6 +45,7 @@ MET = UNMET | {"state": "met"}
 NOT_YET = UNMET | {"state": "cannot-judge"}
 NONE: dict[str, Any] = {
     "kind": "assess",
+    "wanted": [],
     "outcome": "none",
     "summary": "An open work item covers the issue.",
     "done_when": [UNMET],

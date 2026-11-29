@@ -94,7 +94,7 @@ def later(minutes: int = 30) -> str:
 
 def test_a_deploy_check_result_names_what_was_live() -> None:
     parsed = DeployCheckResult.model_validate(RESULT)
-    assert parsed.model_dump(mode="json") == RESULT | {"decision": None}
+    assert parsed.model_dump(mode="json") == RESULT | {"decision": None, "wanted": []}
     by_image = RESULT | {
         "outcome": "unhealthy",
         "live": {"by": "image", "on": "widgets/press", "value": "ghcr.io/example/press:sha-abc"},
@@ -134,6 +134,7 @@ def test_a_result_that_does_not_fit_is_refused(result: dict[str, Any], message: 
 
 PASSED: dict[str, Any] = {
     "kind": "review",
+    "wanted": [],
     "verdict": "pass",
     "block": None,
     "summary": "The diff does what the issue asks.",
@@ -265,7 +266,7 @@ async def test_a_run_closes_its_item_with_the_result_and_its_token_dies(
     assert closed["status"] == "closed"
     item = closed["item"]
     assert (item["open"], item["resolution"]) == (False, "done")
-    assert item["result"] == RESULT | {"decision": None}
+    assert item["result"] == RESULT | {"decision": None, "wanted": []}
     assert await store.run_for_token(token) is None
     shown = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
     assert [(c["run"], c["ending"]) for c in shown["claims"]] == [(RUN_ID, "closed")]
