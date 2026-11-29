@@ -358,8 +358,8 @@ async def test_a_run_writes_only_the_kinds_its_stage_may(board: Board) -> None:
     with pytest.raises(ToolError, match="a deploy-check run writes decision items, not a manual"):
         await board.call(run, "create_item", item=MANUAL)
     worker, _, _ = await running(board, WORK, "20260101-work-01")
-    with pytest.raises(ToolError, match="a work run writes no items, not a decision item"):
-        await board.call(worker, "create_item", item=DECISION)
+    with pytest.raises(ToolError, match="a work run writes decision items, not a manual"):
+        await board.call(worker, "create_item", item=MANUAL)
     assert (await board.call(AS_OPERATOR, "list_items"))["items"] == []
     # A session's create is as it was.
     assert (await board.call(AS_SESSION, "create_item", item=MANUAL))["status"] == "created"
@@ -396,9 +396,9 @@ async def test_a_deploy_check_that_is_not_live_is_released_until_later(
         await board.call(run, "close_my_item", result=RESULT)
 
 
-async def test_a_stage_without_result_fields_neither_closes_nor_releases(board: Board) -> None:
+async def test_a_work_run_closes_with_its_own_result_and_never_releases(board: Board) -> None:
     worker, item_id, _ = await running(board, WORK, "20260101-work-01")
-    with pytest.raises(ToolError, match="no result fields for a work run yet"):
+    with pytest.raises(ToolError, match="a work run closes with a work result"):
         await board.call(worker, "close_my_item", result=RESULT)
     with pytest.raises(ToolError, match="a work run does not release its item"):
         await board.call(worker, "release_my_item", reason="not-live", not_before=later())

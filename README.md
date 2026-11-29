@@ -293,6 +293,18 @@ run holds.
   | `wait` | For `wait` only: `not_before` (ahead, at most 90 days) and `note`. The board writes the issue's next `assess` item from it, in the close's transaction (`migrations/0016_assess_run.sql`): reason `dated`, the note in its fields. When a wake waited on the held item, the item that wake wrote takes the reason and the note and stays due now |
   | `comment` | For `close` only: the ID of the comment the issue was closed with |
 
+  A work run's, for an issue's `work` item and for a PR's continuation item.
+
+  | Field | Holds |
+  |---|---|
+  | `outcome` | `ready` (the PR is marked ready, with green checks), `gave-up` or `fork` |
+  | `summary` | What was done, or why not, in a line |
+  | `pr` | The PR the run worked on. `ready` needs it |
+  | `head_sha` | For `ready` only: the commit the run marked ready |
+  | `more` | For `ready` only: the issue needs another PR once this one is live. The board then writes the issue's next `work` item itself ([The issue's next work item](#what-the-board-does-by-itself)) |
+  | `decision` | For `fork` only: the `decision` item the run wrote. The board checks that this run wrote it |
+  | `note` | Optional, one line of at most 300 characters: what the stage's next runs should know |
+
 - `release_my_item` gives the item back with a reason the stage may give (`RUN_RELEASES`).
   A `deploy-check` whose change is not live yet releases with `not-live` and a `not_before`,
   at most a day ahead. The other reasons are the dispatcher's. A release ends the run too.
@@ -300,7 +312,8 @@ run holds.
   (`RUN_CREATES`): a `deploy-check` run a `decision`, for a change that is stuck, and a
   `review` run a `decision`, for a block it escalates, and an `assess` run a `decision`
   or a `session`: it reads issue text, so it writes no item whose command the operator
-  would run, and proposes a step for the operator's hands inside a `decision`. The item
+  would run, and proposes a step for the operator's hands inside a `decision`. A `work`
+  run writes a `decision`, for a fork, under the same rule. The item
   is the run's (`created_by`, `created_run`) and the operator holds it.
 - This is checked in the server. In the database a run is an agent like a session: it may
   close the item it holds while its claim runs, and insert items as itself, but only items
@@ -312,8 +325,8 @@ run holds.
 - An assess run has two more tools. `my_issue_items` reads every item about its issue,
   open and closed, each with the operator's replies: the items whose subject is the issue,
   and the operator's PR and keyed items that name it as their ticket; the newest 50.
-  `write_work_item(repo, files, evidence)` writes the issue's `work` item (`IssueWork`:
-  one PR in one repo), with the `input_hash` of the run's own item, so a claim under
+  `write_work_item(repo, files, evidence, pull_requests)` writes the issue's `work` item
+  (`IssueWork`: its PRs, one to three, in one repo), with the `input_hash` of the run's own item, so a claim under
   another hash closes it as stale. An open one is returned in its place. The board refuses
   a fourth since the operator last acted on the issue (`BRD04`); the run then writes a
   `decision` item and closes as `operator`.
@@ -383,12 +396,25 @@ tier reads the table and none writes it.
 issue since the operator last acted on it (SQLSTATE `BRD04`; the store raises
 `FixForwardLimit`). The view `fix_forward` has the count per issue.
 
-- Counted: a `work` item about the issue, created by a `run:` identity, however it closed.
+- Counted: a `work` item about the issue, created by a `run:` identity or by the board
+  (the next item, below), however it closed.
 - Not counted: a continuation item (about its PR, written by the reconciler) and a
   session's `work` item.
 - Writing the `work` item that is still open again is not a fourth: the open one stands.
-- No run can write an item over HTTP yet, so today the rule is reachable in the database
-  and through the store only.
+
+**The issue's next work item** (`migrations/0017_work_run.sql`). One agent takes an issue
+from its first PR to its last; a PR stays the unit of review and of deploy. When the last
+open `deploy-check` that names an issue closes healthy, and the last work run on that PR
+closed as `ready` with `more`, the board writes the issue's next `work` item and does not
+wake assess.
+
+- The item is made from the issue's newest `work` item: its fields, with `follows` naming
+  the PR that went live, and its `input_hash`, so a changed issue still closes it as stale
+  at the claim. It is held by nobody and created by `process:board`.
+- Assess is woken as before when the run did not say `more`, when a check of the round
+  found the change unhealthy, when no work run closed on the PR, and at the limit of
+  three: a fourth PR is a `decision` item, which only assess writes.
+- An open `work` item on the issue is the next one: nothing is written beside it.
 
 - `done`, `answer` and `defer` work on an item a person holds. `reply` closes such an item
   as replied; on an item someone else holds it attaches the reply and leaves it open.
