@@ -58,6 +58,7 @@ from factory_board.kinds import (
     StageResult,
     SubjectType,
     Ticket,
+    WorkResult,
     parse_operator_item,
 )
 from factory_board.kinds import Subject as KindSubject
@@ -1300,7 +1301,22 @@ def build_server(
                 raise ToolError(f"{a} {own.stage} run closes with {a} {own.stage} result")
             if isinstance(result, AssessResult):
                 await assess_names_its_own(identity, own, result)
-            elif result.decision is not None:
+            if isinstance(result, WorkResult) and result.pr is not None:
+                # The PR is the run's own word, and the board acts on it later (the
+                # issue's next work item): hold it to the item the run holds.
+                held = await store.get_item(identity.caller, own.item_id)
+                subject = held.subject
+                named = (result.pr.repo, str(result.pr.number))
+                if subject is not None and subject.type == SubjectType.PR.value:
+                    if named != (subject.repo, subject.ref):
+                        raise ToolError(
+                            f"`pr` is the PR this item is about: {subject.repo}#{subject.ref}"
+                        )
+                elif result.pr.repo != held.fields.get("repo"):
+                    raise ToolError(
+                        f"`pr` is a PR in the work item's repo, {held.fields.get('repo')}"
+                    )
+            if not isinstance(result, AssessResult) and result.decision is not None:
                 decision = await store.get_item(identity.caller, result.decision)
                 if decision.kind != "decision" or decision.created_by != identity.caller.identity:
                     raise ToolError(f"item {result.decision} is not a decision item this run wrote")

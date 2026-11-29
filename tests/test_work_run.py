@@ -13,6 +13,7 @@ import pytest
 import test_server
 from fastmcp.exceptions import ToolError
 from helpers import REPO, SHA_A
+from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 from test_assess_run import FILES, NONE, assessing, pipeline
 from test_run_tools import DEPLOY_CHECK, as_run, running
@@ -134,8 +135,18 @@ async def test_a_work_run_closes_with_its_pr(board: Board) -> None:
 async def test_a_continuation_item_s_run_closes_with_a_work_result_too(board: Board) -> None:
     item_id = await staged(board, WORK)
     run, _ = await taken(board, item_id, 2)
+    # The PR is the item's own.
+    with pytest.raises(ToolError, match=f"`pr` is the PR this item is about: {REPO}#203"):
+        await board.call(run, "close_my_item", result=READY)
     result = READY | {"pr": {"repo": REPO, "number": 203}}
     assert (await board.call(run, "close_my_item", result=result))["status"] == "closed"
+
+
+async def test_an_issue_s_work_run_names_a_pr_in_the_item_s_repo(board: Board) -> None:
+    run, _ = await working(board)
+    elsewhere = READY | {"pr": {"repo": "example/other", "number": 202}}
+    with pytest.raises(ToolError, match=f"`pr` is a PR in the work item's repo, {REPO}"):
+        await board.call(run, "close_my_item", result=elsewhere)
 
 
 async def test_a_fork_names_a_decision_item_the_run_wrote(board: Board) -> None:
@@ -217,6 +228,35 @@ async def test_the_last_work_run_on_the_pr_is_the_one_that_counts(board: Board) 
     # The PR went back to work (a review block), and that run no longer says more.
     again, _ = await taken(board, await staged(board, WORK | {"number": 202}), 2)
     await board.call(again, "close_my_item", result=READY)
+    await live(board)
+    assert await open_items(board) == [("assess", "process:board")]
+
+
+async def test_a_run_on_another_issue_can_t_speak_for_this_one(board: Board, conn: Any) -> None:
+    # Issue 101 has had its work item, and its PR 202 was closed on without `more`.
+    run, _ = await working(board)
+    await board.call(run, "close_my_item", result=READY)
+    # A run that held another issue's work item names 202 with `more`, later.
+    conn.execute(
+        """
+        INSERT INTO items (id, assignee, subject_repo, subject_type, subject_ref, kind, fields,
+                           created_by, closed_at, resolution, result)
+        VALUES ('zzzzzzzz', 'work', %s, 'issue', '999', 'work', %s, 'run:20260101-assess-09',
+                now() + interval '1 minute', 'done', %s)
+        """,
+        (
+            REPO,
+            Jsonb(
+                {
+                    "kind": "work",
+                    "issue": {"repo": REPO, "number": 999},
+                    "repo": REPO,
+                    "files": FILES,
+                }
+            ),
+            Jsonb(MORE),
+        ),
+    )
     await live(board)
     assert await open_items(board) == [("assess", "process:board")]
 

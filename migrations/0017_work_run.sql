@@ -35,7 +35,9 @@ CREATE OR REPLACE VIEW fix_forward WITH (security_invoker = true) AS
 -- woken: the next `work` item was written, or one is open already.
 --
 -- It is written when all of these hold:
---   - the last work run that closed on the check's PR closed as `ready` with `more`;
+--   - the last work run that closed on the check's PR closed as `ready` with `more`. Only
+--     a run that held this issue's `work` item or the PR's continuation item counts: the
+--     PR in a close is the run's own word, and a run on another issue can't speak here;
 --   - the issue has had a `work` item (the newest is the one the new item is made from: its
 --     fields, with `follows` naming the PR that went live, and the hash it was assessed
 --     under, so a changed issue still closes the new item as stale at the claim);
@@ -69,6 +71,20 @@ BEGIN
       AND w.resolution = 'done'
       AND w.result #>> '{pr,repo}' = deploy_check.subject_repo
       AND w.result #>> '{pr,number}' = deploy_check.subject_ref
+      -- The PR in a close is the run's own word. Only a run that held this issue's `work`
+      -- item, or the PR's own continuation item, speaks for this issue's next PR.
+      AND (
+          (
+              w.subject_type = 'issue'
+              AND w.subject_repo = board_write_next_work.repo
+              AND w.subject_ref = board_write_next_work.issue
+          )
+          OR (
+              w.subject_type = 'pr'
+              AND w.subject_repo = deploy_check.subject_repo
+              AND w.subject_ref = deploy_check.subject_ref
+          )
+      )
     ORDER BY w.closed_at DESC, w.id DESC
     LIMIT 1;
     IF NOT FOUND
@@ -96,7 +112,11 @@ BEGIN
       AND i.subject_ref = board_write_next_work.issue
     ORDER BY i.created_at DESC, i.id DESC
     LIMIT 1;
-    IF NOT FOUND OR jsonb_typeof(base.fields) IS DISTINCT FROM 'object' THEN
+    IF NOT FOUND
+        OR jsonb_typeof(base.fields) IS DISTINCT FROM 'object'
+        -- The issue's work is in one repo: a PR elsewhere is not its next step.
+        OR base.fields ->> 'repo' IS DISTINCT FROM deploy_check.subject_repo
+    THEN
         RETURN false;
     END IF;
     IF EXISTS (
