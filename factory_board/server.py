@@ -805,11 +805,17 @@ def build_server(
             NoDeployCheck | None,
             Field(description="for a deploy-check that needs no session: written already closed"),
         ] = None,
+        after: After = [],  # noqa: B006
     ) -> dict[str, Any]:
         """Write an item for a stage, from a fact GitHub shows. Nobody holds it until a run
         claims it. At most one item is open per stage and subject: a second write returns the
         open one. For an assess item it also merges into the open one, unless a run holds it:
         the earlier not_before wins (none is the earliest) and new reasons are appended.
+
+        `after` is for a deploy-check whose change only the operator applies (`hand_applied`):
+        it names the operator's terraform-apply items. No run may claim it while one is open;
+        a reject or a reply on one closes it, which wakes assess like any closed deploy-check.
+        An item that was already open keeps its own.
 
         A deploy-check lists the issues its merged PR references (`issues`): when the last
         open deploy-check that names an issue closes, the board writes that issue's assess
@@ -826,6 +832,10 @@ def build_server(
                 raise ToolError("reasons are for an assess item")
             if closed_as is not None and not isinstance(item, DeployCheck):
                 raise ToolError("closed_as is for a deploy-check item")
+            if after and not isinstance(item, DeployCheck):
+                raise ToolError("after is for a deploy-check item")
+            if after and closed_as is not None:
+                raise ToolError("a deploy-check written closed waits on nothing")
             if len(set(reasons)) != len(reasons):
                 raise ToolError("a reason is named twice")
             subject = item.subject
@@ -840,6 +850,7 @@ def build_server(
                     not_before=not_before,
                     urgent=urgent,
                     reasons=names,
+                    after=tuple(after),
                 ),
                 close_as=None
                 if closed_as is None
