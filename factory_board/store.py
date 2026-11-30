@@ -1024,8 +1024,9 @@ class Store:
         """Give a run's claim back: the item returns to the queue, with one more release.
 
         The dispatcher, for any run; a run, for its own claim. `not_before` is for a
-        `deploy-check` only: the time it returns to the queue. A `result-refused` release
-        counts toward the decision item as an expiry does, and needs `holder`, the person
+        `deploy-check` only: the time it returns to the queue. A `result-refused` or
+        `usage-limit-repeat` release counts toward the decision item as an expiry does, and
+        needs `holder`, the person
         the decision is for: the second failed run in a row writes it, and the item then
         waits on it.
         """
@@ -1041,8 +1042,8 @@ class Store:
 
     async def expire_claims(self, caller: Caller, holder: str) -> list[Expired]:
         """Count the claims that ran out: each item is open and unclaimed again. The
-        dispatcher only. Two failed runs in a row on one item (an expiry or a `result-refused`
-        release each) write a decision item, held by `holder`."""
+        dispatcher only. Two failed runs in a row on one item (an expiry, a `result-refused`
+        or a `usage-limit-repeat` release each) write a decision item, held by `holder`."""
         async with self._as(caller) as conn:
             cur = await conn.execute("SELECT * FROM expire_claims(%s)", (holder,))
             return [Expired(*row) for row in await cur.fetchall()]

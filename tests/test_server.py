@@ -1303,6 +1303,38 @@ async def test_an_expiry_then_a_refused_result_ask_the_operator(board: Board, co
     assert (await queue(board))["items"] == []
 
 
+async def test_two_disbelieved_usage_limits_ask_the_operator_in_their_own_words(
+    board: Board, conn: Any
+) -> None:
+    item_id = await staged(board, REVIEW)
+    for run in ("20260101-review-01", "20260101-review-02"):
+        await claim(board, item_id, run)
+        released = await board.call(
+            AS_DISPATCHER, "release", item_id=item_id, reason="usage-limit-repeat"
+        )
+        assert released["status"] == "released"
+    item = released["item"]
+    # A release, not an expiry: no expiries are shown.
+    assert (item["open"], item["held_by"], item["releases"], item.get("expiries", 0)) == (
+        True,
+        None,
+        2,
+        0,
+    )
+    (decision,) = item["after"]
+    (asked,) =(await board.call(AS_OPERATOR, "list_items"))["items"]
+    assert (asked["id"], asked["kind"], asked["held_by"]) == (
+        decision,
+        "decision",
+        OPERATOR.identity,
+    )
+    assert (
+        "(run 20260101-review-01 ended on a usage limit again, which was not believed, then "
+        "run 20260101-review-02 ended on a usage limit again, which was not believed)"
+    ) in asked["summary"]
+    assert "ran out of time" not in asked["summary"]
+
+
 @pytest.mark.parametrize(
     ("given", "answer"),
     [

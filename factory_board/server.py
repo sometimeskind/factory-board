@@ -25,6 +25,7 @@ from starlette.responses import PlainTextResponse
 from factory_board import metrics
 from factory_board.auth import Identity
 from factory_board.kinds import (
+    FAILED_RUN_RELEASES,
     MAX_WAIT_DAYS,
     MAX_WORK_PULL_REQUESTS,
     RUN_CREATES,
@@ -1083,13 +1084,14 @@ def build_server(
         at once and the release is counted on it. A claim that has already run out is not
         released; it expires. No reason counts as an expiry but result-refused, for a run
         whose result can't be accepted (refused on close, failing the schema check, or not
-        collected): the second failed run in a row, expired or refused, writes the decision
-        item for the operator, and the item's `after` names it."""
+        collected), and usage-limit-repeat, for a usage-limit end the runner does not
+        believe: the second failed run in a row, expired, refused or disbelieved, writes the
+        decision item for the operator, and the item's `after` names it."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             if not_before is not None and not_before.tzinfo is None:
                 raise ToolError("not_before needs a UTC offset, e.g. 2026-01-31T08:00:00+00:00")
-            holder = operator_identity if reason is ReleaseReason.RESULT_REFUSED else None
+            holder = operator_identity if reason in FAILED_RUN_RELEASES else None
             item = await store.release_claim(
                 identity.caller, item_id, reason.value, not_before, holder
             )
