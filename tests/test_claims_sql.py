@@ -102,7 +102,7 @@ def release(
     by: Caller = DISPATCHER,
     holder: str | None = None,
 ) -> bool:
-    if holder is None and reason == "result-refused":
+    if holder is None and reason in ("result-refused", "usage-limit-repeat"):
         holder = OPERATOR.identity
     with as_tier(app_url, by) as conn:
         row = conn.execute(RELEASE, (item_id, reason, wake, holder)).fetchone()
@@ -1130,6 +1130,12 @@ def refused(app_url: str, item_id: str, run: str, holder: str | None = None) -> 
     assert release(app_url, item_id, "result-refused", holder=holder) is True
 
 
+def disbelieved(app_url: str, item_id: str, run: str) -> None:
+    """One claim whose run ended on a usage limit the runner did not believe, released as such."""
+    assert claim(app_url, item_id, run) == "claimed"
+    assert release(app_url, item_id, "usage-limit-repeat") is True
+
+
 def decision_of(owner: psycopg.Connection, item_id: str) -> str | None:
     """The decision the item's claims name, if any; one at most."""
     rows = owner.execute(
@@ -1142,19 +1148,33 @@ def decision_of(owner: psycopg.Connection, item_id: str) -> str | None:
 
 @pytest.mark.parametrize(
     "failures",
-    [("expired", "refused"), ("refused", "expired"), ("refused", "refused")],
+    [
+        ("expired", "refused"),
+        ("refused", "expired"),
+        ("refused", "refused"),
+        ("usage", "expired"),
+        ("refused", "usage"),
+        ("usage", "usage"),
+    ],
 )
-def test_two_failed_runs_in_a_row_expired_or_refused_write_the_decision(
+def test_two_failed_runs_in_a_row_expired_refused_or_disbelieved_write_the_decision(
     app_url: str, owner: psycopg.Connection, failures: tuple[str, str]
 ) -> None:
     insert_stage_row(owner, ITEM)
     runs = ("20260101-work-01", "20260102-work-01")
-    told = {"expired": "ran out of time", "refused": "left no result that could be accepted"}
+    told = {
+        "expired": "ran out of time",
+        "refused": "left no result that could be accepted",
+        "usage": "ended on a usage limit again, which was not believed",
+    }
 
     def fail(how: str, run: str) -> str | None:
         if how == "expired":
             return run_out(owner, app_url, ITEM, run)
-        refused(app_url, ITEM, run)
+        if how == "usage":
+            disbelieved(app_url, ITEM, run)
+        else:
+            refused(app_url, ITEM, run)
         return decision_of(owner, ITEM)
 
     # The first failed run writes nothing, and the item is in the queue again at once.
@@ -1179,21 +1199,25 @@ def test_two_failed_runs_in_a_row_expired_or_refused_write_the_decision(
     assert f"The work item {ITEM} failed twice in a row (" in parsed.summary
     first, second = (f"run {run} {told[how]}" for run, how in zip(runs, failures, strict=True))
     assert f"({first}, then {second})" in parsed.summary
-    if "refused" in failures:
-        assert "ran out of time twice" not in parsed.summary
+    if "expired" not in failures:
+        assert "ran out of time" not in parsed.summary
 
-    # The item waits on it, and both claims name it. A refused result is a release: it
-    # counts in `releases`, not in `expiries`.
+    # The item waits on it, and both claims name it. A refused result or a disbelieved
+    # usage limit is a release: it counts in `releases`, not in `expiries`.
     assert owner.execute("SELECT * FROM item_after").fetchall() == [(ITEM, decision)]
     assert state(owner, ITEM) == (
         None,
         None,
         failures.count("expired"),
-        failures.count("refused"),
+        len(failures) - failures.count("expired"),
         True,
     )
     assert queue(app_url) == []
-    reasons = {"expired": ("expired", None), "refused": ("released", "result-refused")}
+    reasons = {
+        "expired": ("expired", None),
+        "refused": ("released", "result-refused"),
+        "usage": ("released", "usage-limit-repeat"),
+    }
     assert claims_of(owner, ITEM) == [
         (run, *reasons[how], decision) for run, how in zip(runs, failures, strict=True)
     ]
@@ -1216,6 +1240,27 @@ def test_another_release_between_two_refused_results_neither_counts_nor_starts_t
         ("20260101-review-02", "released", "stopped", None),
         ("20260101-review-03", "released", "result-refused", decision),
     ]
+
+
+def test_a_believed_usage_limit_then_a_disbelieved_one_count_one_failed_run(
+    app_url: str, owner: psycopg.Connection, item: str
+) -> None:
+    """The security property of homelab#3272: the believed end counts nowhere, the
+    disbelieved one counts, so a run that keeps claiming a usage limit can't keep the item
+    going for ever."""
+    claim(app_url, item, "20260101-review-01")
+    release(app_url, item, "usage-limit")
+    disbelieved(app_url, item, "20260101-review-02")
+    assert decision_of(owner, item) is None
+    assert queue(app_url) == [item]
+    assert run_out(owner, app_url, item, "20260101-review-03") is not None
+    decision = decision_of(owner, item)
+    assert claims_of(owner, item) == [
+        ("20260101-review-01", "released", "usage-limit", None),
+        ("20260101-review-02", "released", "usage-limit-repeat", decision),
+        ("20260101-review-03", "expired", None, decision),
+    ]
+    assert queue(app_url) == []
 
 
 @pytest.mark.parametrize("reason", ["start-failed", "infra-window", "usage-limit", "stopped"])
@@ -1245,11 +1290,12 @@ def test_a_decision_after_a_refused_result_closes_the_item_on_stop(
     assert row == ("superseded", {"cause": "after", "item": decision, "resolution": "answered"})
 
 
+@pytest.mark.parametrize("reason", ["result-refused", "usage-limit-repeat"])
 @pytest.mark.parametrize(
     "holder", [None, "", "operator", "human:", "process:dispatcher", "human:a b"]
 )
-def test_a_refused_result_names_a_person_for_the_decision_or_nothing_is_released(
-    app_url: str, owner: psycopg.Connection, item: str, holder: str | None
+def test_a_failed_run_s_release_names_a_person_for_the_decision_or_nothing_is_released(
+    app_url: str, owner: psycopg.Connection, item: str, holder: str | None, reason: str
 ) -> None:
     claim(app_url, item, "20260101-review-01")
     before = row_of(owner, item)
@@ -1257,7 +1303,7 @@ def test_a_refused_result_names_a_person_for_the_decision_or_nothing_is_released
         pytest.raises(errors.CheckViolation, match="held by a person"),
         as_tier(app_url, DISPATCHER) as conn,
     ):
-        conn.execute(RELEASE, (item, "result-refused", None, holder))
+        conn.execute(RELEASE, (item, reason, None, holder))
     assert row_of(owner, item) == before
     assert claims_of(owner, item) == [("20260101-review-01", None, None, None)]
     if holder is not None:

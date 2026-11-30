@@ -229,19 +229,25 @@ check the caller; no tier may write the claim columns or the counters.
   `input_hash`) and for a `work` item that carries one: when they differ, the item closes as
   superseded (`{"cause": "stale"}`), the answer's status is `stale`, and nothing is claimed.
 - `release` gives a claim back with a reason (`start-failed`, `infra-window`, `usage-limit`,
-  `stopped`, `not-live`, `result-refused`). The item returns to the queue at once and
+  `stopped`, `not-live`, `result-refused`, `usage-limit-repeat`). The item returns to the queue at once and
   `releases` goes up; a `deploy-check` may name a `not_before`, at most a day ahead. In the
   database a run may release its own claim too.
 - `result-refused` is the runner's, for a run whose result can't be accepted: the board
   refused it on close, it failed the schema check, or what the run left could not be
   collected. It is still a release (`releases` goes up, `expiries` does not), and it counts
-  toward the decision item below as an expiry does. No other reason counts.
+  toward the decision item below as an expiry does.
+- `usage-limit-repeat` is the runner's too, for a usage-limit end it does not believe (a
+  second one on the item within a day, or one past its daily maximum): it is released at
+  once, so the seat is free, and it counts toward the decision item like `result-refused`.
+  No other reason counts; `usage-limit`, the end the runner believes, among them.
 - A claim that runs out leaves the item open and unclaimed, with `expiries` one up. A run
   whose claim has run out can no longer close its item, counted or not.
-- **Two failed runs in a row** on one item, each an expiry or a `result-refused` release
+- **Two failed runs in a row** on one item, each an expiry, a `result-refused` or a
+  `usage-limit-repeat` release
   (other releases in between are skipped), write a `decision` item for the operator, about
   the item's subject and always urgent, since the item it stops is out of the queue. Its summary says how each run failed (ran
-  out of time, or left no result that could be accepted). The item waits on it (the one
+  out of time, left no result that could be accepted, or ended on a usage limit again, which
+  was not believed). The item waits on it (the one
   edge the board writes after an item exists), so it is in no queue. The decision's first
   option, "try again", lets the item go for two more runs. Any other close of the decision
   (its second option, the operator's own text, a reject, a reply) closes the item as

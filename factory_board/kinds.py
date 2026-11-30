@@ -274,6 +274,15 @@ class ReleaseReason(StrEnum):
     # schema check, or what the run left could not be collected. Two failed runs in a row,
     # expiries and these mixed, write the decision item.
     RESULT_REFUSED = "result-refused"
+    # A usage-limit end the runner does not believe: a second one on the item within a day,
+    # or one past its daily maximum. It counts toward the decision item like a refused
+    # result, under its own words (homelab#3272).
+    USAGE_LIMIT_REPEAT = "usage-limit-repeat"
+
+
+# The releases that are failed runs: they count toward the decision item, as an expiry does,
+# and need the person the decision is for.
+FAILED_RUN_RELEASES = frozenset({ReleaseReason.RESULT_REFUSED, ReleaseReason.USAGE_LIMIT_REPEAT})
 
 
 # --- Field types -----------------------------------------------------------------------
