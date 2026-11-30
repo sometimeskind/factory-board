@@ -94,7 +94,7 @@ def later(minutes: int = 30) -> str:
 
 def test_a_deploy_check_result_names_what_was_live() -> None:
     parsed = DeployCheckResult.model_validate(RESULT)
-    no_extras = {"decision": None, "wanted": [], "alerts": None}
+    no_extras: dict[str, object] = {"decision": None, "wanted": [], "alerts": None}
     assert parsed.model_dump(mode="json") == RESULT | no_extras
     by_image = RESULT | {
         "outcome": "unhealthy",
