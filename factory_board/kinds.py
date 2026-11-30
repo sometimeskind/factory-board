@@ -771,11 +771,17 @@ class DeployCheck(_PullRequestStageItem):
     # unhealthy; a check that names none wakes assess on the PR when it closes unhealthy,
     # and nothing otherwise.
     issues: tuple[Ticket, ...] = Field(default=(), max_length=10)
+    # The Terraform modules of the change that only the operator applies and nothing at home
+    # shows (homelab#3312). The item is written after the operator's terraform-apply items
+    # for them: their Done is the deploy fact, and the run judges health only.
+    hand_applied: tuple[TerraformModule, ...] = Field(default=(), max_length=len(TerraformModule))
 
     @model_validator(mode="after")
     def _issues_differ(self) -> Self:
         if len(set(self.issues)) != len(self.issues):
             raise ValueError("an issue is named twice")
+        if len(set(self.hand_applied)) != len(self.hand_applied):
+            raise ValueError("a module is named twice")
         return self
 
 

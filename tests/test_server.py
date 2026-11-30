@@ -675,6 +675,78 @@ async def test_a_stage_item_is_checked(board: Board, bad: dict[str, Any]) -> Non
     assert await pipeline(board) == []
 
 
+# A change only the operator applies, which nothing at home shows: the deploy-check waits on
+# the operator's terraform-apply item, whose Done is the deploy fact (homelab#3312).
+APPLY: dict[str, Any] = {
+    "kind": "terraform-apply",
+    "ticket": TICKET,
+    "summary": "Apply hetzner for PR 202.",
+    "module": "hetzner",
+    "pr": {"repo": REPO, "number": 202},
+    "expected_plan": "The change of PR 202 under hetzner/ only.",
+}
+HAND_APPLIED = DEPLOY_CHECK | {"issues": [TICKET], "hand_applied": ["hetzner"]}
+
+
+async def waiting_deploy_check(board: Board) -> tuple[str, str]:
+    apply = await board.call(
+        AS_RECONCILER, "write_operator_item", item=APPLY, key="apply:homelab-202-hetzner"
+    )
+    check = await board.call(
+        AS_RECONCILER, "write_stage_item", item=HAND_APPLIED, after=[apply["item"]["id"]]
+    )
+    assert check["item"]["fields"]["hand_applied"] == ["hetzner"]
+    return apply["item"]["id"], check["item"]["id"]
+
+
+async def claimable(board: Board) -> list[str]:
+    listed = await board.call(AS_DISPATCHER, "list_claimable")
+    return [entry["id"] for entry in listed["items"]]
+
+
+async def test_a_deploy_check_after_the_operator_s_apply_is_claimed_only_once_it_is_done(
+    board: Board,
+) -> None:
+    apply_id, check_id = await waiting_deploy_check(board)
+    assert check_id not in await claimable(board)
+    # A pass that writes it again (it stopped between the two writes) gets the open one.
+    again = await board.call(
+        AS_RECONCILER, "write_operator_item", item=APPLY, key="apply:homelab-202-hetzner"
+    )
+    assert (again["status"], again["item"]["id"]) == ("already open", apply_id)
+    await board.call(AS_OPERATOR, "done", item_id=apply_id)
+    assert check_id in await claimable(board)
+
+
+async def test_a_rejected_apply_closes_the_deploy_check_and_wakes_assess(board: Board) -> None:
+    apply_id, check_id = await waiting_deploy_check(board)
+    rejected = await board.call(AS_OPERATOR, "reject", item_id=apply_id, reason="not now")
+    assert [item["id"] for item in rejected["also_closed"]] == [check_id]
+    check = await board.call(AS_OPERATOR, "get_item", item_id=check_id)
+    assert (check["open"], check["resolution"]) == (False, "superseded")
+    woken = [item for item in await pipeline(board) if item["kind"] == "assess" and item["open"]]
+    # Once, for both: the apply item held the issue too.
+    assert [(item["fields"]["issue"], item["reasons"]) for item in woken] == [
+        (TICKET, ["deploy-checks-closed", "operator-items-closed"])
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"item": REVIEW, "after": ["abcdefgh"]},
+        {"item": HAND_APPLIED, "after": ["abcdefgh"], "closed_as": "nothing-to-deploy"},
+        {"item": HAND_APPLIED, "after": ["nothere1"]},
+        {"item": HAND_APPLIED | {"hand_applied": ["hetzner", "hetzner"]}},
+        {"item": HAND_APPLIED | {"hand_applied": ["nomodule"]}},
+    ],
+)
+async def test_what_a_stage_item_is_after_is_checked(board: Board, bad: dict[str, Any]) -> None:
+    with pytest.raises(ToolError):
+        await board.call(AS_RECONCILER, "write_stage_item", **bad)
+    assert [item for item in await pipeline(board) if item["kind"] == "deploy-check"] == []
+
+
 async def test_a_second_trigger_merges_into_the_open_assess_item(board: Board) -> None:
     later = (datetime.now(UTC) + timedelta(minutes=30)).isoformat()
     sooner = datetime.now(UTC) + timedelta(minutes=10)
