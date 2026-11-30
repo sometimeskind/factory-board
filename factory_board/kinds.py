@@ -868,6 +868,28 @@ def _wants_differ(wanted: tuple[Want, ...]) -> tuple[Want, ...]:
 Wanted = Annotated[tuple[Want, ...], Field(default=(), max_length=5), AfterValidator(_wants_differ)]
 
 
+class AlertsState(StrEnum):
+    """Whether a deploy-check run read the alert state of the namespaces its change touched
+    (#3275): through Grafana, firing since the change went live and pending now."""
+
+    READ = "read"
+    UNREAD = "unread"
+
+
+class Alerts(_Model):
+    state: AlertsState
+    # For `unread` only: why not, in a line (no Grafana, a refused query).
+    why: Why | None = None
+
+    @model_validator(mode="after")
+    def _why_for_unread(self) -> Self:
+        if self.state is AlertsState.UNREAD and self.why is None:
+            raise ValueError("unread alerts need `why`")
+        if self.state is AlertsState.READ and self.why is not None:
+            raise ValueError("`why` is for unread alerts only")
+        return self
+
+
 class DeployCheckResult(_Model):
     """A deploy-check run's close. A change that is not live yet is no result: the run
     releases its claim until a later time instead."""
@@ -884,12 +906,17 @@ class DeployCheckResult(_Model):
     evidence: tuple[Prose, ...] = Field(min_length=1, max_length=10)
     # For `stuck` only: the decision item the run wrote for the operator.
     decision: ItemRef | None = None
+    # Whether the run read the alert state it judged by (#3275). Optional, so a role that
+    # does not write it yet still closes; never on `stuck`, which judged nothing.
+    alerts: Alerts | None = None
 
     @model_validator(mode="after")
     def _fields_fit_the_outcome(self) -> Self:
         if self.outcome is DeployOutcome.STUCK:
             if self.live is not None:
                 raise ValueError("a stuck change is not live: leave `live` out")
+            if self.alerts is not None:
+                raise ValueError("a stuck change was not judged: leave `alerts` out")
             if self.decision is None:
                 raise ValueError("stuck needs `decision`: the decision item written for it")
         else:
