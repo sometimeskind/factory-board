@@ -94,13 +94,23 @@ def later(minutes: int = 30) -> str:
 
 def test_a_deploy_check_result_names_what_was_live() -> None:
     parsed = DeployCheckResult.model_validate(RESULT)
-    assert parsed.model_dump(mode="json") == RESULT | {"decision": None, "wanted": []}
+    no_extras = {"decision": None, "wanted": [], "alerts": None}
+    assert parsed.model_dump(mode="json") == RESULT | no_extras
     by_image = RESULT | {
         "outcome": "unhealthy",
         "live": {"by": "image", "on": "widgets/press", "value": "ghcr.io/example/press:sha-abc"},
     }
     assert DeployCheckResult.model_validate(by_image).live is not None
     assert DeployCheckResult.model_validate(STUCK | {"decision": "abcdefgh"}).live is None
+
+
+def test_a_deploy_check_result_says_whether_it_read_the_alerts() -> None:
+    read = DeployCheckResult.model_validate(RESULT | {"alerts": {"state": "read"}})
+    assert read.model_dump(mode="json")["alerts"] == {"state": "read", "why": None}
+    why = "the Grafana server refused the connection"
+    unread = RESULT | {"alerts": {"state": "unread", "why": why}}
+    assert DeployCheckResult.model_validate(unread).alerts is not None
+    assert DeployCheckResult.model_validate(RESULT).alerts is None
 
 
 @pytest.mark.parametrize(
@@ -123,6 +133,11 @@ def test_a_deploy_check_result_names_what_was_live() -> None:
         (RESULT | {"summary": ""}, "summary"),
         (RESULT | {"kind": "review"}, "kind"),
         (RESULT | {"verdict": "pass"}, "verdict"),
+        (RESULT | {"alerts": {"state": "unread"}}, "unread alerts need `why`"),
+        (RESULT | {"alerts": {"state": "read", "why": "x"}}, "for unread alerts only"),
+        (RESULT | {"alerts": {"state": "seen"}}, "state"),
+        (RESULT | {"alerts": {"state": "unread", "why": "two\nlines"}}, "why"),
+        (STUCK | {"decision": "abcdefgh", "alerts": {"state": "read"}}, "leave `alerts` out"),
     ],
 )
 def test_a_result_that_does_not_fit_is_refused(result: dict[str, Any], message: str) -> None:
@@ -266,7 +281,7 @@ async def test_a_run_closes_its_item_with_the_result_and_its_token_dies(
     assert closed["status"] == "closed"
     item = closed["item"]
     assert (item["open"], item["resolution"]) == (False, "done")
-    assert item["result"] == RESULT | {"decision": None, "wanted": []}
+    assert item["result"] == RESULT | {"decision": None, "wanted": [], "alerts": None}
     assert await store.run_for_token(token) is None
     shown = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
     assert [(c["run"], c["ending"]) for c in shown["claims"]] == [(RUN_ID, "closed")]
