@@ -1322,7 +1322,7 @@ async def test_two_disbelieved_usage_limits_ask_the_operator_in_their_own_words(
         0,
     )
     (decision,) = item["after"]
-    (asked,) =(await board.call(AS_OPERATOR, "list_items"))["items"]
+    (asked,) = (await board.call(AS_OPERATOR, "list_items"))["items"]
     assert (asked["id"], asked["kind"], asked["held_by"]) == (
         decision,
         "decision",
