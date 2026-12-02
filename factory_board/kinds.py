@@ -818,8 +818,9 @@ LiveOn = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9./-]{0,199}$
 LiveValue = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254}$")]
 
 
-# A chart's version, as Helm and ArgoCD show it: 21.6.4, v12.0.0, 1.0.0-rc.1.
-_CHART_VERSION = r"v?[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.-]+)?"
+# A chart's version, as Helm and ArgoCD show it: 21.6.4, v12.0.0, 1.0.0-rc.1. (`LiveValue`
+# has no `+`, so a version's build metadata can't be given.)
+_CHART_VERSION = r"v?[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?"
 
 
 class Live(_Model):

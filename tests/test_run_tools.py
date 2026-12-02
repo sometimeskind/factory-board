@@ -106,7 +106,7 @@ def test_a_deploy_check_result_names_what_was_live() -> None:
 
 def test_a_helm_sourced_application_is_live_by_its_chart_version() -> None:
     # homelab#3394: a Helm-sourced Application has a chart version, not a commit.
-    for version in ("21.6.4", "v12.0.0", "93.11.1", "1.0.0-rc.1", "2.3.4+build.5"):
+    for version in ("21.6.4", "v12.0.0", "93.11.1", "1.0.0-rc.1"):
         by_chart = RESULT | {"live": {"by": "chart", "on": "loki", "value": version}}
         parsed = DeployCheckResult.model_validate(by_chart).model_dump(mode="json")
         assert parsed["live"]["value"] == version
@@ -616,4 +616,5 @@ async def test_a_dependency_block_closes_with_no_decision(board: Board) -> None:
     reviewer, item_id, _ = await running(board, REVIEW, "20260101-review-01")
     closed = await board.call(reviewer, "close_my_item", result=OPERATOR)
     result = closed["item"]["result"]
-    assert (closed["item"]["id"], result["block"], result["decision"]) == (item_id, "operator", None)
+    assert closed["item"]["id"] == item_id
+    assert (result["block"], result["decision"]) == ("operator", None)
