@@ -104,6 +104,14 @@ def test_a_deploy_check_result_names_what_was_live() -> None:
     assert DeployCheckResult.model_validate(STUCK | {"decision": "abcdefgh"}).live is None
 
 
+def test_a_helm_sourced_application_is_live_by_its_chart_version() -> None:
+    # homelab#3394: a Helm-sourced Application has a chart version, not a commit.
+    for version in ("21.6.4", "v12.0.0", "93.11.1", "1.0.0-rc.1", "2.3.4+build.5"):
+        by_chart = RESULT | {"live": {"by": "chart", "on": "loki", "value": version}}
+        parsed = DeployCheckResult.model_validate(by_chart).model_dump(mode="json")
+        assert parsed["live"]["value"] == version
+
+
 def test_a_deploy_check_result_says_whether_it_read_the_alerts() -> None:
     read = DeployCheckResult.model_validate(RESULT | {"alerts": {"state": "read"}})
     assert read.model_dump(mode="json")["alerts"] == {"state": "read", "why": None}
@@ -123,6 +131,10 @@ def test_a_deploy_check_result_says_whether_it_read_the_alerts() -> None:
         (STUCK | {"decision": "abcdefgh", "live": RESULT["live"]}, "leave `live` out"),
         (STUCK | {"decision": "not-an-id"}, "decision"),
         (RESULT | {"live": {"by": "revision", "on": "widgets", "value": "main"}}, "full commit"),
+        (RESULT | {"live": {"by": "revision", "on": "loki", "value": "21.6.4"}}, "by: chart"),
+        (RESULT | {"live": {"by": "chart", "on": "loki", "value": SHA_B}}, "a chart is its"),
+        (RESULT | {"live": {"by": "chart", "on": "loki", "value": "latest"}}, "a chart is its"),
+        (RESULT | {"live": {"by": "chart", "on": "loki", "value": "a/b:1.2.3"}}, "a chart is its"),
         (RESULT | {"live": {"by": "tag", "on": "widgets", "value": SHA_B}}, "by"),
         (RESULT | {"live": {"by": "image", "on": "Widgets", "value": "a:b"}}, "on"),
         (RESULT | {"live": {"by": "image", "on": "widgets", "value": "a b"}}, "value"),
@@ -173,6 +185,7 @@ def failing(check: str = "test", note: str | None = "No test fails without the f
 
 FIXABLE = PASSED | {"verdict": "block", "block": "fixable", "checks": failing()}
 ESCALATE = FIXABLE | {"block": "escalate"}
+OPERATOR = FIXABLE | {"block": "operator"}
 
 
 def test_a_review_result_has_the_verdict_and_every_check() -> None:
@@ -181,6 +194,8 @@ def test_a_review_result_has_the_verdict_and_every_check() -> None:
     assert ReviewResult.model_validate(bare).model_dump(mode="json") == PASSED
     assert ReviewResult.model_validate(FIXABLE).block == "fixable"
     assert ReviewResult.model_validate(ESCALATE | {"decision": "abcdefgh"}).decision == "abcdefgh"
+    # homelab#3395: a dependency block goes to the operator's pr-approve item, no decision.
+    assert ReviewResult.model_validate(OPERATOR).block == "operator"
 
 
 @pytest.mark.parametrize(
@@ -194,6 +209,7 @@ def test_a_review_result_has_the_verdict_and_every_check() -> None:
         (FIXABLE | {"checks": failing(note=None)}, "needs a `note`"),
         (FIXABLE | {"decision": "abcdefgh"}, "escalate block only"),
         (ESCALATE, "escalate needs `decision`"),
+        (OPERATOR | {"decision": "abcdefgh"}, "escalate block only"),
         (PASSED | {"checks": PASSED["checks"][:3]}, "checks"),
         (PASSED | {"checks": [*PASSED["checks"][:3], PASSED["checks"][0]]}, "every check once"),
         (PASSED | {"comment": 0}, "comment"),
@@ -592,3 +608,12 @@ async def test_the_runs_tokens_are_off_without_the_store_s_lookup(
     ):
         response = await client.post("/mcp", json=INIT, headers=ACCEPT | PRIVATE | bearer(token))
         assert response.status_code == 401
+
+
+async def test_a_dependency_block_closes_with_no_decision(board: Board) -> None:
+    # homelab#3395: the review role blocks a dependency PR for the operator's approval; the
+    # reconciler writes the pr-approve item, so the run writes no decision item.
+    reviewer, item_id, _ = await running(board, REVIEW, "20260101-review-01")
+    closed = await board.call(reviewer, "close_my_item", result=OPERATOR)
+    result = closed["item"]["result"]
+    assert (closed["item"]["id"], result["block"], result["decision"]) == (item_id, "operator", None)
