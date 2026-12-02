@@ -160,6 +160,9 @@ class LiveBy(StrEnum):
     REVISION = "revision"
     # The image a workload runs.
     IMAGE = "image"
+    # The chart version an Application sourced from a Helm repository is synced to: it has
+    # no commit to name (homelab#3394).
+    CHART = "chart"
 
 
 class ReviewVerdict(StrEnum):
@@ -178,6 +181,9 @@ class BlockClass(StrEnum):
     # The issue is ambiguous, or the fix changes behaviour it did not ask about: the
     # operator decides.
     ESCALATE = "escalate"
+    # A dependency PR the review won't pass: the operator approves or rejects this head
+    # through the pr-approve item the reconciler writes, so no decision item (homelab#3395).
+    OPERATOR = "operator"
 
 
 class ReviewCheck(StrEnum):
@@ -812,6 +818,10 @@ LiveOn = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9./-]{0,199}$
 LiveValue = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254}$")]
 
 
+# A chart's version, as Helm and ArgoCD show it: 21.6.4, v12.0.0, 1.0.0-rc.1.
+_CHART_VERSION = r"v?[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.-]+)?"
+
+
 class Live(_Model):
     """What a deploy-check run took as "the change is live", and where it read it."""
 
@@ -822,7 +832,9 @@ class Live(_Model):
     @model_validator(mode="after")
     def _a_revision_is_a_commit(self) -> Self:
         if self.by is LiveBy.REVISION and not re.fullmatch(r"[0-9a-f]{40}", self.value):
-            raise ValueError("a revision is a full commit SHA")
+            raise ValueError("a revision is a full commit SHA; a Helm chart's is `by: chart`")
+        if self.by is LiveBy.CHART and not re.fullmatch(_CHART_VERSION, self.value):
+            raise ValueError("a chart is its version, such as 21.6.4")
         return self
 
 
@@ -1002,7 +1014,7 @@ class ReviewResult(_Model):
             raise ValueError("a block needs a failed check")
         if self.block is BlockClass.ESCALATE and self.decision is None:
             raise ValueError("escalate needs `decision`: the decision item written for it")
-        if self.block is BlockClass.FIXABLE and self.decision is not None:
+        if self.block is not BlockClass.ESCALATE and self.decision is not None:
             raise ValueError("`decision` is for an escalate block only")
         return self
 
