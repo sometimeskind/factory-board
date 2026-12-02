@@ -277,7 +277,7 @@ run holds.
   | Field | Holds |
   |---|---|
   | `outcome` | `healthy`, `unhealthy` or `stuck` |
-  | `live` | What the run took as live: `by` (`revision` for an Application's synced revision, a full commit SHA; `image` for the image a workload runs), `on` (the Application, or `<namespace>/<name>`) and `value`. Left out for `stuck` |
+  | `live` | What the run took as live: `by` (`revision` for an Application's synced revision, a full commit SHA; `chart` for the chart version an Application sourced from a Helm repository is synced to; `image` for the image a workload runs), `on` (the Application, or `<namespace>/<name>`) and `value`. Left out for `stuck` |
   | `summary` | What was found, in a line |
   | `evidence` | 1 to 10 pointers, a line each: a log query, a pod, an Application, an alert |
   | `decision` | For `stuck` only: the `decision` item the run wrote for the operator. The board checks that this run wrote it |
@@ -288,7 +288,7 @@ run holds.
   | Field | Holds |
   |---|---|
   | `verdict` | `pass` or `block` |
-  | `block` | For a block only: `fixable` (work goes on, on the PR) or `escalate` (the operator decides) |
+  | `block` | For a block only: `fixable` (work goes on, on the PR), `escalate` (the operator decides) or `operator` (a dependency PR: the operator approves or rejects this head through its `pr-approve` item, with no `decision`) |
   | `summary` | The reason, in a line |
   | `checks` | Every check once (`scope`, `done-when`, `test`, `quoted-data`), each with an `outcome` (`pass`, `fail`, `not-applicable`) and a `note`, which a `fail` needs. A pass has no failed check and a block has one |
   | `comment` | The ID of the PR comment the run wrote with the checklist result |
