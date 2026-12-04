@@ -56,6 +56,8 @@ RECONCILER = "reconciler"
 DISPATCHER = "dispatcher"
 # The client name of a run's token: no configured token's, since a run's is minted.
 RUN = "run"
+# The refused-token counter's label for an empty bearer token: no token has this name.
+EMPTY = "empty"
 
 # The header an interactive session names itself with.
 SESSION_HEADER = "X-Factory-Board-Session"
@@ -101,6 +103,8 @@ class StaticTokens(TokenVerifier):
         self._run_for_token = run_for_token
 
     def _named(self, token: str) -> str | None:
+        if not token:
+            return None
         digest = hashlib.sha256(token.encode()).hexdigest()
         found: str | None = None
         # Every hash is compared, so the time taken does not say which one matched.
@@ -136,13 +140,18 @@ class StaticTokens(TokenVerifier):
     async def run_of(self, token: str) -> RunToken | None:
         """The run whose token this is, while its claim runs; None for any other token, and
         for every token off the private route. A configured token is never a run's."""
-        if self._run_for_token is None or self._named(token) is not None:
+        if not token or self._run_for_token is None or self._named(token) is not None:
             return None
         if not self._on_private_route():
             return None
         return await self._run_for_token(token)
 
     async def verify_token(self, token: str) -> AccessToken | None:
+        # Refused before it is hashed, on any route: an empty secret is never a token.
+        if not token:
+            metrics.STATIC_TOKEN_REFUSED.labels(EMPTY).inc()
+            log.warning("an empty bearer token was presented; refused")
+            return None
         name = self.accepts(token)
         subject = name
         if name is None:

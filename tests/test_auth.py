@@ -32,6 +32,7 @@ from factory_board import auth as auth_module
 from factory_board.auth import (
     SESSION_HEADER,
     Identity,
+    StaticTokens,
     build_auth,
     identity_resolver,
     postgres_store,
@@ -264,6 +265,33 @@ async def test_a_wrong_token_is_refused_on_the_private_route(settings: ServerSet
             assert response.status_code == 401, token
         response = await client.post("/mcp", json=INIT, headers=ACCEPT | PRIVATE)
         assert response.status_code == 401
+
+
+async def test_an_empty_bearer_token_is_refused_and_counted(settings: ServerSettings) -> None:
+    before = refused("empty")
+    async with served(settings) as (client, _, _):
+        response = await client.post(
+            "/mcp", json=INIT, headers=ACCEPT | PRIVATE | {"Authorization": "Bearer "}
+        )
+    assert response.status_code == 401
+    assert refused("empty") > before
+
+
+async def test_the_verifier_refuses_an_empty_token_before_hashing_it() -> None:
+    """Even a verifier handed the empty string's hash, which the settings refuse, takes no
+    empty token, and asks no run for one."""
+    asked: list[str] = []
+
+    async def run_for_token(token: str) -> None:
+        asked.append(token)
+
+    static = StaticTokens({"session": sha256("")}, ROUTE_HEADER, run_for_token=run_for_token)
+    before = refused("empty")
+    assert await static.verify_token("") is None
+    assert static.accepts("") is None
+    assert await static.run_of("") is None
+    assert asked == []
+    assert refused("empty") > before
 
 
 async def test_the_session_token_is_a_session_at_the_agent_tier(settings: ServerSettings) -> None:

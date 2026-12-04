@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from collections.abc import Mapping
@@ -58,6 +59,7 @@ class Settings:
 
 
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+_EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 _IDENTITY_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _HEADER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
 
@@ -119,6 +121,9 @@ class ServerSettings:
                 continue
             if not _SHA256_HEX.fullmatch(value):
                 raise ConfigError(f"{name} must be 64 lower-case hex characters")
+            # An empty secret must never become a token that works.
+            if value == _EMPTY_SHA256:
+                raise ConfigError(f"{name} is the hash of an empty token")
             # One token for two identities would give each the other's tools.
             if value in seen:
                 raise ConfigError(f"{seen[value]} and {name} must differ")
