@@ -398,9 +398,10 @@ hash covers the issue's text and not the board's items, so nothing else would no
   merges into it as into any open item, and goes with it if the operator stops it.
 - The reconciler's own trigger on a held item is still dropped (`merge_assess_trigger`):
   its facts are on GitHub, where the next pass reads them again.
-- The reasons are `new`, `changed`, `reopened`, `closed-elsewhere`, `dated` and
-  `orphaned` (an open issue with no open item of any kind, found by the reconciler's
-  sweep) from the reconciler, the board's two, and `alert` from the Alertmanager hook.
+- The reasons are `new`, `changed`, `reopened`, `closed-elsewhere`, `dated`, `orphaned`
+  (an open issue with no open item of any kind, found by the reconciler's sweep) and
+  `sub-issue-closed` (a sub-issue of a parent issue closed, written on the parent) from the
+  reconciler, the board's two, and `alert` from the Alertmanager hook.
 
 ### The Alertmanager hook
 
