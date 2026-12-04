@@ -666,15 +666,31 @@ def test_a_run_s_healthy_close_wakes_nothing_while_the_operator_holds_the_issue(
     assert woken(owner) == []
 
 
-def test_a_held_issue_s_wake_still_merges_into_its_open_assess_item(
+def test_a_held_issue_s_wake_does_not_make_a_dated_item_due(
     app_url: str, owner: psycopg.Connection
 ) -> None:
-    """homelab#3499 skips only a wake that would start a run: merging into an open item doesn't."""
+    """homelab#3499: a merge would make the dated item due now and start a run."""
     insert_row(owner, id=FIRST)
     insert_stage_row(owner, HELD, assignee="assess", reasons=["dated"])
+    owner.execute("UPDATE items SET not_before = now() + interval '1 day' WHERE id = %s", (HELD,))
     insert_check(owner, CHECK, 101)
     close(app_url, CHECK, "superseded", by=RECONCILER)
-    assert woken(owner) == [["dated", DEPLOYS]]
+    row = owner.execute(
+        "SELECT reasons, not_before > now() FROM items WHERE id = %s", (HELD,)
+    ).fetchone()
+    assert row == (["dated"], True)
+
+
+def test_a_held_issue_s_wake_leaves_nothing_pending_on_a_running_item(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    """homelab#3499: a wake pending on a held item writes a new item when the run closes."""
+    insert_row(owner, id=FIRST)
+    hold(owner, app_url)
+    insert_check(owner, CHECK, 101)
+    close(app_url, CHECK, "superseded", by=RECONCILER)
+    row = owner.execute("SELECT pending_reasons FROM items WHERE id = %s", (HELD,)).fetchone()
+    assert row == ([],)
 
 
 def test_an_operator_item_that_does_not_hold_lets_the_deploy_check_wake(

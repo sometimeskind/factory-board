@@ -4,11 +4,13 @@
 -- `deploy-checks-closed`, whatever the operator had open on the issue. While an open item of
 -- the operator's holds the issue, that run can only conclude the issue is covered, and it
 -- closed `none` (homelab#3001, #3253, #3064, #3275 and #2698 in one week, about a dollar each on
--- Fable). Now the wake is skipped then, when it would write a new assess item. The issue is still assessed: the close of the
+-- Fable). Now the wake is skipped then. The issue is still assessed: the close of the
 -- operator's last item that holds it wakes assess with `operator-items-closed`, as before.
 --
--- A wake that would merge into an issue's open assess item (one waiting on its own failed-run
--- decision, say) starts no run, so it is written as before.
+-- One wake on a held issue is still written: the merge into an open assess item that nobody
+-- holds and that waits on an open decision of its own failed runs, which starts no run. A merge
+-- into any other open assess item would start one (a dated item becomes due, a held item gets
+-- a pending wake), so it is skipped like the rest.
 --
 -- Unchanged: an urgent wake (a check of the round found the change unhealthy) and a `stuck`
 -- close are written whatever the operator holds, and a healthy round of a PR whose work run
@@ -110,19 +112,26 @@ BEGIN
                 THEN
                     CONTINUE;
                 END IF;
-                -- The operator holds the issue (homelab#3499): a new assess run would only
-                -- find it covered. The close of the operator's last item that holds it wakes
-                -- assess. A wake that merges into an open assess item starts no run, so it
-                -- is written as before.
+                -- The operator holds the issue (homelab#3499): an assess run would only find
+                -- it covered. The close of the operator's last item that holds it wakes
+                -- assess. One wake starts no run and is written as before: the merge into an
+                -- open assess item that nobody holds and that waits on an open decision of
+                -- its own failed runs (`claimable` leaves it out until that is answered).
+                -- Merging into any other open item would start one: it makes a dated item
+                -- due now, and on an item a run holds it becomes a pending wake.
                 IF NOT urgent
                     AND COALESCE(NEW.result ->> 'outcome', '') <> 'stuck'
                     AND NOT EXISTS (
                         SELECT FROM public.items AS a
+                        JOIN public.claims AS c ON c.item_id = a.id
+                        JOIN public.items AS d ON d.id = c.decision_id
                         WHERE a.closed_at IS NULL
                           AND a.kind = 'assess'
                           AND a.subject_type = 'issue'
                           AND a.subject_repo = target.repo
                           AND a.subject_ref = target.issue
+                          AND a.claimed_by IS NULL
+                          AND d.closed_at IS NULL
                     )
                     AND EXISTS (
                         SELECT FROM public.items AS i
