@@ -6,10 +6,11 @@ from prometheus_client import Counter, Gauge
 
 from factory_board.store import Stats
 
-# A static token that matched, on a request that did not come through the private route.
+# A static token that matched, on a request that did not come through the private route;
+# and, as `empty`, an empty bearer token on any route.
 STATIC_TOKEN_REFUSED = Counter(
     "factory_board_static_token_refused_total",
-    "A static token presented off the private route",
+    "A static token presented off the private route, or an empty bearer token",
     ["token"],
 )
 
