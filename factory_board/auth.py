@@ -18,6 +18,9 @@ Six ways in, and the tier belongs to the token:
   closes or the claim is released or runs out. Any coding harness can hold one: it is a
   plain bearer token.
 
+Alertmanager's token is no way in here: it is `process:alertmanager` on the hook's own
+port only (factory_board/hook.py), and the MCP does not know it.
+
 A static token is accepted only when its SHA-256 matches the configured hash *and* the
 route header (set by the private HTTPRoute, overwriting the client's) is exactly `private`.
 A run's token is looked up on the private route only: off it, it is an unknown token.
@@ -62,6 +65,9 @@ NIGHTLY_IDENTITY = "process:nightly"
 RECONCILER_IDENTITY = "process:reconciler"
 # The identity migrations/0008_claims.sql names.
 DISPATCHER_IDENTITY = "process:dispatcher"
+# The identity migrations/0019_alert_hook.sql names. Its token is the hook's alone
+# (factory_board/hook.py): on the MCP it is an unknown token.
+ALERTMANAGER_IDENTITY = "process:alertmanager"
 
 # The part of an identity after the colon, as the database accepts it (set_pr_head_sha).
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")

@@ -235,6 +235,9 @@ class Item:
     # Every item this one is after, and the ones of them that are still open. Both sorted.
     after: tuple[str, ...]
     waiting_on: tuple[str, ...]
+    # On an `assess` item about an alert that a run held: when its group resolved
+    # (migrations/0019_alert_hook.sql). None otherwise.
+    alert_resolved_at: datetime | None = None
 
     @property
     def is_open(self) -> bool:
@@ -437,6 +440,7 @@ def _item(row: DictRow) -> Item:
         holds=row["holds"],
         after=tuple(sorted(row["after"])),
         waiting_on=tuple(sorted(row["waiting_on"])),
+        alert_resolved_at=row["alert_resolved_at"],
     )
 
 
@@ -1055,6 +1059,16 @@ class Store:
             cur = await conn.execute("SELECT * FROM run_of_token(%s)", (token_sha256(token),))
             row = await cur.fetchone()
         return None if row is None else RunToken(*row)
+
+    async def resolve_alert(self, caller: Caller, key: str) -> tuple[str, str | None]:
+        """An alert group resolved: close its open `assess` item while no run holds it
+        (`closed`), or record the resolve on it while one does (`held`); `none` when no item
+        is open under the key. Returns that and the item's ID. The Alertmanager hook only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute("SELECT action, item FROM alert_resolved(%s)", (key,))
+            row = await cur.fetchone()
+        assert row is not None
+        return row[0], row[1]
 
     async def record_heartbeat(self, caller: Caller) -> datetime:
         """Record that the reconciler finished a pass, at the database's time. The
