@@ -7,11 +7,23 @@ from prometheus_client import Counter, Gauge
 from factory_board.store import Stats
 
 # A static token that matched, on a request that did not come through the private route;
-# and, as `empty`, an empty bearer token on any route.
+# on the Alertmanager hook, a request with no token or a wrong one (`alertmanager`); and,
+# as `empty`, an empty bearer token on the MCP's routes.
 STATIC_TOKEN_REFUSED = Counter(
     "factory_board_static_token_refused_total",
-    "A static token presented off the private route, or an empty bearer token",
+    "A static token presented off the private route, refused on the Alertmanager hook, "
+    "or an empty bearer token",
     ["token"],
+)
+
+# Each notification the Alertmanager hook took, by its status (firing, resolved) and what it
+# did: `written` an item, `repeat` (nothing: the group's item is open already, or a resolve
+# found none open), `closed` the item no run held, or `held` (a run holds it: the resolve is
+# recorded on it).
+ALERT_NOTIFICATIONS = Counter(
+    "factory_board_alert_notifications_total",
+    "Alertmanager notifications the hook took, by status and action",
+    ["status", "action"],
 )
 
 TOOL_CALLS = Counter("factory_board_tool_calls_total", "MCP tool calls", ["tool", "outcome"])
