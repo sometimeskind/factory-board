@@ -644,15 +644,55 @@ def test_a_deploy_check_wakes_nothing_while_another_names_the_issue(
     assert woken(owner) == [[DEPLOYS]]
 
 
-def test_a_deploy_check_wakes_whatever_the_operator_has_open(
+def test_a_healthy_deploy_check_wakes_nothing_while_the_operator_holds_the_issue(
     app_url: str, owner: psycopg.Connection
 ) -> None:
+    """homelab#3499: assess would only find the issue covered. The operator's last item that
+    holds it wakes assess when it closes."""
     insert_row(owner, id=FIRST)
+    insert_check(owner, CHECK, 101, 102)
+    close(app_url, CHECK, "superseded", by=RECONCILER)
+    assert (woken(owner), woken(owner, 102)) == ([], [[DEPLOYS]])
+    close(app_url, FIRST)
+    assert woken(owner) == [[OPERATORS]]
+
+
+@pytest.mark.parametrize("outcome", ["healthy", "nothing-to-deploy"])
+def test_a_run_s_healthy_close_wakes_nothing_while_the_operator_holds_the_issue(
+    app_url: str, owner: psycopg.Connection, outcome: str
+) -> None:
+    insert_row(owner, id=FIRST)
+    look(app_url, owner, CHECK, outcome, 101)
+    assert woken(owner) == []
+
+
+def test_a_held_issue_s_wake_still_merges_into_its_open_assess_item(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    """homelab#3499 skips only a wake that would start a run: merging into an open item doesn't."""
+    insert_row(owner, id=FIRST)
+    insert_stage_row(owner, HELD, assignee="assess", reasons=["dated"])
+    insert_check(owner, CHECK, 101)
+    close(app_url, CHECK, "superseded", by=RECONCILER)
+    assert woken(owner) == [["dated", DEPLOYS]]
+
+
+def test_an_operator_item_that_does_not_hold_lets_the_deploy_check_wake(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    insert_row(owner, id=FIRST, holds=False)
     insert_check(owner, CHECK, 101)
     close(app_url, CHECK, "superseded", by=RECONCILER)
     assert woken(owner) == [[DEPLOYS]]
-    close(app_url, FIRST)
-    assert woken(owner) == [[DEPLOYS, OPERATORS]]
+
+
+@pytest.mark.parametrize("outcome", ["unhealthy", "stuck"])
+def test_an_unhealthy_or_stuck_close_wakes_whatever_the_operator_holds(
+    app_url: str, owner: psycopg.Connection, outcome: str
+) -> None:
+    insert_row(owner, id=FIRST)
+    look(app_url, owner, CHECK, outcome, 101)
+    assert assessments(owner) == [([DEPLOYS], None, None, "process:board", outcome == "unhealthy")]
 
 
 def test_a_deploy_check_written_closed_wakes_too(app_url: str, owner: psycopg.Connection) -> None:
