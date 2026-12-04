@@ -595,7 +595,7 @@ async def test_the_reconciler_writes_every_reason(board: Board, reason: str) -> 
     assert written["item"]["reasons"] == [reason]
 
 
-async def test_the_reasons_are_these_nine(board: Board) -> None:
+async def test_the_reasons_are_these_ten(board: Board) -> None:
     assert [reason.value for reason in AssessReason] == [
         "new",
         "changed",
@@ -606,8 +606,9 @@ async def test_the_reasons_are_these_nine(board: Board) -> None:
         "dated",
         "alert",
         "orphaned",
+        "sub-issue-closed",
     ]
-    # The sweep's reason merges into an open item like any other, and all nine fit one write.
+    # The sweep's reason merges into an open item like any other, and all ten fit one write.
     await board.call(AS_OPERATOR, "done", item_id=await board.create(MANUAL))
     merged = await board.call(
         AS_RECONCILER,
@@ -622,7 +623,7 @@ async def test_the_reasons_are_these_nine(board: Board) -> None:
         item={"kind": "assess", "issue": {"repo": REPO, "number": 102}},
         reasons=[reason.value for reason in AssessReason],
     )
-    assert len(everything["item"]["reasons"]) == 9
+    assert len(everything["item"]["reasons"]) == 10
     with pytest.raises(ToolError):
         await board.call(
             AS_RECONCILER,
@@ -630,3 +631,28 @@ async def test_the_reasons_are_these_nine(board: Board) -> None:
             item={"kind": "assess", "issue": {"repo": REPO, "number": 103}},
             reasons=["abandoned"],
         )
+
+
+async def test_a_closed_sub_issue_wakes_its_parent_like_any_reason(board: Board) -> None:
+    # A new item, with the reason.
+    parent = {"kind": "assess", "issue": TICKET}
+    written = await board.call(
+        AS_RECONCILER, "write_stage_item", item=parent, reasons=["sub-issue-closed"]
+    )
+    assert written["status"] == "created"
+    assert written["item"]["reasons"] == ["sub-issue-closed"]
+    # Merged into an open item, appended once.
+    other = {"kind": "assess", "issue": {"repo": REPO, "number": 102}}
+    opened = await board.call(AS_RECONCILER, "write_stage_item", item=other, reasons=["changed"])
+    merged = await board.call(
+        AS_RECONCILER, "write_stage_item", item=other, reasons=["sub-issue-closed"]
+    )
+    again = await board.call(
+        AS_RECONCILER, "write_stage_item", item=other, reasons=["sub-issue-closed"]
+    )
+    assert (merged["status"], merged["item"]["id"]) == ("already open", opened["item"]["id"])
+    assert again["item"]["id"] == opened["item"]["id"]
+    assert await board.assessments() == [
+        (f"issue {REPO}#101", ["sub-issue-closed"], RECONCILER.identity),
+        (f"issue {REPO}#102", ["changed", "sub-issue-closed"], RECONCILER.identity),
+    ]

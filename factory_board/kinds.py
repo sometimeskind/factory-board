@@ -127,6 +127,8 @@ class AssessReason(StrEnum):
     ALERT = "alert"
     # The reconciler's sweep: an open issue with no open item of any kind.
     ORPHANED = "orphaned"
+    # The reconciler: a sub-issue of this (parent) issue closed.
+    SUB_ISSUE_CLOSED = "sub-issue-closed"
 
 
 class ContinuationCause(StrEnum):

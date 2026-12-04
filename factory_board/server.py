@@ -798,7 +798,7 @@ def build_server(
         ] = None,
         reasons: Annotated[
             list[AssessReason],
-            Field(max_length=9, description="for an assess item: why the issue is to be assessed"),
+            Field(max_length=10, description="for an assess item: why the issue is to be assessed"),
         ] = [],  # noqa: B006
         urgent: bool = False,
         closed_as: Annotated[

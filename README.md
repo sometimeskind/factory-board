@@ -395,9 +395,10 @@ hash covers the issue's text and not the board's items, so nothing else would no
   merges into it as into any open item, and goes with it if the operator stops it.
 - The reconciler's own trigger on a held item is still dropped (`merge_assess_trigger`):
   its facts are on GitHub, where the next pass reads them again.
-- The reasons are `new`, `changed`, `reopened`, `closed-elsewhere`, `dated`, `alert` and
+- The reasons are `new`, `changed`, `reopened`, `closed-elsewhere`, `dated`, `alert`,
   `orphaned` (an open issue with no open item of any kind, found by the reconciler's
-  sweep) from the reconciler, and the board's two.
+  sweep) and `sub-issue-closed` (a sub-issue of a parent issue closed, written on the
+  parent) from the reconciler, and the board's two.
 
 **The operator acted.** `operator_acts` keeps, per issue, when the operator last acted on
 it: any change a `human:` caller makes to an item of the issue (done, answer, reject, a
