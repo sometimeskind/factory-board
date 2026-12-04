@@ -644,15 +644,71 @@ def test_a_deploy_check_wakes_nothing_while_another_names_the_issue(
     assert woken(owner) == [[DEPLOYS]]
 
 
-def test_a_deploy_check_wakes_whatever_the_operator_has_open(
+def test_a_healthy_deploy_check_wakes_nothing_while_the_operator_holds_the_issue(
     app_url: str, owner: psycopg.Connection
 ) -> None:
+    """homelab#3499: assess would only find the issue covered. The operator's last item that
+    holds it wakes assess when it closes."""
     insert_row(owner, id=FIRST)
+    insert_check(owner, CHECK, 101, 102)
+    close(app_url, CHECK, "superseded", by=RECONCILER)
+    assert (woken(owner), woken(owner, 102)) == ([], [[DEPLOYS]])
+    close(app_url, FIRST)
+    assert woken(owner) == [[OPERATORS]]
+
+
+@pytest.mark.parametrize("outcome", ["healthy", "nothing-to-deploy"])
+def test_a_run_s_healthy_close_wakes_nothing_while_the_operator_holds_the_issue(
+    app_url: str, owner: psycopg.Connection, outcome: str
+) -> None:
+    insert_row(owner, id=FIRST)
+    look(app_url, owner, CHECK, outcome, 101)
+    assert woken(owner) == []
+
+
+def test_a_held_issue_s_wake_does_not_make_a_dated_item_due(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    """homelab#3499: a merge would make the dated item due now and start a run."""
+    insert_row(owner, id=FIRST)
+    insert_stage_row(owner, HELD, assignee="assess", reasons=["dated"])
+    owner.execute("UPDATE items SET not_before = now() + interval '1 day' WHERE id = %s", (HELD,))
+    insert_check(owner, CHECK, 101)
+    close(app_url, CHECK, "superseded", by=RECONCILER)
+    row = owner.execute(
+        "SELECT reasons, not_before > now() FROM items WHERE id = %s", (HELD,)
+    ).fetchone()
+    assert row == (["dated"], True)
+
+
+def test_a_held_issue_s_wake_leaves_nothing_pending_on_a_running_item(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    """homelab#3499: a wake pending on a held item writes a new item when the run closes."""
+    insert_row(owner, id=FIRST)
+    hold(owner, app_url)
+    insert_check(owner, CHECK, 101)
+    close(app_url, CHECK, "superseded", by=RECONCILER)
+    row = owner.execute("SELECT pending_reasons FROM items WHERE id = %s", (HELD,)).fetchone()
+    assert row == ([],)
+
+
+def test_an_operator_item_that_does_not_hold_lets_the_deploy_check_wake(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    insert_row(owner, id=FIRST, holds=False)
     insert_check(owner, CHECK, 101)
     close(app_url, CHECK, "superseded", by=RECONCILER)
     assert woken(owner) == [[DEPLOYS]]
-    close(app_url, FIRST)
-    assert woken(owner) == [[DEPLOYS, OPERATORS]]
+
+
+@pytest.mark.parametrize("outcome", ["unhealthy", "stuck"])
+def test_an_unhealthy_or_stuck_close_wakes_whatever_the_operator_holds(
+    app_url: str, owner: psycopg.Connection, outcome: str
+) -> None:
+    insert_row(owner, id=FIRST)
+    look(app_url, owner, CHECK, outcome, 101)
+    assert assessments(owner) == [([DEPLOYS], None, None, "process:board", outcome == "unhealthy")]
 
 
 def test_a_deploy_check_written_closed_wakes_too(app_url: str, owner: psycopg.Connection) -> None:
