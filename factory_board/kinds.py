@@ -14,11 +14,12 @@ Pure Python: no database, no MCP.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import unicodedata
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, get_args
 
 from pydantic import (
     AfterValidator,
@@ -723,25 +724,70 @@ _OPERATOR_ITEM: TypeAdapter[OperatorItem] = TypeAdapter(OperatorItem)
 # A stage item carries its inputs and no command: nothing here is rendered for the operator.
 
 
+# The labels of an alert group an item may carry, of the ones its alerts share. No other
+# label, no annotation and no alert's own value: item text reaches claude.ai, and a run
+# reads the rest through the Grafana gate.
+AlertLabel = Literal["alertname", "namespace", "severity"]
+ALERT_LABELS: tuple[str, ...] = get_args(AlertLabel)
+# Alertmanager's key of a notification group: its route and its group labels, one line.
+GroupKey = Annotated[
+    str, StringConstraints(min_length=1, max_length=2000), AfterValidator(_one_line)
+]
+LabelValue = Annotated[
+    str, StringConstraints(min_length=1, max_length=200), AfterValidator(_one_line)
+]
+
+
+def alert_ref(group_key: str) -> str:
+    """An alert group's reference: the first 16 hex characters of its key's SHA-256. The
+    item's key is `alert:<ref>`."""
+    return hashlib.sha256(group_key.encode()).hexdigest()[:16]
+
+
+class AlertGroup(_Model):
+    """An Alertmanager notification group, as an `assess` item names it: its key and, of
+    the labels its alerts share, `alertname`, `namespace` and `severity`."""
+
+    group_key: GroupKey
+    labels: dict[AlertLabel, LabelValue] = Field(default_factory=dict[AlertLabel, str])
+
+    @property
+    def ref(self) -> str:
+        return alert_ref(self.group_key)
+
+    @property
+    def key(self) -> str:
+        return f"alert:{self.ref}"
+
+
 class Assess(_Model):
-    """An issue to assess, or a PR: the board writes one on a PR whose deploy check found
-    the change unhealthy when the PR references no issue, and assess files the issue. One
-    of `issue` and `pr` is set, and the other is None."""
+    """An issue to assess, a PR or an alert group: the board writes one on a PR whose
+    deploy check found the change unhealthy when the PR references no issue, and assess
+    files the issue; the Alertmanager hook writes one on a paging alert group. Exactly one
+    of `issue`, `pr` and `alert` is set, and the others are None."""
 
     kind: Literal["assess"] = "assess"
     issue: Ticket | None = None
     pr: PullRequest | None = None
+    # Left out of the fields when None, so an item on an issue or a PR reads as before.
+    alert: AlertGroup | None = Field(default=None, exclude_if=lambda value: value is None)
     # On a dated item: what to check once the date is reached.
     note: Prose | None = None
 
     @model_validator(mode="after")
     def _one_subject(self) -> Self:
-        if (self.issue is None) == (self.pr is None):
-            raise ValueError("an assess item is about an issue or a PR: set one of issue and pr")
+        named = [one for one in (self.issue, self.pr, self.alert) if one is not None]
+        if len(named) != 1:
+            raise ValueError(
+                "an assess item is about an issue, a PR or an alert: set exactly one of "
+                "issue, pr and alert"
+            )
         return self
 
     @property
     def subject(self) -> Subject:
+        if self.alert is not None:
+            return Subject(type=SubjectType.ALERT, ref=self.alert.ref)
         if self.pr is not None:
             return Subject(repo=self.pr.repo, type=SubjectType.PR, ref=self.pr.number)
         assert self.issue is not None

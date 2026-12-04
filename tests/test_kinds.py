@@ -5,6 +5,7 @@ Every value here is made up.
 
 from __future__ import annotations
 
+import hashlib
 from typing import get_args
 
 import pytest
@@ -12,6 +13,7 @@ from pydantic import ValidationError
 
 from factory_board import kinds
 from factory_board.kinds import (
+    Assess,
     Decision,
     Kubectl,
     Machine,
@@ -25,6 +27,7 @@ from factory_board.kinds import (
     SubjectType,
     TerraformApply,
     parse_operator_item,
+    parse_stage_item,
 )
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -155,6 +158,77 @@ def test_subject_labels() -> None:
 def test_a_bad_subject_is_refused(subject: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         Subject.model_validate(subject)
+
+
+# --- Assess: an issue, a PR or an alert -------------------------------------------------
+
+TICKET = {"repo": "example/repo", "number": 101}
+ON_PR = {"repo": "example/repo", "number": 202}
+GROUP_KEY = '{}/{severity="critical"}:{alertname="WidgetPressHot", namespace="widgets"}'
+ALERT = {
+    "group_key": GROUP_KEY,
+    "labels": {"alertname": "WidgetPressHot", "namespace": "widgets", "severity": "critical"},
+}
+
+
+def test_an_assess_item_on_an_issue_or_a_pr_still_validates_as_before() -> None:
+    for subject in ({"issue": TICKET}, {"pr": ON_PR}):
+        parsed = parse_stage_item({"kind": "assess", **subject})
+        assert isinstance(parsed, Assess)
+        # No `alert` key: the fields read as they did.
+        assert parsed.model_dump(mode="json") == {
+            "kind": "assess",
+            "issue": None,
+            "pr": None,
+            "note": None,
+        } | subject
+
+
+def test_an_assess_item_on_an_alert_names_the_group_only() -> None:
+    parsed = parse_stage_item({"kind": "assess", "alert": ALERT})
+    assert isinstance(parsed, Assess) and parsed.alert is not None
+    ref = hashlib.sha256(GROUP_KEY.encode()).hexdigest()[:16]
+    assert (parsed.alert.ref, parsed.alert.key) == (ref, f"alert:{ref}")
+    assert parsed.subject.label == f"alert {ref}"
+    assert parsed.model_dump(mode="json") == {
+        "kind": "assess",
+        "issue": None,
+        "pr": None,
+        "alert": ALERT,
+        "note": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "subjects",
+    [
+        {},
+        {"issue": None, "pr": None, "alert": None},
+        {"issue": TICKET, "pr": ON_PR},
+        {"issue": TICKET, "alert": ALERT},
+        {"pr": ON_PR, "alert": ALERT},
+        {"issue": TICKET, "pr": ON_PR, "alert": ALERT},
+    ],
+)
+def test_an_assess_item_has_exactly_one_subject(subjects: dict[str, object]) -> None:
+    with pytest.raises(ValidationError, match="exactly one of issue, pr and alert"):
+        parse_stage_item({"kind": "assess", **subjects})
+
+
+@pytest.mark.parametrize(
+    "alert",
+    [
+        {"labels": {}},
+        {"group_key": ""},
+        {"group_key": "{}:{alertname=x}\n"},
+        ALERT | {"labels": {"pod": "widget-press-0"}},
+        ALERT | {"labels": {"alertname": "two\nlines"}},
+        ALERT | {"annotations": {"summary": "hot"}},
+    ],
+)
+def test_a_bad_alert_group_is_refused(alert: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        parse_stage_item({"kind": "assess", "alert": alert})
 
 
 # --- Each kind: its model, its command, its machine ------------------------------------

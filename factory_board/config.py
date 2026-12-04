@@ -71,7 +71,8 @@ class ServerSettings:
     The operator signs in through Pocket ID and must be in `operator_group`. The static
     tokens are configured as SHA-256 hashes only, and are accepted only on a request whose
     `route_header` says `private`: the private HTTPRoute sets that header, overwriting
-    whatever the client sent, and the public one sets `public`.
+    whatever the client sent, and the public one sets `public`. Alertmanager's token is
+    configured the same way and accepted on the hook's own port only, which no route serves.
     """
 
     base_url: str
@@ -92,10 +93,15 @@ class ServerSettings:
     nightly_token_sha256: str | None = None
     reconciler_token_sha256: str | None = None
     dispatcher_token_sha256: str | None = None
+    # Alertmanager's, on the hook's port only (factory_board/hook.py). Unset, the hook
+    # refuses every request.
+    alertmanager_token_sha256: str | None = None
     # "" binds every address of both families (uvicorn makes "::" IPv6-only).
     host: str = ""
     port: int = 8000
     metrics_port: int = 9090
+    # The Alertmanager hook's own port, never the gateway's.
+    hook_port: int = 9091
 
     def __post_init__(self) -> None:
         if not _IDENTITY_NAME.fullmatch(self.operator):
@@ -105,6 +111,7 @@ class ServerSettings:
             ("FACTORY_BOARD_NIGHTLY_TOKEN_SHA256", self.nightly_token_sha256),
             ("FACTORY_BOARD_RECONCILER_TOKEN_SHA256", self.reconciler_token_sha256),
             ("FACTORY_BOARD_DISPATCHER_TOKEN_SHA256", self.dispatcher_token_sha256),
+            ("FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256", self.alertmanager_token_sha256),
         )
         seen: dict[str, str] = {}
         for name, value in hashes:
@@ -120,6 +127,11 @@ class ServerSettings:
             raise ConfigError("FACTORY_BOARD_ROUTE_HEADER is not a header name")
         if not self.allowed_redirects:
             raise ConfigError("FACTORY_BOARD_ALLOWED_REDIRECTS names no redirect URI")
+        if len({self.port, self.metrics_port, self.hook_port}) != 3:
+            raise ConfigError(
+                "FACTORY_BOARD_PORT, FACTORY_BOARD_METRICS_PORT and FACTORY_BOARD_HOOK_PORT "
+                "must differ"
+            )
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> ServerSettings:
@@ -155,8 +167,10 @@ class ServerSettings:
             operator=required("FACTORY_BOARD_OPERATOR"),
             port=port("FACTORY_BOARD_PORT", 8000),
             metrics_port=port("FACTORY_BOARD_METRICS_PORT", 9090),
+            hook_port=port("FACTORY_BOARD_HOOK_PORT", 9091),
             session_token_sha256=optional("FACTORY_BOARD_SESSION_TOKEN_SHA256"),
             nightly_token_sha256=optional("FACTORY_BOARD_NIGHTLY_TOKEN_SHA256"),
             reconciler_token_sha256=optional("FACTORY_BOARD_RECONCILER_TOKEN_SHA256"),
             dispatcher_token_sha256=optional("FACTORY_BOARD_DISPATCHER_TOKEN_SHA256"),
+            alertmanager_token_sha256=optional("FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256"),
         )
