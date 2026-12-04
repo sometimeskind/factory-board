@@ -176,12 +176,8 @@ def test_an_assess_item_on_an_issue_or_a_pr_still_validates_as_before() -> None:
         parsed = parse_stage_item({"kind": "assess", **subject})
         assert isinstance(parsed, Assess)
         # No `alert` key: the fields read as they did.
-        assert parsed.model_dump(mode="json") == {
-            "kind": "assess",
-            "issue": None,
-            "pr": None,
-            "note": None,
-        } | subject
+        expected = {"kind": "assess", "issue": None, "pr": None, "note": None} | subject
+        assert parsed.model_dump(mode="json") == expected
 
 
 def test_an_assess_item_on_an_alert_names_the_group_only() -> None:

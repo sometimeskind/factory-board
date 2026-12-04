@@ -437,6 +437,23 @@ def test_the_hook_s_identity_inserts_its_alert_items_only(migrated: None, app_ur
         insert_stage_row(tier, "bcdefghj", assignee="assess", created_by=RECONCILER.identity)
 
 
+def test_the_resolve_is_the_owner_s_function_and_the_processes_may_call_it(
+    migrated: None, owner_url: str
+) -> None:
+    with psycopg.connect(owner_url) as owner:
+        row = owner.execute(
+            "SELECT prosecdef, proconfig, pg_get_userbyid(proowner), proacl::text "
+            "FROM pg_proc WHERE proname = 'alert_resolved'"
+        ).fetchone()
+    mine = "board_owner=X/board_owner"
+    assert row == (
+        True,
+        ["search_path=pg_catalog, pg_temp"],
+        "board_owner",
+        f"{{{mine},board_process=X/board_owner}}",
+    )
+
+
 def test_only_the_hook_resolves_an_alert(migrated: None, app_url: str) -> None:
     for caller in (RECONCILER, DISPATCHER):
         with pytest.raises(errors.InsufficientPrivilege), as_tier(app_url, caller) as tier:
