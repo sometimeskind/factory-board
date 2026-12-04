@@ -29,12 +29,15 @@ def migrate() -> int:
 
 
 async def serve(database_url: str, settings: ServerSettings) -> None:
-    """The MCP on the port, the metrics on a port of their own."""
+    """The MCP on the port, the metrics on a port of their own, and the Alertmanager hook on
+    a third."""
     import asyncpg  # pyright: ignore[reportMissingTypeStubs]
+    import uvicorn
     from prometheus_client import start_http_server
 
     from factory_board import metrics
     from factory_board.auth import build_auth, identity_resolver, postgres_store
+    from factory_board.hook import build_app
     from factory_board.server import build_server
     from factory_board.store import Caller, Store, Tier, make_pool
 
@@ -64,9 +67,20 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
             # A plain socket on "::" also accepts IPv4.
             start_http_server(settings.metrics_port, addr="::")
             refreshing = asyncio.create_task(refresh(store))
+            # Its own listener, so nothing the gateway routes to the MCP's port reaches it.
+            hook = uvicorn.Server(
+                uvicorn.Config(
+                    build_app(store, settings.alertmanager_token_sha256),
+                    host=settings.host,
+                    port=settings.hook_port,
+                )
+            )
+            hooking = asyncio.create_task(hook.serve())
             try:
                 await mcp.run_async(transport="http", host=settings.host, port=settings.port)
             finally:
+                hook.should_exit = True
+                await hooking
                 refreshing.cancel()
     finally:
         await proxy_pool.close()

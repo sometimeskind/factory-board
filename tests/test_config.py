@@ -111,6 +111,20 @@ def test_the_server_settings_have_their_defaults() -> None:
     assert settings.session_token_sha256 is None
     assert settings.nightly_token_sha256 is None
     assert settings.reconciler_token_sha256 is None
+    assert settings.alertmanager_token_sha256 is None
+    assert (settings.port, settings.metrics_port, settings.hook_port) == (8000, 9090, 9091)
+
+
+def test_the_hook_s_port_and_token_are_read() -> None:
+    settings = ServerSettings.from_env(
+        SERVER_ENV
+        | {
+            "FACTORY_BOARD_HOOK_PORT": "9191",
+            "FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256": f" {'d' * 64} ",
+        }
+    )
+    assert settings.hook_port == 9191
+    assert settings.alertmanager_token_sha256 == "d" * 64
 
 
 @pytest.mark.parametrize("name", sorted(SERVER_ENV))
@@ -156,6 +170,19 @@ def test_each_server_setting_is_required(name: str) -> None:
         ({"FACTORY_BOARD_ALLOWED_REDIRECTS": " , "}, "names no redirect URI"),
         ({"FACTORY_BOARD_OPERATOR": "human:olive"}, "not a username"),
         ({"FACTORY_BOARD_PORT": "http"}, "FACTORY_BOARD_PORT is not a number"),
+        ({"FACTORY_BOARD_HOOK_PORT": "hook"}, "FACTORY_BOARD_HOOK_PORT is not a number"),
+        ({"FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256": "D" * 64}, "ALERTMANAGER_TOKEN_SHA256 must"),
+        (
+            {
+                "FACTORY_BOARD_DISPATCHER_TOKEN_SHA256": "d" * 64,
+                "FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256": "d" * 64,
+            },
+            "DISPATCHER_TOKEN_SHA256 and FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256 must differ",
+        ),
+        # The hook never shares the gateway's port, nor the metrics'.
+        ({"FACTORY_BOARD_HOOK_PORT": "8000"}, "must differ"),
+        ({"FACTORY_BOARD_HOOK_PORT": "9090"}, "must differ"),
+        ({"FACTORY_BOARD_METRICS_PORT": "8000"}, "must differ"),
     ],
 )
 def test_an_unusable_server_setting_is_refused(extra: dict[str, str], message: str) -> None:

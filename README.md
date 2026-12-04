@@ -19,6 +19,7 @@ and the MCP tools come in later PRs; nothing serves requests yet.
 | `factory_board/config.py` | Settings, read from the environment |
 | `factory_board/migrate.py` | The migration runner |
 | `factory_board/store.py` | The store: items, their edges and replies, read and written as the caller's tier |
+| `factory_board/hook.py` | The Alertmanager hook, on a port of its own ([The Alertmanager hook](#the-alertmanager-hook)) |
 | `migrations/` | Numbered SQL migrations, shipped in the image ([rules](migrations/README.md)) |
 | `dev/roles.sql` | The five roles, for a throwaway database. Not a migration and not in the image |
 | `tests/` | Tests against a real Postgres |
@@ -120,6 +121,7 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 | The reconciler | The reconciler token | `process:reconciler` | `board_process` |
 | The dispatcher | The dispatcher token | `process:dispatcher` | `board_process` |
 | A stage's run | The token its claim returned, once | `run:<id>` | `board_agent` |
+| Alertmanager | The Alertmanager token, on the hook's port only | `process:alertmanager` | `board_process` |
 
 - A static token is accepted only when the route header is exactly `private`. The private
   route must set that header and the public route must set it to `public`; a route that
@@ -136,8 +138,9 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 
 ## Tools
 
-`python -m factory_board serve` serves the MCP at `/mcp`, `/healthz`, and the metrics on a
-port of their own. A tool outside the caller's row is refused.
+`python -m factory_board serve` serves the MCP at `/mcp`, `/healthz`, the metrics on a
+port of their own, and the Alertmanager hook on a third ([The Alertmanager
+hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 
 | Tier | Tools |
 |---|---|
@@ -395,10 +398,50 @@ hash covers the issue's text and not the board's items, so nothing else would no
   merges into it as into any open item, and goes with it if the operator stops it.
 - The reconciler's own trigger on a held item is still dropped (`merge_assess_trigger`):
   its facts are on GitHub, where the next pass reads them again.
-- The reasons are `new`, `changed`, `reopened`, `closed-elsewhere`, `dated`, `alert`,
-  `orphaned` (an open issue with no open item of any kind, found by the reconciler's
-  sweep) and `sub-issue-closed` (a sub-issue of a parent issue closed, written on the
-  parent) from the reconciler, and the board's two.
+- The reasons are `new`, `changed`, `reopened`, `closed-elsewhere`, `dated`, `orphaned`
+  (an open issue with no open item of any kind, found by the reconciler's sweep) and
+  `sub-issue-closed` (a sub-issue of a parent issue closed, written on the parent) from the
+  reconciler, the board's two, and `alert` from the Alertmanager hook.
+
+### The Alertmanager hook
+
+A paging alert wakes the factory (`factory_board/hook.py`, `migrations/0019_alert_hook.sql`).
+Alertmanager's webhook posts each notification group to `POST /alertmanager` on the hook's
+own port, `FACTORY_BOARD_HOOK_PORT` (9091): a listener of its own that serves this one route,
+never the gateway's port. On the MCP's port the path is 404.
+
+- **The token** is a static bearer token, configured as a SHA-256 hash like the others
+  (`FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256`; unset, every request is refused), and its
+  caller is `process:alertmanager` at the process tier. The MCP does not know it. A missing
+  or wrong token gets 401 and counts in
+  `factory_board_static_token_refused_total{token="alertmanager"}`; a body that is not
+  Alertmanager's version 4 payload (`version`, `groupKey`, `status`, `commonLabels`,
+  `alerts`) gets 400; everything else gets 2xx, since Alertmanager retries anything else.
+- **Firing.** The group's key is `alert:` and the first 16 hex characters of the SHA-256 of
+  `groupKey`. With no open item under it, the hook writes an `assess` item about the alert
+  (subject type `alert`, the 16 characters as its reference), urgent, due five minutes after
+  the notification, with the reason `alert` and held by nobody. Its fields name the group
+  only: `{"kind": "assess", "issue": null, "pr": null, "alert": {"group_key": …, "labels":
+  {…}}, "note": null}`, where `labels` is `commonLabels` restricted to `alertname`,
+  `namespace` and `severity` (one whose value is not one short line is left out). No
+  annotation, no other label and no alert's own value: item text reaches claude.ai, and the
+  run reads the rest through the Grafana gate.
+- **A repeat while the item is open does nothing**, a change in the group's members
+  included: the run reads the group's live state. A firing notification after the item
+  closed writes a new item.
+- **Resolved.** An open item under the key that no run holds is closed as `superseded` with
+  the result `{"cause": "alert-resolved"}`. On an item a run holds nothing is closed: the
+  time is recorded once in `alert_resolved_at`, which `my_item` and `get_item` show as
+  `resolved_at`, and the run finishes. Both are `alert_resolved(key)`, a function that runs
+  as the owner and checks that its caller is `process:alertmanager`.
+- In the database, `items_insert_alertmanager_alert_only` holds `process:alertmanager` to
+  inserting such an item: an `assess` item about an alert, under its own key, held by
+  nobody. The reconciler's `write_stage_item` refuses an `assess` item on an alert.
+- `factory_board_alert_notifications_total{status, action}` counts the notifications:
+  `status` is `firing` or `resolved`, and `action` is `written`, `repeat` (nothing changed:
+  the item was open already, or a resolve found none open), `closed` or `held`.
+- An `assess` item names exactly one of `issue`, `pr` and `alert`. An item on an issue or a
+  PR has no `alert` key in its fields, as before.
 
 **The operator acted.** `operator_acts` keeps, per issue, when the operator last acted on
 it: any change a `human:` caller makes to an item of the issue (done, answer, reject, a
@@ -481,11 +524,12 @@ wake assess.
 | `FACTORY_BOARD_ALLOWED_REDIRECTS` | Redirect URIs a client may register, comma-separated. Defaults to claude.ai's |
 | `FACTORY_BOARD_ROUTE_HEADER` | The header the routes set to `private` or `public`, overwriting the client's |
 | `FACTORY_BOARD_OPERATOR` | The operator's Pocket ID username. A session's item for the operator is held by `human:<operator>` |
-| `FACTORY_BOARD_PORT`, `FACTORY_BOARD_METRICS_PORT` | The MCP's port (8000) and the metrics' (9090) |
+| `FACTORY_BOARD_PORT`, `FACTORY_BOARD_METRICS_PORT`, `FACTORY_BOARD_HOOK_PORT` | The MCP's port (8000), the metrics' (9090) and the Alertmanager hook's (9091). The three must differ |
 | `FACTORY_BOARD_SESSION_TOKEN_SHA256` | The SHA-256 of the interactive sessions' token. Unset, that token is off |
 | `FACTORY_BOARD_NIGHTLY_TOKEN_SHA256` | The SHA-256 of the nightly's token. Unset, that token is off |
 | `FACTORY_BOARD_RECONCILER_TOKEN_SHA256` | The SHA-256 of the reconciler's token. Unset, that token is off |
-| `FACTORY_BOARD_DISPATCHER_TOKEN_SHA256` | The SHA-256 of the dispatcher's token. Unset, that token is off. The four hashes must differ |
+| `FACTORY_BOARD_DISPATCHER_TOKEN_SHA256` | The SHA-256 of the dispatcher's token. Unset, that token is off |
+| `FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256` | The SHA-256 of Alertmanager's token, for the hook only. Unset, the hook refuses every request. The five hashes must differ |
 
 `python -m factory_board migrate` applies the pending migrations and exits. A command asks
 only for the URL it needs, and fails by name when that one is missing.

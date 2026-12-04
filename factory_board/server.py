@@ -102,7 +102,10 @@ pipeline's stages and for the operator, and closes them when the fact goes away.
 itself writes an issue's assess item when the operator's last open item that holds the issue
 closes, and when the last open deploy-check that names the issue closes: urgent when a
 deploy-check found the change unhealthy. An unhealthy deploy-check whose PR references no
-issue wakes an urgent assess item on the PR instead, whose fields name `pr` and no `issue`. The
+issue wakes an urgent assess item on the PR instead, whose fields name `pr` and no `issue`. A
+paging alert writes an urgent assess item per alert group, from Alertmanager's webhook, whose
+fields name `alert` (the group's key and its alertname, namespace and severity) and no issue or
+PR; it closes when the group resolves before a run claims it. The
 dispatcher reads the queue of the stages' items, claims one for each run it starts and
 releases a claim when a run is interrupted. A tool outside the caller's tier is refused.
 
@@ -302,6 +305,9 @@ def view(
             out["expiries"] = item.expiries
         if item.releases:
             out["releases"] = item.releases
+        if item.alert_resolved_at is not None:
+            # The alert group resolved while a run held its assess item: the run finishes.
+            out["resolved_at"] = _iso(item.alert_resolved_at)
     else:
         parsed, rendered = shown
         out |= {
@@ -830,6 +836,8 @@ def build_server(
                 raise ToolError("not_before needs a UTC offset, e.g. 2026-01-31T08:00:00+00:00")
             if reasons and not isinstance(item, Assess):
                 raise ToolError("reasons are for an assess item")
+            if isinstance(item, Assess) and item.alert is not None:
+                raise ToolError("an assess item on an alert is the Alertmanager hook's to write")
             if closed_as is not None and not isinstance(item, DeployCheck):
                 raise ToolError("closed_as is for a deploy-check item")
             if after and not isinstance(item, DeployCheck):
@@ -1264,7 +1272,8 @@ def build_server(
 
     async def my_item() -> dict[str, Any]:
         """The item this run holds, as get_item shows it: its inputs under `fields`, the
-        operator's replies on it, and the runs that claimed it."""
+        operator's replies on it, and the runs that claimed it. On an assess item about an
+        alert, `resolved_at` says when the alert group resolved while the run held it."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             held = _own(identity).item_id

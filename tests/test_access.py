@@ -663,8 +663,10 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
     ).fetchall()
     # Eight are triggers' functions, which nobody can call (the cascade, below, the two of
     # the claims and the five of the board's own); the claims' own are pinned in
-    # test_claims_sql.py and the board's in test_board_triggers_sql.py.
+    # test_claims_sql.py and the board's in test_board_triggers_sql.py; the Alertmanager
+    # hook's in test_hook.py.
     assert definers == [
+        ("alert_resolved",),
         ("claim_item",),
         ("claims_end_on_close",),
         ("expire_claims",),

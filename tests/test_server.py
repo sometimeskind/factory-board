@@ -11,6 +11,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
@@ -199,6 +200,23 @@ async def test_the_tools_are_the_three_rows(board: Board) -> None:
     async with Client(board.server) as client:
         names = {tool.name for tool in await client.list_tools()}
     assert names == set().union(*TOOLS.values()) == set(CALLS)
+
+
+async def test_the_mcp_s_port_does_not_serve_the_alertmanager_hook(board: Board) -> None:
+    """The hook has a listener of its own (factory_board/hook.py), on another port."""
+    app = board.server.http_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://board.example.test"
+        ) as client,
+    ):
+        response = await client.post(
+            "/alertmanager",
+            json={"version": "4", "status": "firing"},
+            headers={"Authorization": "Bearer alertmanager-token-for-tests"},
+        )
+    assert response.status_code == 404
 
 
 @pytest.mark.parametrize(
