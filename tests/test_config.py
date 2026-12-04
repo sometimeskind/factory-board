@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import psycopg
@@ -161,6 +162,22 @@ def test_each_server_setting_is_required(name: str) -> None:
 def test_an_unusable_server_setting_is_refused(extra: dict[str, str], message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         ServerSettings.from_env(SERVER_ENV | extra)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "FACTORY_BOARD_SESSION_TOKEN_SHA256",
+        "FACTORY_BOARD_NIGHTLY_TOKEN_SHA256",
+        "FACTORY_BOARD_RECONCILER_TOKEN_SHA256",
+        "FACTORY_BOARD_DISPATCHER_TOKEN_SHA256",
+    ],
+)
+def test_the_hash_of_an_empty_token_is_refused(name: str) -> None:
+    """An empty secret must never become a token that works."""
+    empty = hashlib.sha256(b"").hexdigest()
+    with pytest.raises(ConfigError, match=f"^{name} is the hash of an empty token$"):
+        ServerSettings.from_env(SERVER_ENV | {name: empty})
 
 
 def test_the_token_hashes_and_redirects_are_read() -> None:
