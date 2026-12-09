@@ -16,6 +16,7 @@ from fastmcp.exceptions import ToolError
 from helpers import REPO
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
+from test_kinds import PROMQL
 from test_run_tools import PASSED, as_run
 from test_server import (
     AS_OPERATOR,
@@ -40,9 +41,19 @@ RUBRIC: list[dict[str, Any]] = [
     {"check": name, "outcome": "pass", "note": None}
     for name in ("verifiable", "one-behaviour", "prs-alone", "located")
 ]
-UNMET = {"item": "1", "state": "unmet", "evidence": "the widgets Application"}
+# A row as an assess run wrote it before kinds: nothing on how the item is verified.
+BARE = {"item": "1", "state": "unmet", "evidence": "the widgets Application"}
+UNMET = BARE | {"kind": None, "probe": None}
 MET = UNMET | {"state": "met"}
 NOT_YET = UNMET | {"state": "cannot-judge"}
+# The same rows with how each is verified, as assess writes them from homelab#3638 on.
+PROBED = UNMET | {"kind": "probe", "probe": PROMQL}
+TESTED = UNMET | {"item": "2", "kind": "ci", "probe": None}
+# The rows as the work item carries them: no state, no evidence.
+CHECKS = [
+    {"item": "1", "kind": "probe", "probe": PROMQL},
+    {"item": "2", "kind": "ci", "probe": None},
+]
 NONE: dict[str, Any] = {
     "kind": "assess",
     "wanted": [],
@@ -116,6 +127,16 @@ def test_an_assess_result_fits_its_outcome() -> None:
     assert AssessResult.model_validate(closed).comment == 4_000_000_001
 
 
+def test_an_assess_result_says_how_each_done_when_item_is_verified() -> None:
+    result = NONE | {"outcome": "work", "work": "abcdefgh", "done_when": [PROBED, TESTED]}
+    parsed = AssessResult.model_validate(result)
+    assert parsed.model_dump(mode="json") == result
+    assert [row.kind for row in parsed.done_when] == ["probe", "ci"]
+    # A row with no kind is an assess run's from before kinds, and still fits.
+    (old,) = AssessResult.model_validate(NONE | {"done_when": [BARE]}).done_when
+    assert (old.kind, old.probe) == (None, None)
+
+
 @pytest.mark.parametrize(
     ("result", "message"),
     [
@@ -135,6 +156,9 @@ def test_an_assess_result_fits_its_outcome() -> None:
         (NONE | {"outcome": "close", "done_when": [MET]}, "close needs `comment`"),
         (NONE | {"outcome": "close", "comment": 7}, "every done-when item met"),
         (NONE | {"outcome": "close", "comment": 7, "done_when": [MET, UNMET]}, "every done-when"),
+        (NONE | {"done_when": [UNMET | {"kind": "probe"}]}, "the kind probe needs `probe`"),
+        (NONE | {"done_when": [TESTED | {"probe": PROMQL}]}, "for the kind probe only"),
+        (NONE | {"done_when": [UNMET | {"probe": PROMQL}]}, "for the kind probe only"),
         (NONE | {"outcome": "done"}, "outcome"),
         (NONE | {"verdict": "pass"}, "verdict"),
     ],
@@ -184,6 +208,7 @@ async def test_an_assess_run_writes_its_issue_s_work_item_and_closes_with_it(
         "evidence": ["the widgets Application"],
         "pull_requests": 1,
         "follows": None,
+        "done_when": [],
     }
     # A second write answers with the open one.
     again = await board.call(run, "write_work_item", repo=REPO, files=["other.md"])
@@ -202,6 +227,16 @@ async def test_an_assess_run_writes_its_issue_s_work_item_and_closes_with_it(
     assert [(entry["kind"], entry["open"]) for entry in await pipeline(board)] == [("work", True)]
     queue = await board.call(test_server.AS_DISPATCHER, "list_claimable")
     assert [entry["kind"] for entry in queue["items"]] == ["work"]
+
+
+async def test_the_work_item_carries_the_close_s_done_when_rows(board: Board) -> None:
+    run, _ = await assessing(board)
+    for rows in ([PROBED], [CHECKS[0] | {"probe": None}], [CHECKS[1] | {"probe": PROMQL}]):
+        with pytest.raises(ToolError):
+            await board.call(run, "write_work_item", repo=REPO, files=FILES, done_when=rows)
+    written = await board.call(run, "write_work_item", repo=REPO, files=FILES, done_when=CHECKS)
+    assert written["item"]["fields"]["done_when"] == CHECKS
+    assert IssueWork.model_validate(written["item"]["fields"]).done_when[0].probe is not None
 
 
 async def test_the_work_item_tool_is_an_assess_run_s_on_an_issue(board: Board) -> None:

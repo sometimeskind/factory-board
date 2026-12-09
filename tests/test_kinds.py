@@ -15,6 +15,7 @@ from factory_board import kinds
 from factory_board.kinds import (
     Assess,
     Decision,
+    DoneWhenCheck,
     Kubectl,
     Machine,
     Manual,
@@ -861,3 +862,104 @@ def test_an_item_survives_a_json_round_trip() -> None:
         dumped = parsed.model_dump(mode="json")
         assert dumped["kind"] == data["kind"]
         assert parse_operator_item(dumped) == parsed
+
+
+# ---- done-when items: kind and probe (homelab#3638) ----
+
+PROMQL: dict[str, object] = {
+    "source": "prometheus",
+    "query": 'sum(up{job="widgets"})',
+    "expect": {"type": "compare", "op": ">=", "value": 1},
+}
+LOGQL: dict[str, object] = {
+    "source": "loki",
+    "query": '{namespace="widgets"} |= "synced"',
+    "expect": {"type": "some"},
+    "reason": "the widgets sync logs a line per run",
+}
+IMAGE: dict[str, object] = {
+    "source": "kubectl",
+    "namespace": "widgets",
+    "resource": "deployments.apps",
+    "name": "widgets",
+    "jsonpath": "{.spec.template.spec.containers[0].image}",
+    "expect": {"type": "equals", "value": "ghcr.io/example/widgets:1.2.3"},
+}
+GONE: dict[str, object] = {
+    "source": "kubectl",
+    "namespace": "widgets",
+    "resource": "cronjob",
+    "name": "widgets-old",
+    "jsonpath": None,
+    "expect": {"type": "none"},
+}
+
+
+def check(**fields: object) -> dict[str, object]:
+    row: dict[str, object] = {"item": "1"}
+    return row | fields
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        PROMQL,
+        PROMQL | {"expect": {"type": "compare", "op": "<", "value": 0.5}},
+        LOGQL,
+        LOGQL | {"expect": {"type": "none"}},
+        IMAGE,
+        IMAGE | {"expect": {"type": "compare", "op": "==", "value": 3}},
+        GONE,
+        GONE | {"name": None, "expect": {"type": "compare", "op": ">", "value": 0}},
+    ],
+)
+def test_a_probe_item_carries_its_probe(probe: dict[str, object]) -> None:
+    row = DoneWhenCheck.model_validate(check(kind="probe", probe=probe))
+    assert row.model_dump(mode="json") == check(kind="probe", probe=probe)
+    assert DoneWhenCheck.model_validate(row.model_dump(mode="json")) == row
+
+
+def test_only_a_probe_item_has_a_probe() -> None:
+    for kind in ("ci", "operator", None):
+        assert DoneWhenCheck.model_validate(check(kind=kind)).probe is None
+    # Rows written before assess writes kinds still validate.
+    assert DoneWhenCheck.model_validate(check()).kind is None
+    with pytest.raises(ValidationError, match="the kind probe needs `probe`"):
+        DoneWhenCheck.model_validate(check(kind="probe"))
+    for kind in ("ci", "operator", None):
+        with pytest.raises(ValidationError, match="`probe` is for the kind probe only"):
+            DoneWhenCheck.model_validate(check(kind=kind, probe=PROMQL))
+    with pytest.raises(ValidationError, match="kind"):
+        DoneWhenCheck.model_validate(check(kind="manual"))
+
+
+@pytest.mark.parametrize(
+    ("probe", "message"),
+    [
+        ({k: v for k, v in LOGQL.items() if k != "reason"}, "reason"),
+        (PROMQL | {"reason": "why"}, "reason"),
+        (PROMQL | {"expect": {"type": "equals", "value": "1"}}, "not equals"),
+        (LOGQL | {"expect": {"type": "equals", "value": "1"}}, "not equals"),
+        (PROMQL | {"query": "up\nor vector(1)"}, "control"),
+        (PROMQL | {"query": ""}, "query"),
+        (PROMQL | {"query": "u" * 1001}, "query"),
+        (PROMQL | {"expect": {"type": "compare", "op": "=~", "value": 1}}, "op"),
+        (PROMQL | {"expect": {"type": "compare", "op": ">", "value": "1"}}, "value"),
+        (PROMQL | {"expect": {"type": "compare", "op": ">", "value": float("nan")}}, "value"),
+        (PROMQL | {"expect": {"type": "compare", "op": ">"}}, "value"),
+        (PROMQL | {"expect": {"type": "most"}}, "type"),
+        (PROMQL | {"source": "shell"}, "source"),
+        (GONE | {"resource": "secrets"}, "no Secret"),
+        (GONE | {"resource": "secret"}, "no Secret"),
+        (GONE | {"expect": {"type": "equals", "value": "x"}}, "equals is for a probe with"),
+        (IMAGE | {"expect": {"type": "some"}}, "compare or equals"),
+        (IMAGE | {"jsonpath": ".spec.replicas"}, "jsonpath"),
+        (IMAGE | {"jsonpath": "{.a}\n{.b}"}, "jsonpath"),
+        (GONE | {"namespace": "Widgets"}, "namespace"),
+        (GONE | {"name": "--kubeconfig=/x"}, "name"),
+        (GONE | {"query": "get pods"}, "query"),
+    ],
+)
+def test_a_probe_that_does_not_fit_is_refused(probe: dict[str, object], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        DoneWhenCheck.model_validate(check(kind="probe", probe=probe))

@@ -38,6 +38,7 @@ from factory_board.kinds import (
     ClaimHash,
     Decision,
     DeployCheck,
+    DoneWhenCheck,
     HeadSha,
     Identifier,
     IssueWork,
@@ -1190,12 +1191,24 @@ def build_server(
                 description="how many PRs the issue is expected to take, one after the other",
             ),
         ] = 1,
+        done_when: Annotated[
+            list[DoneWhenCheck],
+            Field(
+                max_length=30,
+                description=(
+                    "the done-when items of this run's close, each with its kind and, for "
+                    "the kind probe, its probe; no state or evidence"
+                ),
+            ),
+        ] = [],  # noqa: B006
     ) -> dict[str, Any]:
         """Write the work item for the issue this run assesses: its PRs, at most three, in
         one repo. For an assess run only, and for an issue that passes the rubric; name the
-        item in the close, with the outcome work. Nobody holds it until a work run claims
-        it. When a PR of the issue is live and healthy and its work run said more follows,
-        the board writes the issue's next work item itself, and assess is not woken.
+        item in the close, with the outcome work. Give it the close's done-when items in
+        done_when, with their kinds and probes, so the work run knows how each is verified.
+        Nobody holds it until a work run claims it. When a PR of the issue is live and
+        healthy and its work run said more follows, the board writes the issue's next work
+        item itself, with the same done_when, and assess is not woken.
 
         At most one work item is open per issue: when one is open already, it is returned
         and nothing is written; close with the outcome none then. The board refuses a
@@ -1217,6 +1230,7 @@ def build_server(
                     files=tuple(files),
                     evidence=tuple(evidence),
                     pull_requests=pull_requests,
+                    done_when=tuple(done_when),
                 )
             except ValidationError as exc:
                 raise ToolError(str(exc)) from exc
