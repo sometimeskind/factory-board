@@ -303,7 +303,7 @@ run holds.
   |---|---|
   | `outcome` | `work`, `operator`, `wait`, `close`, `plan` or `none` |
   | `summary` | The reason, in a line |
-  | `done_when` | A row per done-when item of the issue: `item`, `state` (`met`, `unmet`, `cannot-judge`) and `evidence`, a pointer. A `wait` has a row that can't be judged; a `close` has every row met, and at least one |
+  | `done_when` | A row per done-when item of the issue: `item`, `state` (`met`, `unmet`, `cannot-judge`), `evidence`, a pointer, and how the item is verified: `kind` (`ci`, `probe` or `operator`; optional until the assess role writes it, homelab#3638) and `probe`, which the kind `probe` needs and no other kind takes ([Probes](#probes)). A `wait` has a row that can't be judged; a `close` has every row met, and at least one |
   | `rubric` | Every check once (`verifiable`, `one-behaviour`, `prs-alone`, `located`), each with an `outcome` and a `note`, which a `fail` needs. `work` has no failed check |
   | `work` | For `work` only: the `work` item the run wrote with `write_work_item` |
   | `items` | The operator's items the run wrote. `operator` and `plan` need one that holds the issue (its ticket is the issue, `holds` true); a `plan` has a `session` item among them; `none` has no item |
@@ -342,14 +342,33 @@ run holds.
 - An assess run has two more tools. `my_issue_items` reads every item about its issue,
   open and closed, each with the operator's replies: the items whose subject is the issue,
   and the operator's PR and keyed items that name it as their ticket; the newest 50.
-  `write_work_item(repo, files, evidence, pull_requests)` writes the issue's `work` item
+  `write_work_item(repo, files, evidence, pull_requests, done_when)` writes the issue's `work` item
   (`IssueWork`: its PRs, one to three, in one repo), with the `input_hash` of the run's own item, so a claim under
-  another hash closes it as stale. An open one is returned in its place. The board refuses
+  another hash closes it as stale. `done_when` holds the close's done-when rows without
+  `state` and `evidence` (`DoneWhenCheck`: `item`, `kind`, `probe`), so the work run knows
+  how each item is verified; the board copies them to the issue's next work item. An open one is returned in its place. The board refuses
   a fourth since the operator last acted on the issue (`BRD04`); the run then writes a
   `decision` item and closes as `operator`.
 - An `unhealthy` close makes the `assess` item it wakes urgent, and one that names no issue
   wakes an urgent `assess` item on its PR ([What the board does by
   itself](#what-the-board-does-by-itself)).
+
+### Probes
+
+A probe checks a `probe` done-when item once the PR is live, run by a script without a
+model (homelab#3638). Its fields are checked, so nothing a run writes reaches a command line
+unchecked. By `source`:
+
+| `source` | Fields | `expect` |
+|---|---|---|
+| `prometheus` | `query`: an instant PromQL query | `none`, `some`, `compare` |
+| `loki` | `query`: a LogQL log query, over the time since the PR went live (the runner sets the window); `reason`, which the Grafana gate logs (homelab#3275) | `none`, `some`, `compare` |
+| `kubectl` | `namespace`, `resource` (never a Secret), optional `name` and `jsonpath`: `kubectl get <resource> [<name>] -n <namespace>` with `-o name`, or `-o jsonpath=<jsonpath>` | without `jsonpath`: `none`, `some`, `compare`; with one: `compare`, `equals` |
+
+`expect` is one of four, by `type`: `none` (no series, line or object), `some` (at least
+one), `compare` with `op` (`==`, `!=`, `<`, `<=`, `>`, `>=`) and a number `value` (a
+Prometheus query's only series, Loki's line count, kubectl's object count or its jsonpath
+output read as a number), and `equals` with a string `value` (kubectl's jsonpath output).
 
 ### What the board does by itself
 

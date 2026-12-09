@@ -15,7 +15,7 @@ from fastmcp.exceptions import ToolError
 from helpers import REPO, SHA_A
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
-from test_assess_run import FILES, NONE, assessing, pipeline
+from test_assess_run import CHECKS, FILES, NONE, assessing, pipeline
 from test_run_tools import DEPLOY_CHECK, as_run, running
 from test_server import AS_OPERATOR, DECISION, MANUAL, RESULT, TICKET, WORK, Board, claim, staged
 
@@ -178,7 +178,9 @@ async def test_the_work_item_tool_takes_the_number_of_prs(board: Board) -> None:
 async def test_a_healthy_pr_whose_run_said_more_gets_the_issue_s_next_work_item(
     board: Board,
 ) -> None:
-    run, first = await working(board, pull_requests=2, evidence=["the widgets Application"])
+    run, first = await working(
+        board, pull_requests=2, evidence=["the widgets Application"], done_when=CHECKS
+    )
     await board.call(run, "close_my_item", result=MORE)
     await live(board)
     (item,) = [entry for entry in await pipeline(board) if entry["open"]]
@@ -198,6 +200,7 @@ async def test_a_healthy_pr_whose_run_said_more_gets_the_issue_s_next_work_item(
         "evidence": ["the widgets Application"],
         "pull_requests": 2,
         "follows": PR,
+        "done_when": CHECKS,
     }
     assert IssueWork.model_validate(item["fields"]).follows is not None
     queue = await board.call(test_server.AS_DISPATCHER, "list_claimable")

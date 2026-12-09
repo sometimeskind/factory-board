@@ -244,6 +244,32 @@ class DoneWhenState(StrEnum):
     CANNOT_JUDGE = "cannot-judge"
 
 
+class DoneWhenKind(StrEnum):
+    """How a done-when item is verified, fixed by assess before work starts (homelab#3638)."""
+
+    # Code behaviour a test in CI shows.
+    CI = "ci"
+    # A fact about the live system: a probe checks it once the PR is live.
+    PROBE = "probe"
+    # A judgement, a choice or a dated check: the operator's, on a board item. No probe.
+    OPERATOR = "operator"
+
+
+class ProbeSource(StrEnum):
+    PROMETHEUS = "prometheus"
+    LOKI = "loki"
+    KUBECTL = "kubectl"
+
+
+class CompareOp(StrEnum):
+    EQ = "=="
+    NE = "!="
+    LT = "<"
+    LE = "<="
+    GT = ">"
+    GE = ">="
+
+
 class RubricCheck(StrEnum):
     """The pick-up rubric, a line each: what an issue needs before work starts on it."""
 
@@ -1082,6 +1108,138 @@ RepoPath = Annotated[
 ]
 
 
+# --- Probes ----------------------------------------------------------------------------
+# A probe checks a `probe` done-when item once the PR is live, run by a script without a
+# model (homelab#3638). Its fields are checked here, so nothing a run writes reaches a
+# command line unchecked: PromQL and LogQL go to an HTTP API, kubectl gets checked names.
+
+# A PromQL or LogQL query. One line.
+ProbeQuery = Annotated[
+    str, StringConstraints(min_length=1, max_length=1000), AfterValidator(_one_line)
+]
+# A kubectl jsonpath template, given as `-o jsonpath=<template>`.
+JsonPath = Annotated[
+    str, StringConstraints(max_length=300, pattern=r"^\{.+\}$"), AfterValidator(_one_line)
+]
+# Kubernetes resources a probe may not get: a probe reads no Secret.
+_REFUSED_RESOURCES = frozenset({"secret", "secrets"})
+
+
+class ExpectNone(_Model):
+    """Nothing comes back: no series, no log line, no object."""
+
+    type: Literal["none"] = "none"
+
+
+class ExpectSome(_Model):
+    """At least one series, log line or object."""
+
+    type: Literal["some"] = "some"
+
+
+class ExpectCompare(_Model):
+    """One number, compared with `value`: the value of a Prometheus query's only series, the
+    number of lines a Loki query returns, or for kubectl the number of objects listed or,
+    with a jsonpath, its output read as a number."""
+
+    type: Literal["compare"] = "compare"
+    op: CompareOp
+    value: StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)]
+
+
+class ExpectEquals(_Model):
+    """kubectl's jsonpath output, exactly."""
+
+    type: Literal["equals"] = "equals"
+    value: Annotated[str, StringConstraints(max_length=500), AfterValidator(_one_line)]
+
+
+Expect = Annotated[
+    ExpectNone | ExpectSome | ExpectCompare | ExpectEquals, Field(discriminator="type")
+]
+
+
+def _no_equals(source: ProbeSource, expect: object) -> None:
+    if isinstance(expect, ExpectEquals):
+        raise ValueError(f"a {source.value} probe expects none, some or compare, not equals")
+
+
+class PrometheusProbe(_Model):
+    """An instant PromQL query."""
+
+    source: Literal["prometheus"] = "prometheus"
+    query: ProbeQuery
+    expect: Expect
+
+    @model_validator(mode="after")
+    def _expect_fits(self) -> Self:
+        _no_equals(ProbeSource.PROMETHEUS, self.expect)
+        return self
+
+
+class LokiProbe(_Model):
+    """A LogQL log query, over the time since the PR went live: the runner sets the window."""
+
+    source: Literal["loki"] = "loki"
+    query: ProbeQuery
+    expect: Expect
+    # Why the probe reads these lines: the Grafana gate logs it (homelab#3275).
+    reason: Prose
+
+    @model_validator(mode="after")
+    def _expect_fits(self) -> Self:
+        _no_equals(ProbeSource.LOKI, self.expect)
+        return self
+
+
+class KubectlProbe(_Model):
+    """A read-only `kubectl get <resource> [<name>] -n <namespace>`, with `-o name`, or with
+    `-o jsonpath=<jsonpath>` when one is given."""
+
+    source: Literal["kubectl"] = "kubectl"
+    namespace: K8sLabel
+    # A resource type as kubectl takes it: `deployment`, `certificates.cert-manager.io`.
+    resource: K8sSubdomain
+    # Without one, every object of the type in the namespace.
+    name: K8sSubdomain | None = None
+    jsonpath: JsonPath | None = None
+    expect: Expect
+
+    @model_validator(mode="after")
+    def _a_readable_resource_and_a_fitting_expect(self) -> Self:
+        if self.resource.split(".", 1)[0] in _REFUSED_RESOURCES:
+            raise ValueError("a probe reads no Secret")
+        expect = self.expect
+        if self.jsonpath is None and isinstance(expect, ExpectEquals):
+            raise ValueError("equals is for a probe with a `jsonpath`")
+        if self.jsonpath is not None and not isinstance(expect, ExpectCompare | ExpectEquals):
+            raise ValueError("a probe with a `jsonpath` expects compare or equals")
+        return self
+
+
+Probe = Annotated[PrometheusProbe | LokiProbe | KubectlProbe, Field(discriminator="source")]
+
+
+class DoneWhenCheck(_Model):
+    """One done-when item of the issue and how it is verified, as assess fixed it before
+    work started. The `work` item carries a row per item, from the assess run's close."""
+
+    # Which item: its number in the issue's list, or its first words.
+    item: Prose
+    # Optional until the assess role writes it (homelab#3638, chunk 2).
+    kind: DoneWhenKind | None = None
+    # Needed for the kind probe, and for it only.
+    probe: Probe | None = None
+
+    @model_validator(mode="after")
+    def _a_probe_for_a_probe_item(self) -> Self:
+        if self.kind is DoneWhenKind.PROBE and self.probe is None:
+            raise ValueError("the kind probe needs `probe`")
+        if self.kind is not DoneWhenKind.PROBE and self.probe is not None:
+            raise ValueError("`probe` is for the kind probe only")
+        return self
+
+
 # How many PRs one issue's work may take, one after the other.
 MAX_WORK_PULL_REQUESTS = 3
 
@@ -1105,6 +1263,9 @@ class IssueWork(_Model):
     pull_requests: int = Field(default=1, ge=1, le=MAX_WORK_PULL_REQUESTS)
     # On an item the board wrote: the issue's PR that went live before this one.
     follows: PullRequest | None = None
+    # The assess close's done-when items, with how each is verified. The board copies them
+    # to the issue's next work item with the rest of the fields.
+    done_when: tuple[DoneWhenCheck, ...] = Field(default=(), max_length=30)
 
     @model_validator(mode="after")
     def _files_differ(self) -> Self:
@@ -1117,11 +1278,9 @@ class IssueWork(_Model):
         return Subject(repo=self.issue.repo, type=SubjectType.ISSUE, ref=self.issue.number)
 
 
-class DoneWhen(_Model):
-    """One done-when item of the issue, and where it stands."""
+class DoneWhen(DoneWhenCheck):
+    """One done-when item of the issue, how it is verified, and where it stands."""
 
-    # Which item: its number in the issue's list, or its first words.
-    item: Prose
     state: DoneWhenState
     # Where to look: a log query, a pod, a PR, an alert. A pointer, not a quote.
     evidence: Prose
