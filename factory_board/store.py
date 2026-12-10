@@ -295,6 +295,9 @@ class Item:
     # On an `assess` item about an alert that a run held: when its group resolved
     # (migrations/0019_alert_hook.sql). None otherwise.
     alert_resolved_at: datetime | None = None
+    # On an `assess` item about an alert: the factory merges the reconciler matched to it,
+    # one per PR (migrations/0023_alert_leads.sql). Empty otherwise.
+    alert_leads: tuple[dict[str, Any], ...] = ()
     # On a `kubectl` item the operator ran with the gateway: the run. None otherwise.
     gateway_run: GatewayRun | None = None
     # The fact the item closes on, for the reconciler's close_for_fact. None for most.
@@ -502,6 +505,7 @@ def _item(row: DictRow) -> Item:
         after=tuple(sorted(row["after"])),
         waiting_on=tuple(sorted(row["waiting_on"])),
         alert_resolved_at=row["alert_resolved_at"],
+        alert_leads=tuple(row["alert_leads"]),
         gateway_run=_gateway_run(row.get("gateway_run")),
         closes_on=row["closes_on"],
     )
@@ -1163,6 +1167,24 @@ class Store:
             row = await cur.fetchone()
         assert row is not None
         return row[0], row[1]
+
+    async def record_lead(
+        self, caller: Caller, item_id: str, lead: dict[str, Any]
+    ) -> tuple[str, Item]:
+        """Record a lead on an open `assess` item about an alert: `recorded`, `repeat` (a
+        lead on the same PR is there), `closed` or `full`, and the item as it is now. Any
+        other item is refused. The reconciler only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT action FROM record_alert_lead(%s, %s)", (item_id, Jsonb(lead))
+            )
+            row = await cur.fetchone()
+            assert row is not None
+            if row[0] == "none":
+                raise ItemNotFound(f"no item {item_id}")
+            item = await self._fetch(conn, item_id)
+        assert item is not None
+        return row[0], item
 
     # ---- the gateway's runs ----
 

@@ -32,6 +32,7 @@ from factory_board.kinds import (
     RUN_CREATES,
     RUN_RELEASES,
     STAGE_RESULTS,
+    AlertLead,
     Assess,
     AssessOutcome,
     AssessReason,
@@ -113,7 +114,9 @@ deploy-check found the change unhealthy. An unhealthy deploy-check whose PR refe
 issue wakes an urgent assess item on the PR instead, whose fields name `pr` and no `issue`. A
 paging alert writes an urgent assess item per alert group, from Alertmanager's webhook, whose
 fields name `alert` (the group's key and its alertname, namespace and severity) and no issue or
-PR; it closes when the group resolves before a run claims it. The
+PR; it closes when the group resolves before a run claims it. When a factory merge deployed to
+the alert's namespace shortly before it paged, the reconciler records the merge on that item
+as a lead (leads), for the run working the page; a page never pauses the factory. The
 dispatcher reads the queue of the stages' items, claims one for each run it starts and
 releases a claim when a run is interrupted. A tool outside the caller's tier is refused.
 
@@ -355,6 +358,9 @@ def view(
         if item.alert_resolved_at is not None:
             # The alert group resolved while a run held its assess item: the run finishes.
             out["resolved_at"] = _iso(item.alert_resolved_at)
+        if item.alert_leads:
+            # The factory merges the reconciler matched to the page: leads, not causes.
+            out["leads"] = list(item.alert_leads)
     else:
         parsed, rendered = shown
         out |= {
@@ -1068,6 +1074,24 @@ def build_server(
 
         return await call("close_for_fact", RECONCILER, run)
 
+    async def record_lead(item_id: ItemId, lead: AlertLead) -> dict[str, Any]:
+        """Record a lead on an open assess item about an alert: a factory merge that
+        deployed to the alert's namespace shortly before it paged (homelab#3697). The run
+        working the page reads it under `leads` and decides whether the merge caused the
+        page; nothing is paused for it. One lead per PR: a second record of the same PR
+        changes nothing (`repeat`). A closed item is left as it is (`closed`), and an item
+        with ten leads takes no more (`full`). Any other item is refused."""
+
+        async def run(identity: Identity) -> dict[str, Any]:
+            action, item = await store.record_lead(
+                identity.caller, item_id, lead.model_dump(mode="json")
+            )
+            if action == "recorded":
+                record("lead", item, identity)
+            return {"status": action, "confirmation": _confirmation(item), "item": view(item)}
+
+        return await call("record_lead", RECONCILER, run)
+
     async def heartbeat() -> dict[str, Any]:
         """Record that a pass over GitHub finished without an error. Call it once, at the
         end of each pass: the board exports the time, and an alert on its age says the
@@ -1167,8 +1191,9 @@ def build_server(
         """Pause the factory: the dispatcher starts no run but the health check and the
         digest until `resume`, and the board refuses any other claim. Runs that are going
         finish, and items are still written and closed. A pause that already stands is
-        kept, with its own time and reason. The reconciler calls it when its tripwire or
-        the self-stop trips; only the operator lifts a pause."""
+        kept, with its own time and reason. The reconciler calls it when its tripwire
+        trips; only the operator lifts a pause. A page never pauses the factory: its match
+        to a recent merge is a lead (record_lead)."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             standing, is_new = await store.set_pause(identity.caller, reason)
@@ -1491,7 +1516,9 @@ def build_server(
     async def my_item() -> dict[str, Any]:
         """The item this run holds, as get_item shows it: its inputs under `fields`, the
         operator's replies on it, and the runs that claimed it. On an assess item about an
-        alert, `resolved_at` says when the alert group resolved while the run held it."""
+        alert, `resolved_at` says when the alert group resolved while the run held it, and
+        `leads` lists the factory merges that deployed to its namespace shortly before it
+        paged: leads to check, not causes."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             held = _own(identity).item_id
@@ -1627,6 +1654,7 @@ def build_server(
         (write_stage_item, write),
         (write_operator_item, write),
         (close_for_fact, final),
+        (record_lead, write),
         (heartbeat, write),
         (list_claimable, write),
         (claim, write),

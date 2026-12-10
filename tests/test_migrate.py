@@ -222,6 +222,7 @@ def test_0014_applies_on_a_database_at_0013(
         "0020_held_issue_no_deploy_wake",
         "0021_item_runs",
         "0022_closes_on",
+        "0023_alert_leads",
     ]
     with as_tier(app_url, DISPATCHER) as tier:
         tier.execute(
