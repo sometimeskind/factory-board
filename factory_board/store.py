@@ -1374,7 +1374,7 @@ class Store:
             row = await cur.fetchone()
         return None if row is None else TickSnapshot(**row)
 
-    async def record_run(self, caller: Caller, record: NewRunRecord) -> tuple[RecordedRun, bool]:
+    async def report_run(self, caller: Caller, record: NewRunRecord) -> tuple[RecordedRun, bool]:
         """Write a collected run's record onto its claim. The dispatcher only. Returns the
         stored record, and True when this call wrote it. The same record sent again changes
         nothing and returns False; raises UnknownRun for a run that was never claimed, and

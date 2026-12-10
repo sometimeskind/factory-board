@@ -136,7 +136,7 @@ async def test_the_dispatcher_writes_both_and_the_operator_reads_them(
     assert reported["status"] == "stored"
     assert datetime.fromisoformat(reported["gate_since"]) == PASS
 
-    recorded = await board.call(AS_DISPATCHER, "record_run", record=RECORD)
+    recorded = await board.call(AS_DISPATCHER, "report_run", record=RECORD)
     assert recorded == {"status": "recorded", "run": CLAIMED}
 
     snapshot = await store.tick_status(OPERATOR)
@@ -166,7 +166,7 @@ async def test_no_other_caller_has_the_two_tools(
     with pytest.raises(ToolError, match="not a tool of this caller's tier"):
         await board.call(identity, "report_status", status=FULL_STATUS)
     with pytest.raises(ToolError, match="not a tool of this caller's tier"):
-        await board.call(identity, "record_run", record=RECORD)
+        await board.call(identity, "report_run", record=RECORD)
     assert counts(owner) == (0, 0)
 
 
@@ -178,7 +178,7 @@ async def test_postgres_refuses_every_other_writer_too(
     with pytest.raises(NotPermitted):
         await store.report_status(caller, PASS, "usage-share", {"at": PASS.isoformat()})
     with pytest.raises(NotPermitted):
-        await store.record_run(caller, NewRunRecord(**RECORD))
+        await store.report_run(caller, NewRunRecord(**RECORD))
     assert counts(owner) == (0, 0)
     # Nor may they change what the dispatcher wrote.
     await store.report_status(DISPATCHER, PASS, "usage-share", {"at": PASS.isoformat()})
@@ -290,12 +290,12 @@ def test_the_board_stamps_gate_since_and_received_at_whatever_is_written(
         owner.execute("INSERT INTO tick_status (pass_at, snapshot) VALUES (now(), '{}')")
 
 
-# ---- record_run ----
+# ---- report_run ----
 
 
 async def test_a_run_with_no_claim_is_refused(board: Board, owner: psycopg.Connection) -> None:
     with pytest.raises(ToolError, match="no claim was made for run 20260101-review-01"):
-        await board.call(AS_DISPATCHER, "record_run", record=RECORD)
+        await board.call(AS_DISPATCHER, "report_run", record=RECORD)
     assert counts(owner) == (0, 0)
 
 
@@ -303,9 +303,9 @@ async def test_the_same_record_again_is_accepted_and_changes_nothing(
     board: Board, store: Store, owner: psycopg.Connection
 ) -> None:
     await claim(store)
-    assert (await board.call(AS_DISPATCHER, "record_run", record=RECORD))["status"] == "recorded"
+    assert (await board.call(AS_DISPATCHER, "report_run", record=RECORD))["status"] == "recorded"
     before = owner.execute("SELECT * FROM run_records").fetchall()
-    again = await board.call(AS_DISPATCHER, "record_run", record=RECORD)
+    again = await board.call(AS_DISPATCHER, "report_run", record=RECORD)
     assert again == {"status": "already-recorded", "run": CLAIMED}
     assert owner.execute("SELECT * FROM run_records").fetchall() == before
 
@@ -325,19 +325,19 @@ async def test_a_different_record_for_the_same_claim_is_refused(
     board: Board, store: Store, owner: psycopg.Connection, change: dict[str, Any]
 ) -> None:
     await claim(store)
-    await board.call(AS_DISPATCHER, "record_run", record=RECORD)
+    await board.call(AS_DISPATCHER, "report_run", record=RECORD)
     before = owner.execute("SELECT * FROM run_records").fetchall()
     with pytest.raises(ToolError, match="has a record already, and it differs"):
-        await board.call(AS_DISPATCHER, "record_run", record=RECORD | change)
+        await board.call(AS_DISPATCHER, "report_run", record=RECORD | change)
     with pytest.raises(RecordConflict):
-        await store.record_run(DISPATCHER, NewRunRecord(**(RECORD | change)))
+        await store.report_run(DISPATCHER, NewRunRecord(**(RECORD | change)))
     assert owner.execute("SELECT * FROM run_records").fetchall() == before
 
 
 async def test_a_record_needs_only_its_outcome_and_minutes(board: Board, store: Store) -> None:
     await claim(store)
     bare = {"run": CLAIMED, "outcome": "expired", "minutes": 40.5}
-    assert (await board.call(AS_DISPATCHER, "record_run", record=bare))["status"] == "recorded"
+    assert (await board.call(AS_DISPATCHER, "report_run", record=bare))["status"] == "recorded"
     now = datetime.now(UTC)
     (run,) = await store.run_records(DISPATCHER, now - timedelta(hours=1), now + timedelta(hours=1))
     assert run.record == NewRunRecord(CLAIMED, "expired", 40.5)
@@ -346,8 +346,8 @@ async def test_a_record_needs_only_its_outcome_and_minutes(board: Board, store: 
 async def test_the_records_are_read_over_a_time_range(store: Store) -> None:
     await claim(store)
     await claim(store, "20260101-review-02", 203)
-    await store.record_run(DISPATCHER, NewRunRecord(CLAIMED, "ready", 12))
-    await store.record_run(DISPATCHER, NewRunRecord("20260101-review-02", "gave-up", 30))
+    await store.report_run(DISPATCHER, NewRunRecord(CLAIMED, "ready", 12))
+    await store.report_run(DISPATCHER, NewRunRecord("20260101-review-02", "gave-up", 30))
     now = datetime.now(UTC)
     runs = await store.run_records(OPERATOR, now - timedelta(hours=1), now + timedelta(hours=1))
     assert [run.record.run for run in runs] == [CLAIMED, "20260101-review-02"]
@@ -355,7 +355,7 @@ async def test_the_records_are_read_over_a_time_range(store: Store) -> None:
     assert await store.run_records(OPERATOR, now - 2 * day, now - day) == []
     assert await store.run_records(OPERATOR, now + timedelta(hours=1), now + day) == []
     with pytest.raises(UnknownRun):
-        await store.record_run(DISPATCHER, NewRunRecord("20260101-review-03", "ready", 1))
+        await store.report_run(DISPATCHER, NewRunRecord("20260101-review-03", "ready", 1))
 
 
 # ---- typed and bounded ----
@@ -419,12 +419,12 @@ BAD_RECORDS: dict[str, dict[str, Any]] = {
 
 
 @pytest.mark.parametrize("bad", BAD_RECORDS.values(), ids=list(BAD_RECORDS))
-async def test_record_run_refuses_what_is_not_typed_and_bounded(
+async def test_report_run_refuses_what_is_not_typed_and_bounded(
     board: Board, store: Store, owner: psycopg.Connection, bad: dict[str, Any]
 ) -> None:
     await claim(store)
     with pytest.raises(ToolError):
-        await board.call(AS_DISPATCHER, "record_run", record=bad)
+        await board.call(AS_DISPATCHER, "report_run", record=bad)
     assert counts(owner) == (0, 0)
 
 
@@ -435,7 +435,7 @@ async def test_an_unknown_argument_beside_either_one_is_refused(
     with pytest.raises(ToolError):
         await board.call(AS_DISPATCHER, "report_status", status=FULL_STATUS, note="x")
     with pytest.raises(ToolError):
-        await board.call(AS_DISPATCHER, "record_run", record=RECORD, note="x")
+        await board.call(AS_DISPATCHER, "report_run", record=RECORD, note="x")
     assert counts(owner) == (0, 0)
 
 

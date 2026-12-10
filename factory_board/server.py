@@ -1383,7 +1383,7 @@ def build_server(
 
         return await call("report_status", DISPATCHER, run)
 
-    async def record_run(record: RunRecord) -> dict[str, Any]:
+    async def report_run(record: RunRecord) -> dict[str, Any]:
         """Write a collected run's record onto its claim: its outcome, its cost in dollars,
         the usage points of the 5-hour and the weekly window at its start and end, its
         minutes and the model it started on. A run that was never claimed is refused. A
@@ -1391,16 +1391,16 @@ def build_server(
         (status `already-recorded`), and a different one is refused."""
 
         async def run(identity: Identity) -> dict[str, Any]:
-            _, written = await store.record_run(
+            _, written = await store.report_run(
                 identity.caller, NewRunRecord(**record.model_dump())
             )
             if written:
                 log.info(
-                    "[BOARD] verb=record_run run=%s actor=%s", record.run, identity.caller.identity
+                    "[BOARD] verb=report_run run=%s actor=%s", record.run, identity.caller.identity
                 )
             return {"status": "recorded" if written else "already-recorded", "run": record.run}
 
-        return await call("record_run", DISPATCHER, run)
+        return await call("report_run", DISPATCHER, run)
 
     # ---- a stage's run ----
 
@@ -1750,7 +1750,7 @@ def build_server(
         (claim, write),
         (release, write),
         (report_status, write),
-        (record_run, write),
+        (report_run, write),
         (my_item, read_only),
         (my_issue_items, read_only),
         (write_work_item, write),
