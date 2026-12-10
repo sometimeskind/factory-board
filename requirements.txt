@@ -4,7 +4,7 @@ pydantic==2.14.4
 fastmcp==4.2.6
 py-key-value-aio[postgresql]==0.4.6
 asyncpg==0.32.0
-cryptography==50.0.2
+cryptography==51.0.1
 prometheus-client==0.26.0
 pyjwt[crypto]==2.10.1
 jinja2==3.1.6
