@@ -111,7 +111,7 @@ TOOLS = {
         "pause",
     }
     | READS,
-    "dispatcher": {"list_claimable", "claim", "release"} | READS,
+    "dispatcher": {"list_claimable", "claim", "release", "report_status", "report_run"} | READS,
     "run": {
         "my_item",
         "close_my_item",
@@ -169,6 +169,10 @@ CALLS: dict[str, dict[str, Any]] = {
         "seat_type": "normal",
     },
     "release": {"item_id": "abcdefgh", "reason": "stopped"},
+    "report_status": {
+        "status": {"at": "2026-01-01T08:00:00+00:00", "decision": {"action": "idle"}}
+    },
+    "report_run": {"record": {"run": "20260101-review-01", "outcome": "ready", "minutes": 12}},
     "pause": {"reason": "the widget press is being moved"},
     "resume": {},
     "my_item": {},
