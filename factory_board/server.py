@@ -58,6 +58,7 @@ from factory_board.kinds import (
     Repo,
     RepoPath,
     RunId,
+    RunRecord,
     Seat,
     SeatType,
     StageItem,
@@ -65,6 +66,7 @@ from factory_board.kinds import (
     StageResult,
     SubjectType,
     Ticket,
+    TickStatus,
     WorkResult,
     closes_on_refusal,
     parse_operator_item,
@@ -78,6 +80,7 @@ from factory_board.store import (
     GatewayRun,
     Item,
     NewItem,
+    NewRunRecord,
     Pause,
     Reply,
     Resolution,
@@ -120,7 +123,9 @@ PR; it closes when the group resolves before a run claims it. When a factory mer
 the alert's namespace shortly before it paged, the reconciler records the merge on that item
 as a lead (leads), for the run working the page; a page never pauses the factory. The
 dispatcher reads the queue of the stages' items, claims one for each run it starts and
-releases a claim when a run is interrupted. A tool outside the caller's tier is refused.
+releases a claim when a run is interrupted; it also reports the tick's status each pass and
+writes the record of each run it collects onto the run's claim. A tool outside the caller's
+tier is refused.
 
 A stage's run signs in with the token its claim returned, and has four tools. my_item reads
 the item the run holds. close_my_item closes it with the stage's result fields: that is the
@@ -1358,6 +1363,45 @@ def build_server(
 
         return await call("release", DISPATCHER, run)
 
+    async def report_status(status: TickStatus) -> dict[str, Any]:
+        """Report the tick's status on this pass: its time (`at`), the usage reading, what
+        the dispatcher did with the gate that held it and the item it claimed, and
+        optionally the seats whose runs are going. It replaces the status the board holds:
+        the board keeps the latest only. The board keeps `gate_since`, since which pass the
+        gate has been the same, and answers with it. Counts and names only: no text from a
+        run's stream."""
+
+        async def run(identity: Identity) -> dict[str, Any]:
+            stored = await store.report_status(
+                identity.caller, status.at, status.decision.gate, status.model_dump(mode="json")
+            )
+            return {
+                "status": "stored",
+                "gate_since": _iso(stored.gate_since),
+                "received_at": _iso(stored.received_at),
+            }
+
+        return await call("report_status", DISPATCHER, run)
+
+    async def record_run(record: RunRecord) -> dict[str, Any]:
+        """Write a collected run's record onto its claim: its outcome, its cost in dollars,
+        the usage points of the 5-hour and the weekly window at its start and end, its
+        minutes and the model it started on. A run that was never claimed is refused. A
+        claim takes one record: the same record sent again is accepted and changes nothing
+        (status `already-recorded`), and a different one is refused."""
+
+        async def run(identity: Identity) -> dict[str, Any]:
+            _, written = await store.record_run(
+                identity.caller, NewRunRecord(**record.model_dump())
+            )
+            if written:
+                log.info(
+                    "[BOARD] verb=record_run run=%s actor=%s", record.run, identity.caller.identity
+                )
+            return {"status": "recorded" if written else "already-recorded", "run": record.run}
+
+        return await call("record_run", DISPATCHER, run)
+
     # ---- a stage's run ----
 
     def assessing(identity: Identity, tool: str) -> RunToken:
@@ -1705,6 +1749,8 @@ def build_server(
         (list_claimable, write),
         (claim, write),
         (release, write),
+        (report_status, write),
+        (record_run, write),
         (my_item, read_only),
         (my_issue_items, read_only),
         (write_work_item, write),

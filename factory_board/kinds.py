@@ -1641,6 +1641,105 @@ RUN_RELEASES: dict[str, frozenset[ReleaseReason]] = {
 }
 
 
+# --- What the tick sends (homelab#3672) ---------------------------------------------------
+# Its status snapshot each pass, and the record of each run it collects, for the overview
+# page. Counts and names only: nothing from a run's stream but its tools' names. The SQL's
+# CHECKs (migrations/0025_tick_status_and_run_records.sql) use the same patterns and bounds.
+
+# A state, as the tick names it: what the dispatcher did, the gate that held it, how a run
+# ended.
+StateName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,39}$")]
+# A model's ID (`claude-opus-5-5`), with its context suffix when it has one (`[1m]`).
+ModelId = Annotated[
+    str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9.-]{0,79}(\[[a-z0-9]{1,8}\])?$")
+]
+# A tool's name in a run's stream: the harness's (`Bash`) or an MCP server's
+# (`mcp__grafana__grafana_execute`).
+StreamTool = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_.-]{0,99}$")]
+# A usage window's points. Generous: a reading past the window's share is still a reading.
+MAX_POINTS = 1000
+Points = Annotated[float, Field(strict=True, ge=0, le=MAX_POINTS, allow_inf_nan=False)]
+Count = Annotated[int, Field(strict=True, ge=0, le=1_000_000)]
+# How many seats a snapshot lists, and how many tools one seat counts.
+MAX_STATUS_SEATS = 30
+MAX_SEAT_TOOLS = 50
+# A run's minutes: at most two days, well past any stage's cap.
+MAX_RUN_MINUTES = 2880
+# A run's cost, in dollars.
+MAX_RUN_COST_USD = 1000
+# How long ago a running seat's last event was, in seconds: at most a week.
+MAX_EVENT_AGE = 7 * 86400
+RunMinutes = Annotated[float, Field(strict=True, ge=0, le=MAX_RUN_MINUTES, allow_inf_nan=False)]
+CostUsd = Annotated[float, Field(strict=True, ge=0, le=MAX_RUN_COST_USD, allow_inf_nan=False)]
+EventAge = Annotated[float, Field(strict=True, ge=0, le=MAX_EVENT_AGE, allow_inf_nan=False)]
+
+
+class UsageWindow(_Model):
+    """One usage window as the tick read it: its points, and when it resets."""
+
+    points: Points
+    resets_at: AwareDatetime | None = None
+
+
+class Usage(_Model):
+    """The tick's usage reading: the 5-hour window and the weekly one."""
+
+    w5: UsageWindow | None = None
+    w7: UsageWindow | None = None
+
+
+class DispatchDecision(_Model):
+    """What the dispatcher did on the pass, the gate that held it, and the item it claimed."""
+
+    action: StateName
+    gate: StateName | None = None
+    item: ItemRef | None = None
+
+
+class SeatStatus(_Model):
+    """A seat whose run is going: the run, its turns, its tool calls by tool name, and how
+    many seconds ago its last event was."""
+
+    seat: Seat
+    run: RunId
+    turns: Count
+    tool_calls: Annotated[dict[StreamTool, Count], Field(max_length=MAX_SEAT_TOOLS)] = {}
+    last_event_age_seconds: EventAge | None = None
+
+
+class TickStatus(_Model):
+    """The tick's status on one pass. The board keeps the latest only."""
+
+    # The time of the pass.
+    at: AwareDatetime
+    usage: Usage | None = None
+    decision: DispatchDecision
+    seats: Annotated[tuple[SeatStatus, ...], Field(max_length=MAX_STATUS_SEATS)] | None = None
+
+    @model_validator(mode="after")
+    def _seats_differ(self) -> Self:
+        seats = [entry.seat for entry in self.seats or ()]
+        if len(set(seats)) != len(seats):
+            raise ValueError("a seat is listed twice")
+        return self
+
+
+class RunRecord(_Model):
+    """A collected run's record, written once onto its claim."""
+
+    run: RunId
+    outcome: StateName
+    cost_usd: CostUsd | None = None
+    # The usage points of the 5-hour and the weekly window at the run's start and end.
+    w5_start: Points | None = None
+    w5_end: Points | None = None
+    w7_start: Points | None = None
+    w7_end: Points | None = None
+    minutes: RunMinutes
+    # The model the run started on.
+    model: ModelId | None = None
+
+
 def parse_operator_item(data: object) -> OperatorItem:
     """Validate an operator item, picking the model from its `kind`.
 

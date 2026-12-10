@@ -173,6 +173,14 @@ class FixForwardLimit(StoreError):
     it. The board refuses a fourth: assess writes a `decision` item instead."""
 
 
+class UnknownRun(StoreError):
+    """No claim was made for this run, so it has nothing to write a record onto."""
+
+
+class RecordConflict(StoreError):
+    """The run's claim holds a record already, and it is not the one sent."""
+
+
 @dataclass(frozen=True)
 class Caller:
     """Who is asking: the tier their token carries, and their identity."""
@@ -459,6 +467,80 @@ class Pause:
     paused_at: datetime
     paused_by: str
     reason: str
+
+
+@dataclass(frozen=True)
+class TickSnapshot:
+    """The tick's last status, as the board keeps it (migrations/0025): the snapshot it
+    sent, the time of its pass, its gate, since which pass the gate holds, and when the
+    board received it."""
+
+    snapshot: dict[str, Any]
+    pass_at: datetime
+    gate: str | None
+    gate_since: datetime
+    received_at: datetime
+
+
+@dataclass(frozen=True)
+class NewRunRecord:
+    """A collected run's record, as the tick sends it."""
+
+    run: str
+    outcome: str
+    minutes: float
+    cost_usd: float | None = None
+    w5_start: float | None = None
+    w5_end: float | None = None
+    w7_start: float | None = None
+    w7_end: float | None = None
+    model: str | None = None
+
+
+@dataclass(frozen=True)
+class RecordedRun:
+    """A run's record with its claim: the item, its stage, the seat, and when the run was
+    claimed and the record received."""
+
+    record: NewRunRecord
+    item_id: str
+    stage: str
+    seat: str | None
+    claimed_at: datetime
+    recorded_at: datetime
+
+
+_RUN_RECORD_COLUMNS = (
+    "run",
+    "outcome",
+    "minutes",
+    "cost_usd",
+    "w5_start",
+    "w5_end",
+    "w7_start",
+    "w7_end",
+    "model",
+)
+
+_RECORDED_RUN = sql.SQL(
+    """
+    SELECT {}, c.item_id, i.kind AS stage, c.seat, c.claimed_at, r.recorded_at
+    FROM run_records AS r
+    JOIN claims AS c ON c.run = r.run
+    JOIN items AS i ON i.id = c.item_id
+    """
+).format(sql.SQL(", ").join(sql.Identifier("r", column) for column in _RUN_RECORD_COLUMNS))
+
+
+def _recorded_run(row: DictRow) -> RecordedRun:
+    return RecordedRun(
+        record=NewRunRecord(**{column: row[column] for column in _RUN_RECORD_COLUMNS}),
+        item_id=row["item_id"],
+        stage=row["stage"],
+        seat=row["seat"],
+        claimed_at=row["claimed_at"],
+        recorded_at=row["recorded_at"],
+    )
 
 
 def new_item_id() -> str:
@@ -1257,6 +1339,90 @@ class Store:
             cur = await conn.execute("SELECT * FROM lift_pause()")
             row = await cur.fetchone()
         return None if row is None else Pause(*row)
+
+    # ---- what the tick reports (migrations/0025_tick_status_and_run_records.sql) ----
+
+    async def report_status(
+        self, caller: Caller, pass_at: datetime, gate: str | None, snapshot: dict[str, Any]
+    ) -> TickSnapshot:
+        """Replace the tick's status with this pass's. The dispatcher only. The database
+        keeps `gate_since` while the gate stays the stored one, sets it to `pass_at` when
+        the gate changes, and stamps `received_at`."""
+        async with self._as(caller) as conn:
+            cur = await conn.cursor(row_factory=dict_row).execute(
+                """
+                INSERT INTO tick_status AS t (pass_at, gate, snapshot) VALUES (%s, %s, %s)
+                ON CONFLICT (only_row) DO UPDATE
+                    SET pass_at = EXCLUDED.pass_at,
+                        gate = EXCLUDED.gate,
+                        snapshot = EXCLUDED.snapshot
+                RETURNING t.snapshot, t.pass_at, t.gate, t.gate_since, t.received_at
+                """,
+                (pass_at, gate, Jsonb(snapshot)),
+            )
+            row = await cur.fetchone()
+        assert row is not None
+        return TickSnapshot(**row)
+
+    async def tick_status(self, caller: Caller) -> TickSnapshot | None:
+        """The tick's last status, or None before its first report. The operator and the
+        process tier."""
+        async with self._as(caller) as conn:
+            cur = await conn.cursor(row_factory=dict_row).execute(
+                "SELECT snapshot, pass_at, gate, gate_since, received_at FROM tick_status"
+            )
+            row = await cur.fetchone()
+        return None if row is None else TickSnapshot(**row)
+
+    async def record_run(self, caller: Caller, record: NewRunRecord) -> tuple[RecordedRun, bool]:
+        """Write a collected run's record onto its claim. The dispatcher only. Returns the
+        stored record, and True when this call wrote it. The same record sent again changes
+        nothing and returns False; raises UnknownRun for a run that was never claimed, and
+        RecordConflict when the claim holds another record."""
+        values = {column: getattr(record, column) for column in _RUN_RECORD_COLUMNS}
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT EXISTS (SELECT FROM claims WHERE run = %s)", (record.run,)
+            )
+            if await cur.fetchone() != (True,):
+                raise UnknownRun(f"no claim was made for run {record.run}")
+            cur = await conn.execute(
+                sql.SQL(
+                    "INSERT INTO run_records ({}) VALUES ({}) ON CONFLICT (run) DO NOTHING "
+                    "RETURNING run"
+                ).format(
+                    sql.SQL(", ").join(sql.Identifier(column) for column in values),
+                    sql.SQL(", ").join(sql.Placeholder(column) for column in values),
+                ),
+                values,
+            )
+            written = await cur.fetchone() is not None
+            cur = await conn.cursor(row_factory=dict_row).execute(
+                sql.SQL("{} WHERE r.run = %s").format(_RECORDED_RUN), (record.run,)
+            )
+            row = await cur.fetchone()
+        assert row is not None
+        stored = _recorded_run(row)
+        if not written and stored.record != record:
+            raise RecordConflict(
+                f"run {record.run} has a record already, and it differs from this one"
+            )
+        return stored, written
+
+    async def run_records(
+        self, caller: Caller, since: datetime, until: datetime
+    ) -> list[RecordedRun]:
+        """The runs' records the board received from `since` up to `until`, oldest first.
+        The operator and the process tier."""
+        async with self._as(caller) as conn:
+            cur = await conn.cursor(row_factory=dict_row).execute(
+                sql.SQL(
+                    "{} WHERE r.recorded_at >= %s AND r.recorded_at < %s "
+                    "ORDER BY r.recorded_at, r.run"
+                ).format(_RECORDED_RUN),
+                (since, until),
+            )
+            return [_recorded_run(row) for row in await cur.fetchall()]
 
     async def stats(self, caller: Caller) -> Stats:
         """Counts for the metrics: open items, closed ones, per issue, the queue and the
