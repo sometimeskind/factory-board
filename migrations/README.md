@@ -13,7 +13,7 @@ Plain SQL, applied in order by `factory_board/migrate.py` and shipped in the ima
 - A migration creates no role. It grants to the roles and writes policies for them, and
   `0001` stops with a clear message when one is missing ([Roles](../README.md#roles)).
 - The migrations run as the tables' owner. `items`, `replies`, `item_after`, `claims`,
-  `operator_acts`, `heartbeats` and `pause` are under
+  `operator_acts`, `heartbeats`, `pause` and `item_runs` are under
   `FORCE ROW LEVEL SECURITY`, so the owner reads and writes them through the `*_owner`
   policies; a new table under row security needs one too, or a later migration's `UPDATE` on
   it changes no row and says nothing.
@@ -42,5 +42,6 @@ Plain SQL, applied in order by `factory_board/migrate.py` and shipped in the ima
 | `0018_usage_limit_repeat.sql` | The release reason `usage-limit-repeat`, for a usage-limit end the runner does not believe, counts toward the decision item like `result-refused`: `claims_decision_on_failed_run`, `board_decide_after_failed_runs` (with its own words, "ended on a usage limit again, which was not believed") and `release_claim` (which needs the decision's `holder` for it) are replaced (homelab#3272) |
 | `0019_alert_hook.sql` | The Alertmanager hook (homelab#3472): `items_insert_alertmanager_alert_only`, a restrictive insert policy that holds `process:alertmanager` to an `assess` item about an alert under its key `alert:<ref>`, held by nobody; the `alert_resolved_at` column; and `alert_resolved(key)`, which closes the open item under the key as superseded (`{"cause": "alert-resolved"}`) while no run holds it and sets `alert_resolved_at` while one does |
 | `0020_held_issue_no_deploy_wake.sql` | A healthy `deploy-check` close wakes no `assess` item on an issue an open operator item holds, unless it merges into an `assess` item waiting on its own failed-run decision (homelab#3499): `items_wake_assess` is replaced. Urgent and `stuck` wakes, and the next `work` item of a `more` round, are unchanged |
+| `0021_item_runs.sql` | The `run` verb (homelab#3241): the `item_runs` table, one run per item at most, which no tier writes; `request_run` for the operator (an open `kubectl` item a person holds, not break-glass, a `rollout restart`, `create job` or `annotate`, not waiting; SQLSTATE `BRD06` otherwise), `take_runs` for `process:gateway` (marks each run it hands out as running) and `record_run` for `process:gateway` (exit status 0 closes the item as done) |
 
 The `schema_migrations` table is created by the runner itself.

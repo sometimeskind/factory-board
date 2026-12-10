@@ -1,6 +1,6 @@
 """Who is calling, and at which tier.
 
-Six ways in, and the tier belongs to the token:
+Seven ways in, and the tier belongs to the token:
 
 - **The operator** signs in through FastMCP's OIDCProxy in front of Pocket ID (claude.ai).
   A user in the operator group is `human:<username>` at the operator tier.
@@ -9,8 +9,10 @@ Six ways in, and the tier belongs to the token:
   holds the same token.
 - **The nightly token** is `process:nightly` at the process tier.
 - **The reconciler token** is `process:reconciler` at the process tier.
-- **The dispatcher token** is `process:dispatcher` at the process tier. The three processes
-  share a tier and not their tools: the server tells them apart by identity.
+- **The dispatcher token** is `process:dispatcher` at the process tier.
+- **The gateway token** is `process:gateway` at the process tier: the tool gateway, which
+  takes the `kubectl` items the operator ran and records how each ended (homelab#3241). The
+  four processes share a tier and not their tools: the server tells them apart by identity.
 
 - **A run's token**, which the board mints at a claim and returns once, is `run:<id>` at
   the agent tier, with the item it holds and its stage. The board keeps only its SHA-256,
@@ -54,6 +56,7 @@ SESSION = "session"
 NIGHTLY = "nightly"
 RECONCILER = "reconciler"
 DISPATCHER = "dispatcher"
+GATEWAY = "gateway"
 # The client name of a run's token: no configured token's, since a run's is minted.
 RUN = "run"
 # The refused-token counter's label for an empty bearer token: no token has this name.
@@ -67,6 +70,8 @@ NIGHTLY_IDENTITY = "process:nightly"
 RECONCILER_IDENTITY = "process:reconciler"
 # The identity migrations/0008_claims.sql names.
 DISPATCHER_IDENTITY = "process:dispatcher"
+# The identity migrations/0021_item_runs.sql names.
+GATEWAY_IDENTITY = "process:gateway"
 # The identity migrations/0019_alert_hook.sql names. Its token is the hook's alone
 # (factory_board/hook.py): on the MCP it is an unknown token.
 ALERTMANAGER_IDENTITY = "process:alertmanager"
@@ -87,7 +92,7 @@ class Identity:
 
 
 class StaticTokens(TokenVerifier):
-    """The session, nightly, reconciler and dispatcher tokens, and with `run_for_token` the
+    """The session, nightly, reconciler, dispatcher and gateway tokens, and with `run_for_token` the
     runs' tokens, on the private route only."""
 
     def __init__(
@@ -122,7 +127,7 @@ class StaticTokens(TokenVerifier):
         return request.headers.getlist(self._route_header) == ["private"]
 
     def accepts(self, token: str) -> str | None:
-        """The token's name (`session`, `nightly`, `reconciler` or `dispatcher`), or None
+        """The token's name (`session`, `nightly`, `reconciler`, `dispatcher` or `gateway`), or None
         when it is not accepted."""
         name = self._named(token)
         if name is None:
@@ -220,6 +225,7 @@ def build_auth(
             (NIGHTLY, settings.nightly_token_sha256),
             (RECONCILER, settings.reconciler_token_sha256),
             (DISPATCHER, settings.dispatcher_token_sha256),
+            (GATEWAY, settings.gateway_token_sha256),
         )
         if sha256 is not None
     }
@@ -262,6 +268,8 @@ def identity_resolver(
                 return Identity(Caller(Tier.PROCESS, RECONCILER_IDENTITY), operator_typed=False)
             if name == DISPATCHER:
                 return Identity(Caller(Tier.PROCESS, DISPATCHER_IDENTITY), operator_typed=False)
+            if name == GATEWAY:
+                return Identity(Caller(Tier.PROCESS, GATEWAY_IDENTITY), operator_typed=False)
             run = await static.run_of(token.token)
             if run is not None:
                 return Identity(Caller(Tier.AGENT, f"run:{run.run}"), operator_typed=False, run=run)

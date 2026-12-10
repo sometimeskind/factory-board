@@ -220,6 +220,7 @@ def test_0014_applies_on_a_database_at_0013(
         "0018_usage_limit_repeat",
         "0019_alert_hook",
         "0020_held_issue_no_deploy_wake",
+        "0021_item_runs",
     ]
     with as_tier(app_url, DISPATCHER) as tier:
         tier.execute(

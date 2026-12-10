@@ -58,6 +58,13 @@ _FIX_FORWARD_SQLSTATE = "BRD04"
 # And what claim_item raises while the factory is paused.
 _PAUSED_SQLSTATE = "BRD05"
 
+# And what request_run and record_run raise for an item that can't run, or a run that is
+# not the gateway's to record (migrations/0021_item_runs.sql).
+_NOT_RUNNABLE_SQLSTATE = "BRD06"
+
+# How many gateway runs take_runs hands out at once, at most.
+MAX_TAKE_RUNS = 50
+
 # How many items one item may wait on.
 MAX_AFTER = 10
 
@@ -74,7 +81,8 @@ _ITEM = sql.SQL(
         SELECT a.after_id
         FROM item_after AS a JOIN items AS before ON before.id = a.after_id
         WHERE a.item_id = items.id AND items.closed_at IS NULL AND before.closed_at IS NULL
-    ) AS waiting_on
+    ) AS waiting_on,
+    (SELECT to_jsonb(r) FROM item_runs AS r WHERE r.item_id = items.id) AS gateway_run
     """
 )
 
@@ -147,6 +155,10 @@ class Paused(StoreError):
     """The factory is paused, and the item is not one that is claimed all the same."""
 
 
+class NotRunnable(StoreError):
+    """The gateway can't run this item, or the run is not the caller's to record."""
+
+
 class FixForwardLimit(StoreError):
     """Assess has written three `work` items for the issue since the operator last acted on
     it. The board refuses a fourth: assess writes a `decision` item instead."""
@@ -201,6 +213,39 @@ class NewItem:
 
 
 @dataclass(frozen=True)
+class GatewayRun:
+    """A `kubectl` item's run by the gateway (migrations/0021_item_runs.sql): asked for by
+    the operator, taken by the gateway, recorded. An item has one at most, ever."""
+
+    requested_at: datetime
+    requested_by: str
+    handed_at: datetime | None = None
+    handed_to: str | None = None
+    finished_at: datetime | None = None
+    exit_status: int | None = None
+    output: tuple[str, ...] = ()
+
+    @property
+    def state(self) -> str:
+        """`requested`, `running` (taken, not recorded), `succeeded` or `failed`."""
+        if self.handed_at is None:
+            return "requested"
+        if self.finished_at is None:
+            return "running"
+        return "succeeded" if self.exit_status == 0 else "failed"
+
+
+@dataclass(frozen=True)
+class TakenRun:
+    """A run the gateway took: the item and its fields, which the gateway checks itself."""
+
+    item_id: str
+    fields: dict[str, Any]
+    requested_at: datetime
+    requested_by: str
+
+
+@dataclass(frozen=True)
 class Item:
     id: str
     assignee: str
@@ -238,6 +283,8 @@ class Item:
     # On an `assess` item about an alert that a run held: when its group resolved
     # (migrations/0019_alert_hook.sql). None otherwise.
     alert_resolved_at: datetime | None = None
+    # On a `kubectl` item the operator ran with the gateway: the run. None otherwise.
+    gateway_run: GatewayRun | None = None
 
     @property
     def is_open(self) -> bool:
@@ -441,6 +488,28 @@ def _item(row: DictRow) -> Item:
         after=tuple(sorted(row["after"])),
         waiting_on=tuple(sorted(row["waiting_on"])),
         alert_resolved_at=row["alert_resolved_at"],
+        gateway_run=_gateway_run(row.get("gateway_run")),
+    )
+
+
+def _when(value: str | None) -> datetime | None:
+    return None if value is None else datetime.fromisoformat(value)
+
+
+def _gateway_run(data: dict[str, Any] | None) -> GatewayRun | None:
+    """The run as to_jsonb gives it, or None for an item with none."""
+    if data is None:
+        return None
+    requested_at = _when(data["requested_at"])
+    assert requested_at is not None
+    return GatewayRun(
+        requested_at=requested_at,
+        requested_by=data["requested_by"],
+        handed_at=_when(data["handed_at"]),
+        handed_to=data["handed_to"],
+        finished_at=_when(data["finished_at"]),
+        exit_status=data["exit_status"],
+        output=tuple(data["output"]),
     )
 
 
@@ -478,6 +547,8 @@ def _translate(exc: psycopg.Error) -> StoreError | None:
         return NotClaimable(exc.diag.message_primary or "the item is not claimable")
     if exc.sqlstate == _PAUSED_SQLSTATE:
         return Paused(exc.diag.message_primary or "the factory is paused")
+    if exc.sqlstate == _NOT_RUNNABLE_SQLSTATE:
+        return NotRunnable(exc.diag.message_primary or "the item can't run")
     if exc.sqlstate == _FIX_FORWARD_SQLSTATE:
         return FixForwardLimit(exc.diag.message_primary or "the fix-forward limit is reached")
     if isinstance(exc, errors.InsufficientPrivilege):
@@ -1069,6 +1140,43 @@ class Store:
             row = await cur.fetchone()
         assert row is not None
         return row[0], row[1]
+
+    # ---- the gateway's runs ----
+
+    async def request_run(self, caller: Caller, item_id: str) -> Item:
+        """Ask the gateway to run a `kubectl` item, once. The operator tier only; the rules
+        are request_run's (migrations/0021_item_runs.sql): NotRunnable says which one
+        refused, ItemWaiting and ItemClosed as for done."""
+        async with self._as(caller) as conn:
+            await conn.execute("SELECT request_run(%s)", (item_id,))
+            item = await self._fetch(conn, item_id)
+        assert item is not None
+        return item
+
+    async def take_runs(self, caller: Caller, most: int = MAX_TAKE_RUNS) -> list[TakenRun]:
+        """The runs asked for, oldest first, each marked running as it is taken and never
+        handed out again. The gateway only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT item_id, fields, requested_at, requested_by FROM take_runs(%s)", (most,)
+            )
+            rows = await cur.fetchall()
+        return [TakenRun(*row) for row in rows]
+
+    async def record_run(
+        self, caller: Caller, item_id: str, exit_status: int, output: tuple[str, ...]
+    ) -> tuple[Item, bool]:
+        """Record how a run the gateway took ended. Exit status 0 closes the item as done,
+        unless the operator closed it meanwhile; returns the item and whether this closed
+        it. The gateway only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT record_run(%s, %s, %s)", (item_id, exit_status, list(output))
+            )
+            row = await cur.fetchone()
+            item = await self._fetch(conn, item_id)
+        assert row is not None and item is not None
+        return item, bool(row[0])
 
     async def record_heartbeat(self, caller: Caller) -> datetime:
         """Record that the reconciler finished a pass, at the database's time. The

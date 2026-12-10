@@ -121,6 +121,7 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 | The nightly | The nightly token | `process:nightly` | `board_process` |
 | The reconciler | The reconciler token | `process:reconciler` | `board_process` |
 | The dispatcher | The dispatcher token | `process:dispatcher` | `board_process` |
+| The tool gateway | The gateway token | `process:gateway` | `board_process` |
 | A stage's run | The token its claim returned, once | `run:<id>` | `board_agent` |
 | Alertmanager | The Alertmanager token, on the hook's port only | `process:alertmanager` | `board_process` |
 
@@ -205,16 +206,17 @@ hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 
 | Tier | Tools |
 |---|---|
-| Operator | `list_items`, `get_item`, `done`, `answer`, `reply`, `defer`, `reject`, `bump`, `pause`, `resume` |
+| Operator | `list_items`, `get_item`, `done`, `answer`, `reply`, `defer`, `reject`, `bump`, `run`, `pause`, `resume` |
 | Session | `create_item`, `list_items`, `get_item`, `update_pr_head` |
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item` |
+| Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)) |
 
 The operator and a session also have `list_pipeline_items` and `list_assessments`: the
-pipeline's queue can be read by every caller but the nightly and a run. The three processes
-share a tier and are told apart by identity; so do a session and a run.
+pipeline's queue can be read by every caller but the nightly, a run and the gateway. The
+four processes share a tier and are told apart by identity; so do a session and a run.
 The reconciler also has `list_items`, for its orphaned sweep: an issue with an open item of
 the operator's is not orphaned.
 
@@ -236,6 +238,44 @@ the operator's is not orphaned.
   the merge script merges, and the reconciler closes the item when GitHub shows the merge.
 - `heartbeat` records that a pass finished, at the database's time (`record_heartbeat`,
   for `process:reconciler` alone). The metrics export it.
+
+### The gateway's runs
+
+The operator can have the tool gateway (homelab#3241, its code in
+`sometimeskind/factory-gateway`) run a `kubectl` item's command on the cluster, instead of
+pasting it into the phone's VM (`migrations/0021_item_runs.sql`). The gateway holds the
+cluster credential; the board holds none.
+
+- **`run`** (the operator) asks for it. It is refused (SQLSTATE `BRD06`, with the reason)
+  unless the item is an open `kubectl` item a person holds, is not break-glass (its machine
+  is the phone's VM), and its verb is `rollout restart`, `create job` or `annotate`. A
+  `delete` stays a command for the phone's VM. While `FACTORY_BOARD_GATEWAY_TOKEN_SHA256` is
+  unset, `run` is refused outright: nothing would take the run, and the item could never
+  run again. A waiting item is refused as `done` is
+  (`BRD02`), a closed one as any change is (`BRD01`). It counts as the operator acting on the
+  item's issue. `done` keeps its meaning: the command was run, by hand. It runs nothing.
+- **Once, ever.** An item has one run at most (the `item_runs` table, keyed by item): a
+  second `run` is refused, whatever came of the first.
+- **`list_runs`** (the gateway) hands out the runs asked for, oldest first, each with the
+  item's fields, and marks each running in the same transaction: no run is handed out twice.
+  A run whose item closed before the gateway took it is never taken. The gateway checks the
+  fields itself before it acts.
+- **`record_run`** (the gateway) records how a run it took ended: an exit status (0 is a
+  success) and at most 20 lines of output, each one line of at most 300 characters. A success
+  closes the item as `done`, with the result `{"cause": "run", "exit_status": 0}`, unless
+  the operator closed it meanwhile. A failure leaves the item open with the error, and
+  nothing runs it again.
+- **A run that was taken and never recorded stays running.** Whether it ran is not known,
+  and a second `create job` duplicates the work. Such an item, or one that failed, is the
+  operator's to close (Done or Reject); a session writes a new item if the step is still
+  wanted.
+- `get_item` shows the run under `gateway_run`: its `state` (`requested`, `running`,
+  `succeeded`, `failed`), who asked and when, and once recorded the exit status and output.
+- In the database no tier writes `item_runs`. `request_run` is for the operator's tier and
+  checks that the actor is a person; `take_runs` and `record_run` are for the process tier
+  and check that the actor is `process:gateway`. All three run as the owner.
+- `run`, `take` and `record-run` each log a `[BOARD]` line with the item's ID, as the
+  other verbs do.
 
 ### The pause flag
 
@@ -609,7 +649,8 @@ wake assess.
 | `FACTORY_BOARD_NIGHTLY_TOKEN_SHA256` | The SHA-256 of the nightly's token. Unset, that token is off |
 | `FACTORY_BOARD_RECONCILER_TOKEN_SHA256` | The SHA-256 of the reconciler's token. Unset, that token is off |
 | `FACTORY_BOARD_DISPATCHER_TOKEN_SHA256` | The SHA-256 of the dispatcher's token. Unset, that token is off |
-| `FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256` | The SHA-256 of Alertmanager's token, for the hook only. Unset, the hook refuses every request. The five hashes must differ, and none may be the hash of an empty token |
+| `FACTORY_BOARD_GATEWAY_TOKEN_SHA256` | The SHA-256 of the tool gateway's token. Unset, that token is off and no run is taken |
+| `FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256` | The SHA-256 of Alertmanager's token, for the hook only. Unset, the hook refuses every request. The six hashes must differ, and none may be the hash of an empty token |
 | `FACTORY_BOARD_SESSION_KEY` | The HMAC key of the overview page's cookies, at least 32 characters. Unset, every page path is 404 ([The overview page](#the-overview-page)) |
 
 `python -m factory_board migrate` applies the pending migrations and exits. A command asks

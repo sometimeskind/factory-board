@@ -210,6 +210,7 @@ def test_an_unusable_server_setting_is_refused(extra: dict[str, str], message: s
         "FACTORY_BOARD_NIGHTLY_TOKEN_SHA256",
         "FACTORY_BOARD_RECONCILER_TOKEN_SHA256",
         "FACTORY_BOARD_DISPATCHER_TOKEN_SHA256",
+        "FACTORY_BOARD_GATEWAY_TOKEN_SHA256",
         "FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256",
     ],
 )
