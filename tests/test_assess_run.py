@@ -57,6 +57,7 @@ CHECKS = [
 NONE: dict[str, Any] = {
     "kind": "assess",
     "wanted": [],
+    "friction": [],
     "outcome": "none",
     "summary": "An open work item covers the issue.",
     "done_when": [UNMET],

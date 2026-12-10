@@ -970,6 +970,48 @@ def _wants_differ(wanted: tuple[Want, ...]) -> tuple[Want, ...]:
 Wanted = Annotated[tuple[Want, ...], Field(default=(), max_length=5), AfterValidator(_wants_differ)]
 
 
+class FrictionKind(StrEnum):
+    # A check, build or command that cost much of the run.
+    SLOW = "slow"
+    # A doc, comment, name or error message that sent the run the wrong way.
+    MISLEADING = "misleading"
+    # A check that failed and passed with no change.
+    FLAKY = "flaky"
+    # A step done by hand that a script should do.
+    TOIL = "toil"
+    # A bug outside the item's task.
+    BUG_SEEN = "bug-seen"
+
+
+class FrictionCost(StrEnum):
+    # The run lost time to it.
+    MINUTES = "minutes"
+    # The run went the wrong way and had to come back.
+    WRONG_TURN = "wrong-turn"
+
+
+# Where a run hit friction: a pointer (repo and path, a check or workflow name, a script, a
+# command), never a quote. One line.
+FrictionWhere = Annotated[
+    str, StringConstraints(min_length=1, max_length=200), AfterValidator(_one_line)
+]
+
+
+class Friction(_Model):
+    """One thing in the code or the tooling that cost a run (homelab#3579): not a
+    capability it lacked (that is `Want`), and not the item's own task. The board stores
+    it; the operator and the retro stage read the count over many runs."""
+
+    kind: FrictionKind
+    where: FrictionWhere
+    cost: FrictionCost
+    why: Why
+
+
+# On every stage's close: at most five.
+Frictions = Annotated[tuple[Friction, ...], Field(default=(), max_length=5)]
+
+
 class AlertsState(StrEnum):
     """Whether a deploy-check run read the alert state of the namespaces its change touched
     (#3275): through Grafana, firing since the change went live and pending now."""
@@ -1004,6 +1046,8 @@ class DeployCheckResult(_Model):
     summary: Prose
     # What the run did not have and would have used.
     wanted: Wanted
+    # What in the code or the tooling cost the run.
+    friction: Frictions
     # Where to look: a log query, a pod, an Application, an alert. Pointers, not quotes.
     evidence: tuple[Prose, ...] = Field(min_length=1, max_length=10)
     # For `stuck` only: the decision item the run wrote for the operator.
@@ -1060,6 +1104,8 @@ class ReviewResult(_Model):
     summary: Prose
     # What the run did not have and would have used.
     wanted: Wanted
+    # What in the code or the tooling cost the run.
+    friction: Frictions
     # Every check of the list, once each.
     checks: tuple[Checked, ...] = Field(min_length=len(ReviewCheck), max_length=len(ReviewCheck))
     # The PR comment the run wrote with the checklist result.
@@ -1320,6 +1366,8 @@ class AssessResult(_Model):
     summary: Prose
     # What the run did not have and would have used.
     wanted: Wanted
+    # What in the code or the tooling cost the run.
+    friction: Frictions
     # A row per done-when item. None for an issue that names no done-when.
     done_when: tuple[DoneWhen, ...] = Field(default=(), max_length=30)
     # Every check of the rubric, once each.
@@ -1389,6 +1437,8 @@ class WorkResult(_Model):
     summary: Prose
     # What the run did not have and would have used.
     wanted: Wanted
+    # What in the code or the tooling cost the run.
+    friction: Frictions
     # The PR the run worked on. Needed for `ready`.
     pr: PullRequest | None = None
     # For `ready` only: the commit the run marked ready, with green checks.

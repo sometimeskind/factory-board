@@ -28,6 +28,7 @@ PR = {"repo": REPO, "number": 202}
 READY: dict[str, Any] = {
     "kind": "work",
     "wanted": [],
+    "friction": [],
     "outcome": "ready",
     "summary": "The press config is moved.",
     "pr": PR,

@@ -373,6 +373,12 @@ run holds.
   and this is how a run says which one it needed. It grants nothing and the board does
   nothing with it: the orchestrator logs it per run, and the operator decides what a role
   gets.
+- Every stage's result also takes an optional `friction` (homelab#3579): at most five
+  entries, each a `kind` (`slow`, `misleading`, `flaky`, `toil`, `bug-seen`), a `where`
+  (a one-line pointer: a repo and path, a check, a script or a command, never a quote), a
+  `cost` (`minutes`, `wrong-turn`) and a one-line `why`. It is what in the code or the
+  tooling cost the run, not a capability it lacked (that is `wanted`). The board stores it,
+  as `[]` when it is left out, and does nothing else with it yet.
 - `close_my_item` closes it as done, with the stage's result fields as the item's `result`.
   It is the run's last act. The fields are a model per stage (`STAGE_RESULTS` in
   `factory_board/kinds.py`); a stage without one can't close yet. `deploy-check`,
