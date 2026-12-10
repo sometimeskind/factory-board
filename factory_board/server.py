@@ -29,6 +29,7 @@ from factory_board.kinds import (
     FAILED_RUN_RELEASES,
     MAX_WAIT_DAYS,
     MAX_WORK_PULL_REQUESTS,
+    NOT_PLANNED,
     RUN_CREATES,
     RUN_RELEASES,
     STAGE_RESULTS,
@@ -1333,6 +1334,40 @@ def build_server(
             raise ToolError(f"{tool} is an assess run's tool, not a {own.stage} run's")
         return own
 
+    def asks_not_planned(item: Item) -> bool:
+        """A decision item that offers the operator the close as not planned."""
+        return item.kind == "decision" and NOT_PLANNED in (item.fields.get("options") or ())
+
+    async def names_the_operator_s_not_planned(identity: Identity, held: Item, named: str) -> None:
+        """Refuse a close as not planned unless the item it names is a decision on the run's
+        issue that offered NOT_PLANNED and was answered with it, and no such decision closed
+        after it: the operator's last word on the question counts (homelab#3643). The item
+        is the operator's answer, not the run's, so any writer's will do."""
+        asked = await store.get_item(identity.caller, named)
+        answered = asked.result if asked.resolution is Resolution.ANSWERED else None
+        if (
+            held.subject is None
+            or asked.subject != held.subject
+            or not asks_not_planned(asked)
+            or (answered or {}).get("answer") != NOT_PLANNED
+            or asked.closed_at is None
+        ):
+            raise ToolError(
+                f"item {named} is not a decision item on this run's issue that the operator "
+                f"answered {NOT_PLANNED!r}"
+            )
+        about = await store.list_about(identity.caller, held.subject, limit=ABOUT_LIMIT)
+        last_at: datetime = asked.closed_at
+        last_id: str = asked.id
+        for item, _ in about:
+            if asks_not_planned(item) and item.closed_at is not None and item.closed_at > last_at:
+                last_at, last_id = item.closed_at, item.id
+        if last_id != asked.id:
+            raise ToolError(
+                f"item {last_id} asked the operator the same later, and is their last word "
+                f"on it, not item {named}"
+            )
+
     async def assess_names_its_own(identity: Identity, own: RunToken, result: AssessResult) -> None:
         """Refuse an assess result that names an item this run did not write, or a wait
         that is not ahead. The model has checked that the fields fit the outcome."""
@@ -1344,6 +1379,8 @@ def build_server(
                 raise ToolError(
                     f"item {result.work} is not a work item this run wrote for its issue"
                 )
+        if result.not_planned is not None:
+            await names_the_operator_s_not_planned(identity, held, result.not_planned)
         written: list[Item] = []
         for item_id in result.items:
             item = await store.get_item(identity.caller, item_id)
@@ -1522,7 +1559,9 @@ def build_server(
         the items it wrote for the operator (create_item), one of which holds the issue; a
         plan has a session item among them. `wait` gives the time to assess again, at most
         90 days ahead, and what to check then: the board writes that assess item itself.
-        `close` names the comment the issue was closed with. `none` names nothing.
+        `close` names the comment the issue was closed with, and needs every done-when item
+        met, unless it names in `not_planned` the decision item on the issue that the
+        operator answered 'Close as not planned'. `none` names nothing.
 
         A work run closes as ready with its PR and the commit it marked ready, and says
         with `more` whether the issue needs another PR once this one is live; as gave-up

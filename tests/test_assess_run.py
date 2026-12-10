@@ -33,7 +33,7 @@ from test_server import (
 )
 
 from factory_board.auth import Identity
-from factory_board.kinds import AssessResult, IssueWork
+from factory_board.kinds import NOT_PLANNED, AssessResult, IssueWork
 
 board = test_server.board
 
@@ -66,6 +66,7 @@ NONE: dict[str, Any] = {
     "items": [],
     "wait": None,
     "comment": None,
+    "not_planned": None,
 }
 SESSION_ITEM: dict[str, Any] = {
     "kind": "session",
@@ -126,6 +127,10 @@ def test_an_assess_result_fits_its_outcome() -> None:
     assert AssessResult.model_validate(waiting(ahead(days=7))).wait is not None
     closed = NONE | {"outcome": "close", "done_when": [MET], "comment": 4_000_000_001}
     assert AssessResult.model_validate(closed).comment == 4_000_000_001
+    # A close as not planned names the operator's answer, and its rows needn't be met.
+    dropped = closed | {"done_when": [UNMET], "not_planned": "abcdefgh"}
+    assert AssessResult.model_validate(dropped).not_planned == "abcdefgh"
+    assert AssessResult.model_validate(dropped | {"done_when": []}).not_planned == "abcdefgh"
 
 
 def test_an_assess_result_says_how_each_done_when_item_is_verified() -> None:
@@ -157,6 +162,8 @@ def test_an_assess_result_says_how_each_done_when_item_is_verified() -> None:
         (NONE | {"outcome": "close", "done_when": [MET]}, "close needs `comment`"),
         (NONE | {"outcome": "close", "comment": 7}, "every done-when item met"),
         (NONE | {"outcome": "close", "comment": 7, "done_when": [MET, UNMET]}, "every done-when"),
+        (NONE | {"not_planned": "abcdefgh"}, "`not_planned` is for the outcome close only"),
+        (NONE | {"outcome": "close", "not_planned": "abcdefgh"}, "close needs `comment`"),
         (NONE | {"done_when": [UNMET | {"kind": "probe"}]}, "the kind probe needs `probe`"),
         (NONE | {"done_when": [TESTED | {"probe": PROMQL}]}, "for the kind probe only"),
         (NONE | {"done_when": [UNMET | {"probe": PROMQL}]}, "for the kind probe only"),
@@ -307,6 +314,60 @@ async def test_an_assess_run_writes_decision_and_session_items_only(board: Board
     assert (await board.call(run, "my_item"))["open"]
     closed = await board.call(run, "close_my_item", result=result("plan", decision, session))
     assert closed["item"]["result"]["items"] == [decision, session]
+
+
+# ---- a close as not planned ----
+
+SHOULD_IT: dict[str, Any] = DECISION | {
+    "summary": "The issue repeats an open one.",
+    "options": [NOT_PLANNED, "Do it as written", "Revise it"],
+}
+
+
+async def answered(
+    board: Board, option: int | None, item: dict[str, Any] = SHOULD_IT, text: str | None = None
+) -> str:
+    """A decision item about the issue, answered by the operator with the option or text."""
+    item_id = await board.create(item)
+    await board.call(AS_OPERATOR, "answer", item_id=item_id, option=option, text=text)
+    return item_id
+
+
+def not_planned(item_id: str) -> dict[str, Any]:
+    return NONE | {"outcome": "close", "comment": 7, "not_planned": item_id}
+
+
+async def test_a_close_as_not_planned_names_the_operator_s_answer(board: Board) -> None:
+    keep = await answered(board, 2)
+    close = await answered(board, 1)
+    elsewhere = await answered(board, 1, SHOULD_IT | {"ticket": {"repo": REPO, "number": 102}})
+    # The words alone, typed on a decision that never offered them, are not the answer.
+    typed = await answered(board, None, DECISION, text=NOT_PLANNED)
+    still_open = await board.create(SHOULD_IT)
+    other = await board.create(MANUAL)
+    run, _ = await assessing(board)
+
+    for refused in (keep, elsewhere, typed, still_open, other):
+        with pytest.raises(ToolError, match=f"item {refused} is not a decision item on this"):
+            await board.call(run, "close_my_item", result=not_planned(refused))
+    with pytest.raises(ToolError, match="no item"):
+        await board.call(run, "close_my_item", result=not_planned("abcdefgh"))
+    assert (await board.call(run, "my_item"))["open"]
+    # The item was written by another run, or a session: it is the operator's answer that counts.
+    closed = await board.call(run, "close_my_item", result=not_planned(close))
+    assert (closed["item"]["result"]["not_planned"], closed["item"]["result"]["done_when"]) == (
+        close,
+        [UNMET],
+    )
+
+
+async def test_a_later_answer_to_the_same_question_takes_the_close_back(board: Board) -> None:
+    close = await answered(board, 1)
+    keep = await answered(board, 2)
+    run, _ = await assessing(board)
+    with pytest.raises(ToolError, match=f"item {keep} asked the operator the same later"):
+        await board.call(run, "close_my_item", result=not_planned(close))
+    assert (await board.call(run, "my_item"))["open"]
 
 
 # ---- the wait ----
