@@ -1,0 +1,399 @@
+"""The fact an operator item closes on, in Postgres with plain SQL past the server
+(migrations/0022_closes_on.sql): the column's checks, the fact the board writes on a
+pr-approve item, and close_for_fact, which closes an item a person holds for the reconciler
+only, as done only, and only on the cause its fact names.
+
+Every repo, number and branch here is invented.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, cast
+
+import psycopg
+import pytest
+from helpers import (
+    DISPATCHER,
+    NIGHTLY,
+    OPERATOR,
+    RECONCILER,
+    REPO,
+    SESSION,
+    as_tier,
+    insert_row,
+)
+from psycopg import errors
+from psycopg.types.json import Jsonb
+
+from factory_board.config import DEFAULT_MIGRATIONS_DIR
+from factory_board.migrate import apply_migrations
+from factory_board.store import Caller
+
+ITEM = "aaaaaaaa"
+OTHER = "bbbbbbbb"
+MERGED: dict[str, Any] = {"type": "pr-merged", "repo": REPO, "number": 303}
+READY: dict[str, Any] = {"type": "pr-ready", "repo": REPO, "branch": "feat/101-press"}
+APPLIED: dict[str, Any] = {
+    "type": "applied",
+    "module": "desec",
+    "pr": {"repo": REPO, "number": 304},
+}
+APPROVED: dict[str, Any] = {"type": "pr-approved", "repo": REPO, "number": 202}
+CLOSE = "SELECT close_for_fact(%s, %s)"
+
+
+@pytest.fixture
+def owner(migrated: None, owner_url: str) -> Iterator[psycopg.Connection]:
+    with psycopg.connect(owner_url, autocommit=True) as connection:
+        yield connection
+
+
+def write(app_url: str, item_id: str = ITEM, caller: Caller = SESSION, **row: Any) -> None:
+    """The caller writes an item the operator holds, as itself."""
+    tier, _, run = caller.identity.partition(":")
+    with as_tier(app_url, caller) as conn:
+        insert_row(
+            conn,
+            **{
+                "id": item_id,
+                "created_by": caller.identity,
+                "created_run": None if tier == "process" else run,
+            }
+            | row,
+        )
+
+
+def state(owner: psycopg.Connection, item_id: str = ITEM) -> tuple[Any, ...]:
+    found = owner.execute(
+        "SELECT closed_at IS NULL, resolution, result FROM items WHERE id = %s", (item_id,)
+    ).fetchone()
+    assert found is not None
+    return found
+
+
+def close(app_url: str, cause: str, item_id: str = ITEM, caller: Caller = RECONCILER) -> Any:
+    with as_tier(app_url, caller) as conn:
+        found = conn.execute(CLOSE, (item_id, cause)).fetchone()
+    assert found is not None
+    return found[0]
+
+
+def refused(exc: pytest.ExceptionInfo[psycopg.Error]) -> str:
+    assert exc.value.sqlstate == "BRD07", exc.value
+    return exc.value.diag.message_primary or ""
+
+
+# ---- the close ----
+
+
+def test_the_reconciler_closes_on_the_declared_fact(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    write(app_url, closes_on=Jsonb(MERGED))
+    assert close(app_url, "merged") == MERGED
+    assert state(owner) == (False, "done", {"cause": "merged", "fact": MERGED})
+
+
+@pytest.mark.parametrize(
+    ("fact", "cause"),
+    [(READY, "ready"), (MERGED, "merged")],
+)
+def test_each_fact_closes_on_its_own_cause(
+    app_url: str, owner: psycopg.Connection, fact: dict[str, Any], cause: str
+) -> None:
+    write(app_url, closes_on=Jsonb(fact))
+    close(app_url, cause)
+    assert state(owner) == (False, "done", {"cause": cause, "fact": fact})
+
+
+def test_no_closes_on_is_refused(app_url: str, owner: psycopg.Connection) -> None:
+    write(app_url)
+    with pytest.raises(psycopg.Error) as exc:
+        close(app_url, "merged")
+    assert "declared no closes_on" in refused(exc)
+    assert state(owner) == (True, None, None)
+
+
+@pytest.mark.parametrize(
+    ("fact", "cause"),
+    [
+        (MERGED, "ready"),
+        (MERGED, "approved"),
+        (READY, "merged"),
+        (APPLIED, "merged"),
+        (MERGED, "head-moved"),
+    ],
+)
+def test_a_mismatched_cause_is_refused(
+    app_url: str, owner: psycopg.Connection, fact: dict[str, Any], cause: str
+) -> None:
+    kind = "terraform-apply" if fact is APPLIED else "manual"
+    write(app_url, kind=kind, closes_on=Jsonb(fact))
+    with pytest.raises(psycopg.Error) as exc:
+        close(app_url, cause)
+    assert f"not {cause}" in refused(exc)
+    assert state(owner) == (True, None, None)
+
+
+@pytest.mark.parametrize("caller", [NIGHTLY, DISPATCHER], ids=lambda c: c.identity)
+def test_another_process_is_refused(
+    app_url: str, owner: psycopg.Connection, caller: Caller
+) -> None:
+    write(app_url, closes_on=Jsonb(MERGED))
+    with pytest.raises(errors.InsufficientPrivilege, match="only the reconciler"):
+        close(app_url, "merged", caller=caller)
+    assert state(owner) == (True, None, None)
+
+
+@pytest.mark.parametrize("caller", [SESSION, OPERATOR], ids=lambda c: c.identity)
+def test_a_session_and_the_operator_may_not_call_it(
+    app_url: str, owner: psycopg.Connection, caller: Caller
+) -> None:
+    write(app_url, closes_on=Jsonb(MERGED))
+    with pytest.raises(errors.InsufficientPrivilege, match="permission denied for function"):
+        close(app_url, "merged", caller=caller)
+    assert state(owner) == (True, None, None)
+
+
+def test_a_reconciler_update_of_a_person_s_item_changes_nothing(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    """No policy was loosened: past the function, the holder rule stands. A superseded
+    close, or a done one, by plain UPDATE changes no row."""
+    write(app_url, closes_on=Jsonb(MERGED))
+    for resolution in ("superseded", "done"):
+        with as_tier(app_url, RECONCILER) as conn:
+            changed = conn.execute(
+                "UPDATE items SET closed_at = now(), resolution = %s, result = %s WHERE id = %s",
+                (resolution, Jsonb({"cause": "merged"}), ITEM),
+            )
+            assert changed.rowcount == 0
+    assert state(owner) == (True, None, None)
+
+
+def test_an_item_a_process_holds_is_refused(app_url: str, owner: psycopg.Connection) -> None:
+    """The reconciler's own items close by the holder rule, not by this function."""
+    write(
+        app_url,
+        caller=RECONCILER,
+        kind="pr-approve",
+        subject_type="pr",
+        subject_ref="202",
+        claimed_by=RECONCILER.identity,
+    )
+    with pytest.raises(psycopg.Error) as exc:
+        close(app_url, "approved")
+    assert "not by a person" in refused(exc)
+    assert state(owner) == (True, None, None)
+
+
+def test_a_closed_item_is_refused(app_url: str, owner: psycopg.Connection) -> None:
+    write(app_url, closes_on=Jsonb(MERGED))
+    with as_tier(app_url, OPERATOR) as conn:
+        conn.execute(
+            "UPDATE items SET closed_at = now(), resolution = 'done' WHERE id = %s", (ITEM,)
+        )
+    with pytest.raises(psycopg.Error) as exc:
+        close(app_url, "merged")
+    assert exc.value.sqlstate == "BRD01"
+
+
+def test_a_waiting_item_is_refused(app_url: str, owner: psycopg.Connection) -> None:
+    write(app_url, OTHER)
+    with as_tier(app_url, SESSION) as conn:
+        insert_row(conn, id=ITEM, closes_on=Jsonb(MERGED), created_run="0a1b2c3d")
+        conn.execute("INSERT INTO item_after (item_id, after_id) VALUES (%s, %s)", (ITEM, OTHER))
+    with pytest.raises(psycopg.Error) as exc:
+        close(app_url, "merged")
+    assert exc.value.sqlstate == "BRD02"
+    assert state(owner) == (True, None, None)
+
+
+def test_a_done_close_lets_what_waits_go_ahead(app_url: str, owner: psycopg.Connection) -> None:
+    write(app_url, closes_on=Jsonb(MERGED))
+    with as_tier(app_url, SESSION) as conn:
+        insert_row(conn, id=OTHER, created_run="0a1b2c3d")
+        conn.execute("INSERT INTO item_after (item_id, after_id) VALUES (%s, %s)", (OTHER, ITEM))
+    close(app_url, "merged")
+    # Nothing cascaded, and the waiting item now closes as done.
+    assert state(owner, OTHER) == (True, None, None)
+    with as_tier(app_url, OPERATOR) as conn:
+        changed = conn.execute(
+            "UPDATE items SET closed_at = now(), resolution = 'done' WHERE id = %s", (OTHER,)
+        )
+        assert changed.rowcount == 1
+
+
+# ---- the column ----
+
+
+def test_applied_is_refused_on_any_kind_but_terraform_apply(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    for kind in ("manual", "session", "kubectl", "decision"):
+        with pytest.raises(
+            errors.CheckViolation, match="items_closes_on_applied_on_terraform_apply"
+        ):
+            write(app_url, kind=kind, closes_on=Jsonb(APPLIED))
+    write(app_url, kind="terraform-apply", closes_on=Jsonb(APPLIED))
+    close(app_url, "applied")
+    assert state(owner) == (False, "done", {"cause": "applied", "fact": APPLIED})
+
+
+@pytest.mark.parametrize("holder", [NIGHTLY.identity, RECONCILER.identity])
+def test_an_item_a_process_holds_carries_no_fact(migrated: None, app_url: str, holder: str) -> None:
+    with pytest.raises(errors.CheckViolation, match="items_closes_on_person_s_item"):
+        write(app_url, caller=RECONCILER, claimed_by=holder, closes_on=Jsonb(MERGED))
+
+
+def test_a_stage_item_carries_no_fact(migrated: None, app_url: str) -> None:
+    with pytest.raises(errors.CheckViolation, match="items_closes_on_person_s_item"):
+        write(
+            app_url,
+            caller=RECONCILER,
+            assignee="review",
+            kind="review",
+            claimed_by=None,
+            closes_on=Jsonb(MERGED),
+        )
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        {"type": "pr-opened", "repo": REPO, "number": 303},
+        {"type": "pr-merged", "repo": REPO},
+        {"type": "pr-merged", "repo": REPO, "number": "303"},
+        {"type": "pr-merged", "repo": REPO, "number": 0},
+        {"type": "pr-merged", "repo": REPO, "number": 3.5},
+        {"type": "pr-merged", "repo": "widgets", "number": 303},
+        {"type": "pr-merged", "repo": "example/..", "number": 303},
+        {"type": "pr-merged", "repo": REPO, "number": 303, "extra": True},
+        {"type": "pr-ready", "repo": REPO, "branch": "feat/../trunk"},
+        {"type": "pr-ready", "repo": REPO, "branch": "feat//x"},
+        {"type": "pr-ready", "repo": REPO, "branch": "feat/x/"},
+        {"type": "pr-ready", "repo": REPO, "branch": ""},
+        {"type": "pr-ready", "repo": REPO, "branch": 7},
+        {"type": "applied", "module": "desec", "pr": 304},
+        {"type": "applied", "module": "Desec!", "pr": {"repo": REPO, "number": 304}},
+        {"type": "applied", "module": "desec", "pr": {"repo": REPO}},
+        ["pr-merged"],
+    ],
+)
+def test_a_malformed_fact_is_refused(migrated: None, app_url: str, fact: Any) -> None:
+    applied = isinstance(fact, dict) and cast(dict[str, Any], fact).get("type") == "applied"
+    kind = "terraform-apply" if applied else "manual"
+    with pytest.raises(errors.CheckViolation, match="items_closes_on_well_formed"):
+        write(app_url, kind=kind, closes_on=Jsonb(fact))
+
+
+def test_the_fact_is_never_changed(migrated: None, app_url: str) -> None:
+    write(app_url, closes_on=Jsonb(MERGED))
+    for caller in (SESSION, RECONCILER, OPERATOR):
+        with (
+            pytest.raises(errors.InsufficientPrivilege, match="permission denied"),
+            as_tier(app_url, caller) as conn,
+        ):
+            conn.execute("UPDATE items SET closes_on = %s WHERE id = %s", (Jsonb(READY), ITEM))
+
+
+def test_the_operator_tier_writes_no_fact(migrated: None, app_url: str) -> None:
+    with (
+        pytest.raises(errors.InsufficientPrivilege, match="permission denied"),
+        as_tier(app_url, OPERATOR) as conn,
+    ):
+        insert_row(conn, created_by=OPERATOR.identity, closes_on=Jsonb(MERGED))
+
+
+# ---- a pr-approve item a person holds ----
+
+
+def write_pr_approve(app_url: str, **row: Any) -> None:
+    write(app_url, kind="pr-approve", subject_type="pr", subject_ref="202", **row)
+
+
+def fact_of(owner: psycopg.Connection, item_id: str = ITEM) -> Any:
+    found = owner.execute("SELECT closes_on FROM items WHERE id = %s", (item_id,)).fetchone()
+    assert found is not None
+    return found[0]
+
+
+def test_the_board_names_a_session_s_pr_approve_item_s_fact(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    write_pr_approve(app_url)
+    assert fact_of(owner) == APPROVED
+    close(app_url, "approved")
+    assert state(owner) == (False, "done", {"cause": "approved", "fact": APPROVED})
+
+
+def test_a_session_s_pr_approve_item_closes_on_its_merge(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    write_pr_approve(app_url, closes_on=Jsonb(APPROVED))
+    with pytest.raises(psycopg.Error) as exc:
+        close(app_url, "ready")
+    assert "approved or merged" in refused(exc)
+    close(app_url, "merged")
+    assert state(owner) == (False, "done", {"cause": "merged", "fact": APPROVED})
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        {"type": "pr-merged", "repo": REPO, "number": 202},
+        {"type": "pr-approved", "repo": REPO, "number": 203},
+        READY,
+    ],
+)
+def test_a_session_names_no_other_fact_on_a_pr_approve_item(
+    app_url: str, owner: psycopg.Connection, fact: dict[str, Any]
+) -> None:
+    with pytest.raises(errors.CheckViolation, match="which the board names itself"):
+        write_pr_approve(app_url, closes_on=Jsonb(fact))
+    assert owner.execute("SELECT count(*) FROM items").fetchone() == (0,)
+
+
+def test_pr_approved_is_a_pr_approve_item_s_own(migrated: None, app_url: str) -> None:
+    with pytest.raises(errors.CheckViolation, match="items_closes_on_approved_on_own_pr"):
+        write(app_url, closes_on=Jsonb(APPROVED))
+
+
+def test_the_reconciler_s_pr_approve_item_gets_no_fact(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    write_pr_approve(app_url, caller=RECONCILER, claimed_by=RECONCILER.identity)
+    assert fact_of(owner) is None
+
+
+def test_0022_names_the_fact_of_the_open_pr_approve_items(
+    tmp_path: Path, owner_url: str, conn: psycopg.Connection
+) -> None:
+    """The open pr-approve items sessions wrote before it get their fact; closed ones and
+    the reconciler's are left as they are."""
+    for path in sorted(DEFAULT_MIGRATIONS_DIR.glob("*.sql")):
+        if int(path.name[:4]) <= 21:
+            (tmp_path / path.name).write_text(path.read_text())
+    assert apply_migrations(owner_url, tmp_path)[-1] == "0021_item_runs"
+    pr_approve = {"kind": "pr-approve", "subject_type": "pr"}
+    insert_row(conn, id="aaaaaaaa", subject_ref="202", **pr_approve)
+    insert_row(conn, id="bbbbbbbb", subject_ref="203", **pr_approve)
+    conn.execute("UPDATE items SET closed_at = now(), resolution = 'done' WHERE id = 'bbbbbbbb'")
+    insert_row(
+        conn,
+        id="cccccccc",
+        subject_ref="204",
+        claimed_by=RECONCILER.identity,
+        created_by=RECONCILER.identity,
+        **pr_approve,
+    )
+    insert_row(conn, id="dddddddd")
+    assert apply_migrations(owner_url, DEFAULT_MIGRATIONS_DIR) == ["0022_closes_on"]
+    assert conn.execute("SELECT id, closes_on FROM items ORDER BY id").fetchall() == [
+        ("aaaaaaaa", APPROVED),
+        ("bbbbbbbb", None),
+        ("cccccccc", None),
+        ("dddddddd", None),
+    ]

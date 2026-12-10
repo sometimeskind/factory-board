@@ -748,6 +748,85 @@ OperatorItem = Annotated[
 
 _OPERATOR_ITEM: TypeAdapter[OperatorItem] = TypeAdapter(OperatorItem)
 
+# --- What closes an operator item ------------------------------------------------------
+# An item a person holds may name the fact that shows its step is done (homelab#3687). The
+# reconciler checks the fact on GitHub and closes the item as done with the fact's cause;
+# the board refuses it any other cause (migrations/0022_closes_on.sql). The fact is written
+# with the item and never changed.
+
+
+def _a_branch(value: str) -> str:
+    if ".." in value or "//" in value or value.endswith(("/", ".")):
+        raise ValueError("not a branch name: no '..' or '//', and no '/' or '.' at the end")
+    return value
+
+
+# A PR's head branch, as GitHub shows it.
+Branch = Annotated[
+    str,
+    StringConstraints(max_length=200, pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"),
+    AfterValidator(_a_branch),
+]
+
+
+class PrMerged(_Model):
+    """The PR is merged. Closes on the cause `merged`."""
+
+    type: Literal["pr-merged"]
+    repo: Repo
+    number: Number
+
+
+class PrReady(_Model):
+    """A PR from the branch is open and out of draft, or merged. Closes on the cause
+    `ready`. A draft alone does not, so a session that stops after its first push leaves the
+    item open."""
+
+    type: Literal["pr-ready"]
+    repo: Repo
+    branch: Branch
+
+
+class Applied(_Model):
+    """The module was applied by the operator's account on a trunk commit that contains the
+    PR's merge. Closes on the cause `applied`. On a terraform-apply item only, naming its own
+    module and PR."""
+
+    type: Literal["applied"]
+    module: TerraformModule
+    pr: PullRequest
+
+
+ClosesOn = Annotated[PrMerged | PrReady | Applied, Field(discriminator="type")]
+
+# The fact the board writes itself on a pr-approve item a person holds: its own PR's
+# approval at its head, or its merge. No writer names it.
+PR_APPROVED = "pr-approved"
+
+# The causes each fact closes on, as the SQL's board_closes_on_causes lists them.
+CLOSES_ON_CAUSES: dict[str, tuple[str, ...]] = {
+    "pr-merged": ("merged",),
+    "pr-ready": ("ready",),
+    "applied": ("applied",),
+    PR_APPROVED: ("approved", "merged"),
+}
+
+
+def closes_on_refusal(item: OperatorItem, closes_on: ClosesOn) -> str | None:
+    """Why the item may not declare this fact, or None when it may."""
+    if isinstance(item, PrApprove):
+        return (
+            "a pr-approve item closes on its own PR's approval or merge, which the board "
+            "names itself: leave closes_on out"
+        )
+    if isinstance(closes_on, Applied):
+        if not isinstance(item, TerraformApply):
+            return f"applied is a terraform-apply item's fact, not a {item.kind} item's"
+        if (closes_on.module, closes_on.pr) != (item.module, item.pr):
+            return "an applied fact names the item's own module and PR"
+    return None
+
+
 # --- Stage kinds -----------------------------------------------------------------------
 # A stage item carries its inputs and no command: nothing here is rendered for the operator.
 
