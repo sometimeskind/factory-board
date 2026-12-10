@@ -867,6 +867,19 @@ class AlertGroup(_Model):
         return f"alert:{self.ref}"
 
 
+class AlertLead(_Model):
+    """A lead on a page (homelab#3697): a factory merge that deployed to the alert's
+    namespace shortly before it paged, as the reconciler matched it. The run working the page
+    reads it and decides whether the merge caused the page; nothing is paused for it."""
+
+    repo: Repo
+    number: Number
+    # GitHub's merge time, not a go-live time.
+    merged_at: AwareDatetime
+    # The namespaces the PR's changed paths deploy to that the page shares.
+    namespaces: list[LabelValue] = Field(min_length=1, max_length=20)
+
+
 class Assess(_Model):
     """An issue to assess, a PR or an alert group: the board writes one on a PR whose
     deploy check found the change unhealthy when the PR references no issue, and assess

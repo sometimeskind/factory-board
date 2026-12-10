@@ -407,7 +407,10 @@ def test_0022_names_the_fact_of_the_open_pr_approve_items(
         **pr_approve,
     )
     insert_row(conn, id="dddddddd")
-    assert apply_migrations(owner_url, DEFAULT_MIGRATIONS_DIR) == ["0022_closes_on"]
+    # Through 0022 only: a later migration is not this test's.
+    closes_on = next(DEFAULT_MIGRATIONS_DIR.glob("0022_*.sql"))
+    (tmp_path / closes_on.name).write_text(closes_on.read_text())
+    assert apply_migrations(owner_url, tmp_path) == ["0022_closes_on"]
     assert conn.execute("SELECT id, closes_on FROM items ORDER BY id").fetchall() == [
         ("aaaaaaaa", APPROVED),
         ("bbbbbbbb", None),

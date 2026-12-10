@@ -215,7 +215,7 @@ hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 | Operator | `list_items`, `get_item`, `done`, `answer`, `reply`, `defer`, `reject`, `bump`, `run`, `pause`, `resume` |
 | Session | `create_item`, `list_items`, `get_item`, `update_pr_head` |
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
-| Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
+| Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item` |
 | Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)) |
@@ -245,6 +245,11 @@ the operator's is not orphaned.
   It also closes an item a person holds that declared a `closes_on`, as done, when the
   cause is that fact's ([The fact an item closes on](#the-fact-an-item-closes-on)).
 - `write_operator_item` and `create_item` take `closes_on`, for an item the operator holds.
+- `record_lead` records a lead on an open `assess` item about an alert: a factory merge
+  that deployed to the alert's namespace shortly before it paged (homelab#3697,
+  [Leads on a page](#leads-on-a-page)).
+- `heartbeat` records that a pass finished, at the database's time (`record_heartbeat`,
+  for `process:reconciler` alone). The metrics export it.
 
 ### The fact an item closes on
 
@@ -279,8 +284,6 @@ after the item was written), are the reconciler's.
 - **What follows** is what follows the operator's `done`: the items that wait on it go
   ahead (only `rejected` and `replied` cascade), and closing the last item that holds an
   issue wakes assess with `operator-items-closed`.
-- `heartbeat` records that a pass finished, at the database's time (`record_heartbeat`,
-  for `process:reconciler` alone). The metrics export it.
 
 ### The gateway's runs
 
@@ -324,7 +327,8 @@ cluster credential; the board holds none.
 
 The operator stops the factory from starting work with `pause` (a reason of at most 500
 characters) and lifts the stop with `resume`. The reconciler may `pause` too, for its
-tripwire and the self-stop; it cannot `resume`. The flag is the one row of the `pause` table
+tripwire; it cannot `resume`. A page never pauses the factory: its match to a recent
+factory merge is a lead on the page's item ([Leads on a page](#leads-on-a-page)). The flag is the one row of the `pause` table
 (`migrations/0010_pause.sql`): there while the factory is paused, with since when, by whom
 and why.
 
@@ -611,6 +615,28 @@ never the gateway's port. On the MCP's port the path is 404.
   the item was open already, or a resolve found none open), `closed` or `held`.
 - An `assess` item names exactly one of `issue`, `pr` and `alert`. An item on an issue or a
   PR has no `alert` key in its fields, as before.
+
+### Leads on a page
+
+The reconciler matches a page to a factory merge that deployed to the alert's namespace in
+the two hours before it (homelab's `factory/orchestrator/selfstop.py`). The match is a lead
+for the run working the page, not a cause: that run decides, after diagnosis, whether the
+merge caused the page. Nothing is paused for it (homelab#3697, which replaced the self-stop's
+pause of homelab#3475).
+
+- **`record_lead`** (the reconciler) appends a lead to an open `assess` item about an alert:
+  `{"repo", "number", "merged_at", "namespaces"}`, the PR, GitHub's merge time (with its UTC
+  offset) and the namespaces it deployed to that the page shares (1 to 20). It answers
+  `recorded`; `repeat` when the item has a lead on the same PR already (nothing changes),
+  `closed` when the item has closed (a closed item is final, so nothing changes), and `full`
+  when it has ten leads. An item that is not an `assess` item about an alert is refused, and
+  an unknown ID is not found. Whether a run holds the item doesn't matter: the lead is for
+  that run.
+- The leads are kept in the `alert_leads` column (`migrations/0023_alert_leads.sql`), at
+  most ten, and written only by `record_alert_lead(item, lead)`, a function that runs as the
+  owner and checks that its caller is `process:reconciler`. No tier has a grant on the column.
+- `my_item`, `get_item` and `list_pipeline_items` show them as `leads`, on an item that has
+  any.
 
 **The operator acted.** `operator_acts` keeps, per issue, when the operator last acted on
 it: any change a `human:` caller makes to an item of the issue (done, answer, reject, a

@@ -667,7 +667,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
     # the claims and the five of the board's own); the claims' own are pinned in
     # test_claims_sql.py and the board's in test_board_triggers_sql.py; the Alertmanager
     # hook's in test_hook.py; the gateway's runs' in test_gateway_runs.py; close_for_fact's
-    # in test_closes_on_sql.py.
+    # in test_closes_on_sql.py; the leads' in test_alert_leads.py.
     assert definers == [
         ("alert_resolved",),
         ("claim_item",),
@@ -682,6 +682,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("items_write_dated_assess",),
         ("lift_pause",),
         ("merge_assess_trigger",),
+        ("record_alert_lead",),
         ("record_heartbeat",),
         ("record_run",),
         ("release_claim",),
