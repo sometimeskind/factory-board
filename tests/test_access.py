@@ -424,12 +424,14 @@ def test_the_update_grants_are_these_and_no_more(owner: psycopg.Connection) -> N
         "machine,"
         "not_before,operator_typed,reasons,subject_ref,subject_repo,subject_type,urgent"
     )
+    # A fact to close on is written by an agent or a process, never by the operator (0022).
+    with_fact = inserted.replace("assignee,claimed_by,", "assignee,claimed_by,closes_on,")
     assert rows == [
-        ("board_agent", "INSERT", inserted),
+        ("board_agent", "INSERT", with_fact),
         ("board_agent", "UPDATE", "closed_at,resolution,result"),
         ("board_operator", "INSERT", inserted),
         ("board_operator", "UPDATE", "closed_at,not_before,resolution,result,urgent"),
-        ("board_process", "INSERT", inserted),
+        ("board_process", "INSERT", with_fact),
         ("board_process", "UPDATE", "closed_at,resolution,result"),
     ]
 
@@ -664,11 +666,13 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
     # Eight are triggers' functions, which nobody can call (the cascade, below, the two of
     # the claims and the five of the board's own); the claims' own are pinned in
     # test_claims_sql.py and the board's in test_board_triggers_sql.py; the Alertmanager
-    # hook's in test_hook.py; the gateway's runs' in test_gateway_runs.py.
+    # hook's in test_hook.py; the gateway's runs' in test_gateway_runs.py; close_for_fact's
+    # in test_closes_on_sql.py.
     assert definers == [
         ("alert_resolved",),
         ("claim_item",),
         ("claims_end_on_close",),
+        ("close_for_fact",),
         ("expire_claims",),
         ("items_carry_pending_wake",),
         ("items_cascade_close",),

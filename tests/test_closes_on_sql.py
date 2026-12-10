@@ -157,6 +157,23 @@ def test_a_session_and_the_operator_may_not_call_it(
     assert state(owner) == (True, None, None)
 
 
+def test_the_function_runs_as_the_owner_for_the_process_tier_only(
+    owner: psycopg.Connection,
+) -> None:
+    row = owner.execute(
+        "SELECT prosecdef, proconfig, pg_get_userbyid(proowner), proacl::text "
+        "FROM pg_proc WHERE proname = 'close_for_fact'"
+    ).fetchone()
+    assert row is not None
+    security_definer, config, function_owner, acl = row
+    assert security_definer is True
+    assert config == ["search_path=pg_catalog, pg_temp"]
+    assert function_owner == "board_owner"
+    assert "board_process=X" in acl
+    assert "board_agent" not in acl and "board_operator" not in acl
+    assert "{=X" not in acl and ",=X" not in acl  # nothing for PUBLIC
+
+
 def test_a_reconciler_update_of_a_person_s_item_changes_nothing(
     app_url: str, owner: psycopg.Connection
 ) -> None:
