@@ -351,8 +351,9 @@ async def test_the_records_are_read_over_a_time_range(store: Store) -> None:
     now = datetime.now(UTC)
     runs = await store.run_records(OPERATOR, now - timedelta(hours=1), now + timedelta(hours=1))
     assert [run.record.run for run in runs] == [CLAIMED, "20260101-review-02"]
-    assert await store.run_records(OPERATOR, now - timedelta(days=2), now - timedelta(days=1)) == []
-    assert await store.run_records(OPERATOR, now + timedelta(hours=1), now + timedelta(days=1)) == []
+    day = timedelta(days=1)
+    assert await store.run_records(OPERATOR, now - 2 * day, now - day) == []
+    assert await store.run_records(OPERATOR, now + timedelta(hours=1), now + day) == []
     with pytest.raises(UnknownRun):
         await store.record_run(DISPATCHER, NewRunRecord("20260101-review-03", "ready", 1))
 
