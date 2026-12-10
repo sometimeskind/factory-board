@@ -370,6 +370,31 @@ async def test_a_later_answer_to_the_same_question_takes_the_close_back(board: B
     assert (await board.call(run, "my_item"))["open"]
 
 
+async def test_an_answer_past_the_newest_fifty_still_takes_the_close_back(
+    board: Board, conn: Any
+) -> None:
+    # Asked long ago and answered last: older than the newest fifty items on the issue, which
+    # is all my_issue_items shows, so the board must not judge from that list.
+    keep = await board.create(SHOULD_IT)
+    conn.execute("UPDATE items SET created_at = now() - interval '90 days' WHERE id = %s", (keep,))
+    conn.execute(
+        "INSERT INTO items (id, assignee, kind, subject_repo, subject_type, subject_ref, "
+        "claimed_by, created_by, fields, created_at) "
+        "SELECT board_new_item_id(), 'operator', 'decision', %s, 'issue', '101', "
+        "'human:operator', 'session:0a1b2c3d', %s, now() - make_interval(days => 60 - n) "
+        "FROM generate_series(1, 55) AS n",
+        (REPO, Jsonb(DECISION)),
+    )
+    close = await answered(board, 1)
+    await board.call(AS_OPERATOR, "answer", item_id=keep, option=2)
+    run, _ = await assessing(board)
+    shown = await board.call(run, "my_issue_items")
+    assert shown["more"] and keep not in {entry["id"] for entry in shown["items"]}
+    with pytest.raises(ToolError, match=f"item {keep} asked the operator the same later"):
+        await board.call(run, "close_my_item", result=not_planned(close))
+    assert (await board.call(run, "my_item"))["open"]
+
+
 # ---- the wait ----
 
 

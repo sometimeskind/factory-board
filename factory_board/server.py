@@ -1356,15 +1356,14 @@ def build_server(
                 f"item {named} is not a decision item on this run's issue that the operator "
                 f"answered {NOT_PLANNED!r}"
             )
-        about = await store.list_about(identity.caller, held.subject, limit=ABOUT_LIMIT)
-        last_at: datetime = asked.closed_at
-        last_id: str = asked.id
-        for item, _ in about:
-            if asks_not_planned(item) and item.closed_at is not None and item.closed_at > last_at:
-                last_at, last_id = item.closed_at, item.id
-        if last_id != asked.id:
+        # Every answer on the subject, not `list_about`'s newest ABOUT_LIMIT: an item written
+        # early and answered late would fall outside those and be missed.
+        last = await store.last_closed_offering(
+            identity.caller, held.subject, "decision", NOT_PLANNED
+        )
+        if last is not None and last.id != asked.id:
             raise ToolError(
-                f"item {last_id} asked the operator the same later, and is their last word "
+                f"item {last.id} asked the operator the same later, and is their last word "
                 f"on it, not item {named}"
             )
 
