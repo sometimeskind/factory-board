@@ -664,7 +664,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
     # Eight are triggers' functions, which nobody can call (the cascade, below, the two of
     # the claims and the five of the board's own); the claims' own are pinned in
     # test_claims_sql.py and the board's in test_board_triggers_sql.py; the Alertmanager
-    # hook's in test_hook.py.
+    # hook's in test_hook.py; the gateway's runs' in test_gateway_runs.py.
     assert definers == [
         ("alert_resolved",),
         ("claim_item",),
@@ -679,11 +679,14 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("lift_pause",),
         ("merge_assess_trigger",),
         ("record_heartbeat",),
+        ("record_run",),
         ("release_claim",),
         ("replies_note_operator_act",),
+        ("request_run",),
         ("run_of_token",),
         ("set_pause",),
         ("set_pr_head_sha",),
+        ("take_runs",),
     ]
 
 

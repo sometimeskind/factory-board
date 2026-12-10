@@ -64,6 +64,7 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
                 identity_resolver(settings.operator_group, static),
                 settings.operator,
                 auth=auth,
+                gateway=settings.gateway_token_sha256 is not None,
             )
             # The overview page, beside the MCP: 404 until FACTORY_BOARD_SESSION_KEY is set.
             add_pages(mcp, settings)

@@ -39,6 +39,7 @@ AS_SESSION = Identity(SESSION, operator_typed=True)
 AS_NIGHTLY = Identity(NIGHTLY, operator_typed=False)
 AS_RECONCILER = Identity(RECONCILER, operator_typed=False)
 AS_DISPATCHER = Identity(DISPATCHER, operator_typed=False)
+AS_GATEWAY = Identity(Caller(Tier.PROCESS, "process:gateway"), operator_typed=False)
 # A run whose token names an item that is not there.
 AS_RUN = Identity(
     RUN, operator_typed=False, run=RunToken("20260101-work-01", "abcdefgh", "deploy-check")
@@ -93,6 +94,7 @@ TOOLS = {
         "defer",
         "reject",
         "bump",
+        "run",
         "pause",
         "resume",
     }
@@ -117,6 +119,7 @@ TOOLS = {
         "my_issue_items",
         "write_work_item",
     },
+    "gateway": {"list_runs", "record_run"},
 }
 RESULT: dict[str, Any] = {
     "kind": "deploy-check",
@@ -163,6 +166,9 @@ CALLS: dict[str, dict[str, Any]] = {
     "write_work_item": {"repo": REPO, "files": ["press/config.yaml"]},
     "close_my_item": {"result": RESULT},
     "release_my_item": {"reason": "not-live", "not_before": AHEAD},
+    "run": {"item_id": "abcdefgh"},
+    "list_runs": {},
+    "record_run": {"item_id": "abcdefgh", "exit_status": 0, "output": []},
 }
 
 
@@ -220,7 +226,8 @@ async def test_the_mcp_s_port_does_not_serve_the_alertmanager_hook(board: Board)
 
 
 @pytest.mark.parametrize(
-    "identity", [AS_OPERATOR, AS_SESSION, AS_NIGHTLY, AS_RECONCILER, AS_DISPATCHER, AS_RUN]
+    "identity",
+    [AS_OPERATOR, AS_SESSION, AS_NIGHTLY, AS_RECONCILER, AS_DISPATCHER, AS_RUN, AS_GATEWAY],
 )
 async def test_a_tool_outside_the_tier_s_row_is_refused(
     board: Board, store: Store, identity: Identity
