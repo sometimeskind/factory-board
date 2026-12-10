@@ -1446,6 +1446,12 @@ class Wait(_Model):
     note: Prose
 
 
+# The option of an assess run's "should it be done" decision item that lets a later run
+# close the issue as not planned, without its done-when items met (homelab#3643). The
+# board's `answer` stores the chosen option's text as the item's `result.answer`.
+NOT_PLANNED = "Close as not planned"
+
+
 class AssessResult(_Model):
     """An assess run's close: what it decided for the issue, where each done-when item
     stands, and the rubric. What follows is on the board already (the `work` item, the
@@ -1474,6 +1480,9 @@ class AssessResult(_Model):
     wait: Wait | None = None
     # For `close` only: the comment the issue was closed with.
     comment: CommentId | None = None
+    # For a `close` as not planned only: the `decision` item on the issue that the operator
+    # answered NOT_PLANNED (homelab#3643). The done-when items then needn't be met.
+    not_planned: ItemRef | None = None
 
     @model_validator(mode="after")
     def _fields_fit_the_outcome(self) -> Self:
@@ -1506,10 +1515,17 @@ class AssessResult(_Model):
             raise ValueError("none writes nothing: leave `items` out")
         if outcome is AssessOutcome.WAIT and DoneWhenState.CANNOT_JUDGE not in states:
             raise ValueError("wait needs a done-when item that can't be judged yet")
-        if outcome is AssessOutcome.CLOSE and (
-            not states or any(state is not DoneWhenState.MET for state in states)
+        if self.not_planned is not None and outcome is not AssessOutcome.CLOSE:
+            raise ValueError("`not_planned` is for the outcome close only")
+        if (
+            outcome is AssessOutcome.CLOSE
+            and self.not_planned is None
+            and (not states or any(state is not DoneWhenState.MET for state in states))
         ):
-            raise ValueError("close needs every done-when item met, and at least one")
+            raise ValueError(
+                "close needs every done-when item met, and at least one, or `not_planned`: "
+                "the decision item the operator answered to close it as not planned"
+            )
         return self
 
 

@@ -451,18 +451,19 @@ run holds.
   | `comment` | The ID of the PR comment the run wrote with the checklist result |
   | `decision` | For an `escalate` block only: the `decision` item the run wrote. The board checks that this run wrote it |
 
-  An assess run's. The board checks that this run wrote every item the result names.
+  An assess run's. The board checks that this run wrote every item the result names, but `not_planned`, which is the operator's answer.
 
   | Field | Holds |
   |---|---|
   | `outcome` | `work`, `operator`, `wait`, `close`, `plan` or `none` |
   | `summary` | The reason, in a line |
-  | `done_when` | A row per done-when item of the issue: `item`, `state` (`met`, `unmet`, `cannot-judge`), `evidence`, a pointer, and how the item is verified: `kind` (`ci`, `probe` or `operator`; optional until the assess role writes it, homelab#3638) and `probe`, which the kind `probe` needs and no other kind takes ([Probes](#probes)). A `wait` has a row that can't be judged; a `close` has every row met, and at least one |
+  | `done_when` | A row per done-when item of the issue: `item`, `state` (`met`, `unmet`, `cannot-judge`), `evidence`, a pointer, and how the item is verified: `kind` (`ci`, `probe` or `operator`; optional until the assess role writes it, homelab#3638) and `probe`, which the kind `probe` needs and no other kind takes ([Probes](#probes)). A `wait` has a row that can't be judged; a `close` has every row met, and at least one, unless it names `not_planned` |
   | `rubric` | Every check once (`verifiable`, `one-behaviour`, `prs-alone`, `located`), each with an `outcome` and a `note`, which a `fail` needs. `work` has no failed check |
   | `work` | For `work` only: the `work` item the run wrote with `write_work_item` |
   | `items` | The operator's items the run wrote. `operator` and `plan` need one that holds the issue (its ticket is the issue, `holds` true); a `plan` has a `session` item among them; `none` has no item |
   | `wait` | For `wait` only: `not_before` (ahead, at most 90 days) and `note`. The board writes the issue's next `assess` item from it, in the close's transaction (`migrations/0016_assess_run.sql`): reason `dated`, the note in its fields. When a wake waited on the held item, the item that wake wrote takes the reason and the note and stays due now |
   | `comment` | For `close` only: the ID of the comment the issue was closed with |
+  | `not_planned` | For `close` only, when the issue was closed as not planned (homelab#3643): the `decision` item on the issue that offered `Close as not planned` and that the operator answered with it. The board checks it is the last such item on the issue to close, so a later answer to the same question takes it back |
 
   A work run's, for an issue's `work` item and for a PR's continuation item.
 

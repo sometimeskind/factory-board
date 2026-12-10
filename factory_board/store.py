@@ -1358,6 +1358,39 @@ class Store:
             )
             return [_reply(row) for row in await cur.fetchall()]
 
+    async def last_closed_offering(
+        self, caller: Caller, subject: Subject, kind: str, option: str
+    ) -> Item | None:
+        """The item of the kind whose subject this is and whose `options` offered the
+        option, that closed last; None when none has closed. With no limit, unlike
+        `list_about`: a check that the operator's last word on a question is the one named
+        must see every answer to it (homelab#3643)."""
+        async with self._as(caller) as conn:
+            cur = await conn.cursor(row_factory=dict_row).execute(
+                sql.SQL(
+                    """
+                SELECT {} FROM items
+                WHERE subject_type = %(type)s::text
+                  AND subject_ref = %(ref)s::text
+                  AND subject_repo IS NOT DISTINCT FROM %(repo)s::text
+                  AND kind = %(kind)s::text
+                  AND closed_at IS NOT NULL
+                  AND fields -> 'options' @> jsonb_build_array(%(option)s::text)
+                ORDER BY closed_at DESC, id DESC
+                LIMIT 1
+                """
+                ).format(_ITEM),
+                {
+                    "type": subject.type,
+                    "ref": subject.ref,
+                    "repo": subject.repo,
+                    "kind": kind,
+                    "option": option,
+                },
+            )
+            row = await cur.fetchone()
+        return None if row is None else _item(row)
+
     async def list_about(
         self, caller: Caller, subject: Subject, *, limit: int = 50
     ) -> list[tuple[Item, list[Reply]]]:
