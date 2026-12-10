@@ -205,3 +205,22 @@ async def test_in_the_database_only_the_reconciler_records_and_no_tier_writes_th
     with pytest.raises(errors.CheckViolation), as_tier(app_url, RECONCILER) as conn:
         conn.execute("SELECT record_alert_lead(%s, %s)", (item.id, Jsonb({"number": 1})))
     assert (await store.get_item(RECONCILER, item.id)).alert_leads == ()
+
+
+def test_the_function_runs_as_the_owner_for_the_process_tier_only(
+    migrated: None, owner_url: str
+) -> None:
+    with psycopg.connect(owner_url) as owner:
+        row = owner.execute(
+            "SELECT prosecdef, proconfig, pg_get_userbyid(proowner), proacl::text "
+            "FROM pg_proc WHERE proname = 'record_alert_lead'"
+        ).fetchone()
+    assert row is not None
+    security_definer, config, function_owner, acl = row
+    assert security_definer is True
+    assert config == ["search_path=pg_catalog, pg_temp"]
+    assert function_owner == "board_owner"
+    assert "board_process=X" in acl
+    for other in ("board_agent", "board_operator"):
+        assert other not in acl
+    assert "{=X" not in acl and ",=X" not in acl  # nothing for PUBLIC

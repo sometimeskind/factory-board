@@ -106,6 +106,7 @@ TOOLS = {
         "write_stage_item",
         "write_operator_item",
         "close_for_fact",
+        "record_lead",
         "heartbeat",
         "pause",
     }
@@ -150,6 +151,15 @@ CALLS: dict[str, dict[str, Any]] = {
     "write_operator_item": {"item": PR_APPROVE},
     "close_for_fact": {"item_id": "abcdefgh", "cause": "merged"},
     "heartbeat": {},
+    "record_lead": {
+        "item_id": "abcdefgh",
+        "lead": {
+            "repo": REPO,
+            "number": 202,
+            "merged_at": "2026-01-01T07:30:00+00:00",
+            "namespaces": ["widgets"],
+        },
+    },
     "list_claimable": {},
     "claim": {
         "item_id": "abcdefgh",
