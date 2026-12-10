@@ -62,6 +62,10 @@ _PAUSED_SQLSTATE = "BRD05"
 # not the gateway's to record (migrations/0021_item_runs.sql).
 _NOT_RUNNABLE_SQLSTATE = "BRD06"
 
+# And what close_for_fact raises for an item it may not close for the cause given
+# (migrations/0022_closes_on.sql).
+_NOT_CLOSABLE_SQLSTATE = "BRD07"
+
 # How many gateway runs take_runs hands out at once, at most.
 MAX_TAKE_RUNS = 50
 
@@ -159,6 +163,11 @@ class NotRunnable(StoreError):
     """The gateway can't run this item, or the run is not the caller's to record."""
 
 
+class NotClosable(StoreError):
+    """The item is not one the reconciler may close for this fact: no person holds it, it
+    declared no fact, or its fact does not close on the cause given."""
+
+
 class FixForwardLimit(StoreError):
     """Assess has written three `work` items for the issue since the operator last acted on
     it. The board refuses a fourth: assess writes a `decision` item instead."""
@@ -210,6 +219,9 @@ class NewItem:
     after: tuple[str, ...] = ()
     # Whether an operator's item holds its issue. Only an item on an issue can say no.
     holds: bool = True
+    # The fact that closes an item a person holds, as the reconciler sees it on GitHub
+    # (migrations/0022_closes_on.sql). Set here and never changed.
+    closes_on: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -285,6 +297,8 @@ class Item:
     alert_resolved_at: datetime | None = None
     # On a `kubectl` item the operator ran with the gateway: the run. None otherwise.
     gateway_run: GatewayRun | None = None
+    # The fact the item closes on, for the reconciler's close_for_fact. None for most.
+    closes_on: dict[str, Any] | None = None
 
     @property
     def is_open(self) -> bool:
@@ -489,6 +503,7 @@ def _item(row: DictRow) -> Item:
         waiting_on=tuple(sorted(row["waiting_on"])),
         alert_resolved_at=row["alert_resolved_at"],
         gateway_run=_gateway_run(row.get("gateway_run")),
+        closes_on=row["closes_on"],
     )
 
 
@@ -549,6 +564,8 @@ def _translate(exc: psycopg.Error) -> StoreError | None:
         return Paused(exc.diag.message_primary or "the factory is paused")
     if exc.sqlstate == _NOT_RUNNABLE_SQLSTATE:
         return NotRunnable(exc.diag.message_primary or "the item can't run")
+    if exc.sqlstate == _NOT_CLOSABLE_SQLSTATE:
+        return NotClosable(exc.diag.message_primary or "the item is not closed for that fact")
     if exc.sqlstate == _FIX_FORWARD_SQLSTATE:
         return FixForwardLimit(exc.diag.message_primary or "the fix-forward limit is reached")
     if isinstance(exc, errors.InsufficientPrivilege):
@@ -664,23 +681,19 @@ class Store:
             "operator_typed": new.operator_typed,
             "holds": new.holds,
         }
+        if new.closes_on is not None:
+            # Named only when set: the operator tier has no grant on the column.
+            params["closes_on"] = Jsonb(new.closes_on)
+        insert = sql.SQL(
+            "INSERT INTO items ({}) VALUES ({}) ON CONFLICT DO NOTHING RETURNING id"
+        ).format(
+            sql.SQL(", ").join(sql.Identifier(column) for column in ("id", *params)),
+            sql.SQL(", ").join(sql.Placeholder(column) for column in ("id", *params)),
+        )
         for _ in range(_CREATE_ATTEMPTS):
             async with self._as(caller) as conn:
                 cur = await conn.cursor(row_factory=dict_row).execute(
-                    """
-                    INSERT INTO items (
-                        id, assignee, subject_repo, subject_type, subject_ref, kind, fields,
-                        machine, claimed_by, not_before, urgent, key, reasons, input_hash,
-                        created_by, created_run, operator_typed, holds
-                    ) VALUES (
-                        %(id)s, %(assignee)s, %(subject_repo)s, %(subject_type)s,
-                        %(subject_ref)s, %(kind)s, %(fields)s, %(machine)s, %(claimed_by)s,
-                        %(not_before)s, %(urgent)s, %(key)s, %(reasons)s, %(input_hash)s,
-                        %(created_by)s, %(created_run)s, %(operator_typed)s, %(holds)s
-                    )
-                    ON CONFLICT DO NOTHING
-                    RETURNING id
-                    """,
+                    insert,
                     {**params, "id": self._new_id()},
                 )
                 row = await cur.fetchone()
@@ -897,6 +910,16 @@ class Store:
                     "result": None if result is None else Jsonb(result),
                 },
             )
+
+    async def close_for_fact(self, caller: Caller, item_id: str, cause: str) -> Item:
+        """Close an item a person holds as done, because the fact it declared came about.
+        The reconciler only; the rules are close_for_fact's (migrations/0022_closes_on.sql):
+        NotClosable says which one refused, ItemWaiting and ItemClosed as for done."""
+        async with self._as(caller) as conn:
+            await conn.execute("SELECT close_for_fact(%s, %s)", (item_id, cause))
+            item = await self._fetch(conn, item_id)
+        assert item is not None
+        return item
 
     async def list_cascaded(self, caller: Caller, item_id: str) -> list[Item]:
         """The items that closed because this one was rejected or replied to, or because a

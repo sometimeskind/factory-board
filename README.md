@@ -76,6 +76,12 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   holds its issue (the issue waits on the operator because of it), and may be false only on
   an operator's item about an issue (a CHECK). An item that does not hold wakes nothing
   when it closes ([What the board does by itself](#what-the-board-does-by-itself)).
+- `closes_on` is written with the item and never changed (an INSERT grant for the agent and
+  process tiers, no UPDATE grant): the fact on GitHub that shows the step of an item a person
+  holds is done. A second way past the holder rule, `close_for_fact` (a `SECURITY DEFINER`
+  function, `migrations/0022_closes_on.sql`), lets `process:reconciler` alone close such an
+  item, as done only, and only with the cause its fact names
+  ([The fact an item closes on](#the-fact-an-item-closes-on)).
 - Postgres refuses an `UPDATE` under these policies silently: no row changes and nothing is
   raised. The store checks the row count and raises `NotClaimHolder`, `ItemClosed` or
   `ItemNotFound`.
@@ -236,6 +242,43 @@ the operator's is not orphaned.
   `items_update_reconciler` allows the second for `process:reconciler` alone. A `merge`
   item has no run to close it, so it also closes as done, with the cause `merged` only:
   the merge script merges, and the reconciler closes the item when GitHub shows the merge.
+  It also closes an item a person holds that declared a `closes_on`, as done, when the
+  cause is that fact's ([The fact an item closes on](#the-fact-an-item-closes-on)).
+- `write_operator_item` and `create_item` take `closes_on`, for an item the operator holds.
+
+### The fact an item closes on
+
+An item a person holds stays open until the operator closes it, unless it names the fact
+on GitHub that shows its step done (homelab#3687, `migrations/0022_closes_on.sql`). The
+reconciler checks the fact and closes the item as done with the fact's cause. Which items
+it checks, and the guards it adds (the PR references the item's issue; the fact came about
+after the item was written), are the reconciler's.
+
+| `closes_on` | Holds when | Cause |
+|---|---|---|
+| `{"type": "pr-merged", "repo", "number"}` | The PR is merged | `merged` |
+| `{"type": "pr-ready", "repo", "branch"}` | A PR from the branch is open and out of draft, or merged | `ready` |
+| `{"type": "applied", "module", "pr": {"repo", "number"}}` | The module was applied by the operator's account on a trunk commit that contains the PR's merge. On a `terraform-apply` item only, naming its own module and PR | `applied` |
+| `{"type": "pr-approved", "repo", "number"}` | The operator approved the PR at the item's head, or it merged | `approved` or `merged` |
+
+- **Written with the item, never changed.** A session names it in `create_item`, the
+  reconciler in `write_operator_item`; `get_item` and `list_items` show it. An item that
+  was already open is returned as it is, with its own. A process's own item (the
+  reconciler's PR items, the nightly's keyed items) takes none (a CHECK): its process
+  closes it already.
+- **`pr-approved` is the board's.** Every `pr-approve` item a person holds (one a session
+  wrote) gets it, about its own PR, from a trigger; a writer that names any other fact on
+  one is refused. The open ones from before 0022 got it in that migration.
+- **The close.** `close_for_fact` with `superseded` false closes the item as done, with the
+  result `{"cause": <cause>, "fact": <closes_on>}`, and answers with the fact. Refused: an
+  item with no `closes_on`, a cause its fact does not close on, `superseded`, and any caller
+  but `process:reconciler`. The server checks first; the database function
+  `close_for_fact(item, cause)` refuses the same (SQLSTATE `BRD07`, the store's
+  `NotClosable`), and the update policies still give the process tier no other way to such
+  an item. A waiting item is refused as `done` is (`BRD02`).
+- **What follows** is what follows the operator's `done`: the items that wait on it go
+  ahead (only `rejected` and `replied` cascade), and closing the last item that holds an
+  issue wakes assess with `operator-items-closed`.
 - `heartbeat` records that a pass finished, at the database's time (`record_heartbeat`,
   for `process:reconciler` alone). The metrics export it.
 

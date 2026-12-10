@@ -25,6 +25,7 @@ from starlette.responses import PlainTextResponse
 from factory_board import metrics
 from factory_board.auth import Identity
 from factory_board.kinds import (
+    CLOSES_ON_CAUSES,
     FAILED_RUN_RELEASES,
     MAX_WAIT_DAYS,
     MAX_WORK_PULL_REQUESTS,
@@ -36,6 +37,7 @@ from factory_board.kinds import (
     AssessReason,
     AssessResult,
     ClaimHash,
+    ClosesOn,
     Decision,
     DeployCheck,
     DoneWhenCheck,
@@ -61,6 +63,7 @@ from factory_board.kinds import (
     SubjectType,
     Ticket,
     WorkResult,
+    closes_on_refusal,
     parse_operator_item,
 )
 from factory_board.kinds import Subject as KindSubject
@@ -101,7 +104,9 @@ command was run), answer (a decision), reply (free text), defer (hide until a da
 kubectl item's command on the cluster, once). A session creates items for the
 operator and reads them. The nightly creates keyed items, reads the replies on its own and
 closes its own. The reconciler writes the items that follow from what GitHub shows, for the
-pipeline's stages and for the operator, and closes them when the fact goes away. The board
+pipeline's stages and for the operator, and closes them when the fact goes away. An item a
+session writes may name the fact on GitHub that shows its step done (closes_on): the
+reconciler closes it as done when it sees that fact, and in no other way. The board
 itself writes an issue's assess item when the operator's last open item that holds the issue
 closes, and when the last open deploy-check that names the issue closes: urgent when a
 deploy-check found the change unhealthy. An unhealthy deploy-check whose PR references no
@@ -169,6 +174,17 @@ After = Annotated[
     Field(
         max_length=MAX_AFTER,
         description="the IDs of the items this one waits on: existing items, at most 10",
+    ),
+]
+
+ClosesOnArgument = Annotated[
+    ClosesOn | None,
+    Field(
+        description=(
+            "the fact on GitHub that shows the step is done, for the reconciler to close the "
+            "item on: pr-merged {repo, number}, pr-ready {repo, branch} (a PR from the branch "
+            "out of draft, or merged), or applied {module, pr} on a terraform-apply item"
+        )
     ),
 ]
 
@@ -358,6 +374,9 @@ def view(
     if item.waiting_on:
         # Still open before this one: done and answer are refused until they close.
         out["waiting_on"] = list(item.waiting_on)
+    if item.closes_on is not None:
+        # The fact the reconciler closes the item on, as done.
+        out["closes_on"] = item.closes_on
     if item.gateway_run is not None:
         out["gateway_run"] = gateway_run_view(item.gateway_run)
     if item.head_sha_moves:
@@ -387,7 +406,14 @@ def _new_item(
     after: list[str],
     holds: bool = True,
     urgent: bool = False,
+    closes_on: ClosesOn | None = None,
 ) -> NewItem:
+    if closes_on is not None:
+        refusal = closes_on_refusal(item, closes_on)
+        if refusal is None and not holder.startswith("human:"):
+            refusal = f"closes_on is for an item a person holds; {holder} holds this one"
+        if refusal is not None:
+            raise ToolError(refusal)
     if isinstance(item, PrApprove | PrMerge):
         # A PR item is about the PR its fields name, and nothing else.
         subject = item.subject
@@ -412,6 +438,7 @@ def _new_item(
         after=tuple(after),
         holds=holds,
         urgent=urgent,
+        closes_on=None if closes_on is None else closes_on.model_dump(mode="json"),
     )
 
 
@@ -508,9 +535,11 @@ def build_server(
         after: list[str],
         holds: bool = True,
         urgent: bool = False,
+        closes_on: ClosesOn | None = None,
     ) -> dict[str, Any]:
         created = await store.create_item(
-            identity.caller, _new_item(item, key, holder, identity, after, holds, urgent)
+            identity.caller,
+            _new_item(item, key, holder, identity, after, holds, urgent, closes_on),
         )
         if not created.existing:
             record(verb, created.item, identity)
@@ -721,6 +750,7 @@ def build_server(
             bool,
             Field(description="false when the item's issue does not wait on the operator for it"),
         ] = True,
+        closes_on: ClosesOnArgument = None,
     ) -> dict[str, Any]:
         """Write an item for the operator: a command to run, a PR to approve or merge, a
         decision, or a session to start. It needs a ticket (the issue it belongs to) or a key;
@@ -738,6 +768,14 @@ def build_server(
         `holds` says whether the item's issue waits on the operator because of this item.
         Leave it true unless the issue can go on without it; false needs a ticket.
 
+        `closes_on` names the fact on GitHub that shows the step is done, when there is one:
+        the reconciler then closes the item as done once it sees the fact, and the operator
+        need not. `pr-merged` for a step that is the merge of a PR (a post-merge item names
+        its PR), `pr-ready` for a session that ends in a PR from a branch (out of draft, or
+        merged), `applied` on a terraform-apply item. A pr-approve item closes on its own
+        PR's approval or merge without one: the board names that fact itself. Leave it out
+        when no fact on GitHub shows the step done. It is set here and never changed.
+
         A stage's run writes only the kinds its stage may: a deploy-check run a decision.
 
         """
@@ -751,7 +789,16 @@ def build_server(
                         f"{'an' if stage[0] in 'aeiou' else 'a'} {stage} run writes "
                         f"{' or '.join(sorted(allowed)) or 'no'} items, not a {item.kind} item"
                     )
-            return await create("create", identity, item, key, operator_identity, after, holds)
+            return await create(
+                "create",
+                identity,
+                item,
+                key,
+                operator_identity,
+                after,
+                holds,
+                closes_on=closes_on,
+            )
 
         return await call("create_item", SESSION | RUN, run)
 
@@ -920,6 +967,7 @@ def build_server(
             bool,
             Field(description="true for a finding that can't wait for the operator's next look"),
         ] = False,
+        closes_on: ClosesOnArgument = None,
     ) -> dict[str, Any]:
         """Write an item for the operator, from a fact GitHub shows. The reconciler holds a
         pr-approve or pr-merge item and closes it when GitHub shows the approval or the merge;
@@ -929,7 +977,11 @@ def build_server(
         `key` names what the item is about when no issue does (the tripwire's finding on a
         commit): at most one item is open per key, and a second write returns the open one,
         as it is. `urgent` writes the item urgent: it is listed first, and pushed once it has
-        been open for 15 minutes. An item that was already open keeps its own urgency."""
+        been open for 15 minutes. An item that was already open keeps its own urgency.
+
+        `closes_on` names the fact that closes an item the operator holds, as for a
+        session's create_item: `applied` on the terraform-apply items it writes. Then
+        close_for_fact closes it as done with that fact's cause."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             holder = (
@@ -937,7 +989,9 @@ def build_server(
                 if isinstance(item, PrApprove | PrMerge)
                 else operator_identity
             )
-            return await create("create", identity, item, key, holder, after, holds, urgent)
+            return await create(
+                "create", identity, item, key, holder, after, holds, urgent, closes_on
+            )
 
         return await call("write_operator_item", RECONCILER, run)
 
@@ -947,7 +1001,7 @@ def build_server(
         item_id: ItemId,
         cause: Annotated[
             Identifier,
-            Field(description="the fact, as a short name: approved, merged, head-moved"),
+            Field(description="the fact, by name: approved, merged, ready, applied, head-moved"),
         ],
         superseded: Annotated[
             bool,
@@ -958,10 +1012,43 @@ def build_server(
         (the approval or the merge is there) or as superseded (the head moved, the PR closed);
         or a stage's item that no run holds, as superseded only. A merge item is the one
         stage item with no run: it closes as done with the cause `merged`, when GitHub shows
-        the merge, and as superseded like the others."""
+        the merge, and as superseded like the others.
+
+        An item the operator holds closes as done only, and only when it declared a
+        closes_on whose cause this is: `merged` for pr-merged, `ready` for pr-ready,
+        `applied` for applied, and `approved` or `merged` for a session's pr-approve item
+        (its fact is pr-approved). The result records the cause and the fact. Any other close
+        of such an item is refused: it stays the operator's. A done close lets the items that
+        wait on it go ahead, as the operator's done does."""
+
+        async def close_person_s_item(identity: Identity, item: Item) -> dict[str, Any]:
+            # The second guard: close_for_fact in the database refuses the same.
+            if not item.is_open:
+                raise ToolError(f"item {item.id} is closed")
+            if superseded:
+                raise ToolError(
+                    f"item {item.id} is held by {item.claimed_by}: it closes on its fact as "
+                    "done, never as superseded"
+                )
+            fact = item.closes_on
+            if fact is None:
+                raise ToolError(
+                    f"item {item.id} declared no closes_on: only the operator closes it"
+                )
+            causes = CLOSES_ON_CAUSES.get(str(fact.get("type")), ())
+            if cause not in causes:
+                raise ToolError(
+                    f"item {item.id} closes on {fact.get('type')}, with the cause "
+                    f"{' or '.join(causes) or '(none)'}, not {cause}"
+                )
+            closed = await store.close_for_fact(identity.caller, item.id, cause)
+            record("close", closed, identity)
+            return {"status": "done", "confirmation": _confirmation(closed), "fact": fact}
 
         async def run(identity: Identity) -> dict[str, Any]:
             item = await store.get_item(identity.caller, item_id)
+            if item.assignee == "operator" and _held_by_a_person(item):
+                return await close_person_s_item(identity, item)
             if item.assignee != "operator" and not superseded:
                 if item.kind != "merge":
                     raise ToolError("a stage's item is closed as done by its run only")
