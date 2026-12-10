@@ -20,6 +20,7 @@ and the MCP tools come in later PRs; nothing serves requests yet.
 | `factory_board/migrate.py` | The migration runner |
 | `factory_board/store.py` | The store: items, their edges and replies, read and written as the caller's tier |
 | `factory_board/hook.py` | The Alertmanager hook, on a port of its own ([The Alertmanager hook](#the-alertmanager-hook)) |
+| `factory_board/web.py`, `factory_board/templates/` | The overview page and its browser sign-in ([The overview page](#the-overview-page)) |
 | `migrations/` | Numbered SQL migrations, shipped in the image ([rules](migrations/README.md)) |
 | `dev/roles.sql` | The five roles, for a throwaway database. Not a migration and not in the image |
 | `tests/` | Tests against a real Postgres |
@@ -135,6 +136,66 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
   accepted only on a board that has a static token configured.
 - `FACTORY_BOARD_DATABASE_URL` must be a URL (`postgresql://…`): the login proxy's store
   connects with asyncpg, which takes no conninfo string.
+
+## The overview page
+
+A page for the operator's browser, beside the MCP on the same port (`factory_board/web.py`).
+For now it is a placeholder: it shows the signed-in username and nothing from the board.
+
+**The page paths**, all under `/board`:
+
+| Path | Does |
+|---|---|
+| `GET /board` | The page. Signed out, it starts the sign-in |
+| `GET /board/login` | Starts the sign-in |
+| `GET /board/callback` | Where Pocket ID sends the browser back |
+
+**Off until configured.** With `FACTORY_BOARD_SESSION_KEY` unset, every page path is 404, so
+the image can ship before the cluster has the key. The MCP endpoint and its auth are the same
+either way.
+
+**Private route only.** On every page path, the login and the callback included, a request
+whose route header (`FACTORY_BOARD_ROUTE_HEADER`) is not exactly one `private` gets 404,
+before anything else: before a redirect to Pocket ID and before a cookie is read.
+
+**The sign-in** is an authorization-code flow against Pocket ID with the board's own client
+(`FACTORY_BOARD_OIDC_CLIENT_ID` and `_SECRET`), not through the MCP's login proxy:
+
+1. A signed-out request to `/board`, or any request to `/board/login`, is redirected to
+   Pocket ID's authorization endpoint (from `FACTORY_BOARD_OIDC_CONFIG_URL`) with the scopes
+   `openid profile groups`, a fresh `state` and `nonce`, and a PKCE challenge (`S256`). The
+   three, with the PKCE verifier, are held in the pre-login cookie.
+2. Pocket ID sends the browser to `/board/callback`. A `state` that is missing or is not the
+   pre-login cookie's is refused (400) before the code goes anywhere. The pre-login cookie is
+   cleared, whatever comes of the callback.
+3. The code is exchanged at Pocket ID's token endpoint with the client secret (HTTP Basic) and
+   the PKCE verifier. The ID token is checked: its signature against Pocket ID's key set
+   (asymmetric algorithms only), its issuer, its audience (the board's client), its expiry and
+   its nonce. A token that fails is refused (401).
+4. The user must be in `FACTORY_BOARD_OPERATOR_GROUP`, the group the MCP's operator tier
+   checks, and have a usable `preferred_username`. Anyone else gets 403, no cookie and no
+   board data.
+5. A member gets the session cookie and is sent to `/board`.
+
+**The callback URL the operator adds.** The board's client in Pocket ID needs a second
+callback URL beside the login proxy's: `<FACTORY_BOARD_BASE_URL>/board/callback`.
+
+**The cookies.** Both are signed with `FACTORY_BOARD_SESSION_KEY` (HMAC-SHA256, the purpose in
+the MAC so neither passes for the other) and are `HttpOnly; Secure; SameSite=Lax;
+Path=/board`.
+
+| Cookie | Holds | Lasts |
+|---|---|---|
+| `board_login` | The sign-in's `state`, `nonce` and PKCE verifier | 10 minutes |
+| `board_session` | The username and the expiry | 8 hours from the sign-in |
+
+A session cookie that is tampered with, signed with another key, expired or absent counts as
+signed out: the page starts the sign-in again. There is no logout yet, and no CSRF token: the
+page has no verb.
+
+**Every page response** carries a `Content-Security-Policy` that allows no script at all
+(`default-src 'none'; script-src 'none'`, no `unsafe-inline`), `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer`. The username on the page is escaped by Jinja2.
 
 ## Tools
 
@@ -536,7 +597,7 @@ wake assess.
 | `FACTORY_BOARD_TEST_DATABASE_URL` | Tests only: a superuser on a Postgres the tests may empty |
 | `FACTORY_BOARD_BASE_URL` | The server's public URL, as claude.ai reaches it |
 | `FACTORY_BOARD_OIDC_CONFIG_URL` | Pocket ID's discovery document |
-| `FACTORY_BOARD_OIDC_CLIENT_ID`, `FACTORY_BOARD_OIDC_CLIENT_SECRET` | The board's client in Pocket ID |
+| `FACTORY_BOARD_OIDC_CLIENT_ID`, `FACTORY_BOARD_OIDC_CLIENT_SECRET` | The board's client in Pocket ID: the login proxy's and the overview page's |
 | `FACTORY_BOARD_JWT_SIGNING_KEY` | Signs the tokens the login proxy issues |
 | `FACTORY_BOARD_STORAGE_KEY` | A Fernet key: the login proxy's rows are encrypted with it |
 | `FACTORY_BOARD_OPERATOR_GROUP` | The Pocket ID group that is the operator tier. Defaults to `factory-operators` |
@@ -549,6 +610,7 @@ wake assess.
 | `FACTORY_BOARD_RECONCILER_TOKEN_SHA256` | The SHA-256 of the reconciler's token. Unset, that token is off |
 | `FACTORY_BOARD_DISPATCHER_TOKEN_SHA256` | The SHA-256 of the dispatcher's token. Unset, that token is off |
 | `FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256` | The SHA-256 of Alertmanager's token, for the hook only. Unset, the hook refuses every request. The five hashes must differ, and none may be the hash of an empty token |
+| `FACTORY_BOARD_SESSION_KEY` | The HMAC key of the overview page's cookies, at least 32 characters. Unset, every page path is 404 ([The overview page](#the-overview-page)) |
 
 `python -m factory_board migrate` applies the pending migrations and exits. A command asks
 only for the URL it needs, and fails by name when that one is missing.

@@ -113,7 +113,19 @@ def test_the_server_settings_have_their_defaults() -> None:
     assert settings.nightly_token_sha256 is None
     assert settings.reconciler_token_sha256 is None
     assert settings.alertmanager_token_sha256 is None
+    # The overview page is off until its session key is set.
+    assert settings.session_key is None
     assert (settings.port, settings.metrics_port, settings.hook_port) == (8000, 9090, 9091)
+
+
+def test_the_session_key_is_read_and_a_short_one_refused() -> None:
+    key = "k" * 32
+    settings = ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_SESSION_KEY": f" {key} "})
+    assert settings.session_key == key
+    blank = ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_SESSION_KEY": "  "})
+    assert blank.session_key is None
+    with pytest.raises(ConfigError, match="FACTORY_BOARD_SESSION_KEY must be at least 32"):
+        ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_SESSION_KEY": "k" * 31})
 
 
 def test_the_hook_s_port_and_token_are_read() -> None:
