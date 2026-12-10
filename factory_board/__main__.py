@@ -40,6 +40,7 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
     from factory_board.hook import build_app
     from factory_board.server import build_server
     from factory_board.store import Caller, Store, Tier, make_pool
+    from factory_board.web import add_pages
 
     # Reads counts only; it holds no item and writes nothing.
     reader = Caller(Tier.PROCESS, "process:metrics")
@@ -64,6 +65,8 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
                 settings.operator,
                 auth=auth,
             )
+            # The overview page, beside the MCP: 404 until FACTORY_BOARD_SESSION_KEY is set.
+            add_pages(mcp, settings)
             # A plain socket on "::" also accepts IPv4.
             start_http_server(settings.metrics_port, addr="::")
             refreshing = asyncio.create_task(refresh(store))

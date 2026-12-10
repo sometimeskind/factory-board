@@ -64,6 +64,8 @@ _IDENTITY_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _HEADER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
 
 CLAUDE_REDIRECT = "https://claude.ai/api/mcp/auth_callback"
+# The overview page's session key signs its cookies: a short one is guessable.
+MIN_SESSION_KEY_LENGTH = 32
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,9 @@ class ServerSettings:
     # Alertmanager's, on the hook's port only (factory_board/hook.py). Unset, the hook
     # refuses every request.
     alertmanager_token_sha256: str | None = None
+    # The HMAC key of the overview page's cookies (factory_board/web.py). Unset, the page is
+    # off: every page path is 404.
+    session_key: str | None = None
     # "" binds every address of both families (uvicorn makes "::" IPv6-only).
     host: str = ""
     port: int = 8000
@@ -128,6 +133,10 @@ class ServerSettings:
             if value in seen:
                 raise ConfigError(f"{seen[value]} and {name} must differ")
             seen[value] = name
+        if self.session_key is not None and len(self.session_key) < MIN_SESSION_KEY_LENGTH:
+            raise ConfigError(
+                f"FACTORY_BOARD_SESSION_KEY must be at least {MIN_SESSION_KEY_LENGTH} characters"
+            )
         if not _HEADER_NAME.fullmatch(self.route_header):
             raise ConfigError("FACTORY_BOARD_ROUTE_HEADER is not a header name")
         if not self.allowed_redirects:
@@ -178,4 +187,5 @@ class ServerSettings:
             reconciler_token_sha256=optional("FACTORY_BOARD_RECONCILER_TOKEN_SHA256"),
             dispatcher_token_sha256=optional("FACTORY_BOARD_DISPATCHER_TOKEN_SHA256"),
             alertmanager_token_sha256=optional("FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256"),
+            session_key=optional("FACTORY_BOARD_SESSION_KEY"),
         )
