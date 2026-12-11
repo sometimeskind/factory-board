@@ -13,7 +13,7 @@ Plain SQL, applied in order by `factory_board/migrate.py` and shipped in the ima
 - A migration creates no role. It grants to the roles and writes policies for them, and
   `0001` stops with a clear message when one is missing ([Roles](../README.md#roles)).
 - The migrations run as the tables' owner. `items`, `replies`, `item_after`, `claims`,
-  `operator_acts`, `heartbeats`, `pause` and `item_runs` are under
+  `operator_acts`, `heartbeats`, `pause`, `item_runs`, `tick_status` and `run_records` are under
   `FORCE ROW LEVEL SECURITY`, so the owner reads and writes them through the `*_owner`
   policies; a new table under row security needs one too, or a later migration's `UPDATE` on
   it changes no row and says nothing.
@@ -46,5 +46,6 @@ Plain SQL, applied in order by `factory_board/migrate.py` and shipped in the ima
 | `0022_closes_on.sql` | What closes an operator item (homelab#3687): the `closes_on` column, written with the item by the agent and process tiers and never changed, with the checks on its shape (`board_closes_on_well_formed`), on whose item it may be (one a person holds; `applied` on a `terraform-apply` item; `pr-approved` on a `pr-approve` item, about its own PR); the trigger that writes `pr-approved` on every `pr-approve` item a person holds, and the fill for the open ones; and `close_for_fact` for `process:reconciler`, which closes such an item as done only when the cause matches its fact (`board_closes_on_causes`), with `{"cause", "fact"}` as the result (SQLSTATE `BRD07` otherwise) |
 | `0023_alert_leads.sql` | Leads on a page (homelab#3697): the `alert_leads` column (at most ten), which no tier writes, and `record_alert_lead(item, lead)` for `process:reconciler`, which appends a lead (a factory merge: its PR, merge time and namespaces) to an open `assess` item about an alert, once per PR, and answers `recorded`, `repeat`, `closed`, `full` or `none` |
 | `0024_closes_on_kinds.sql` | Which kinds of item a fact may close (homelab#3687, the operator's choice of 2026-12-11): `pr-merged` and `pr-ready` on every kind a person holds but a `decision` (and a `pr-approve` item, which takes only its own fact), `applied` on a `terraform-apply` item, `pr-approved` on a `pr-approve` item. `board_closes_on_kinds`, a trigger that refuses the insert (not a CHECK, which would also bind the rows written since 0022), and `close_for_fact` replaced to refuse the close (SQLSTATE `BRD07`) |
+| `0025_tick_status_and_run_records.sql` | What only the tick knows, for the overview page (homelab#3672): `tick_status`, the one-row snapshot of its last pass, whose trigger `tick_status_stamp` keeps `gate_since` while the gate stays the same and stamps `received_at`; and `run_records`, one record per claim, never changed. The process tier writes both, held to `process:dispatcher` by their policies; the operator's tier and the process tier read them, the agent tier neither |
 
 The `schema_migrations` table is created by the runner itself.

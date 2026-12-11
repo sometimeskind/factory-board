@@ -82,6 +82,12 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   function, `migrations/0022_closes_on.sql`), lets `process:reconciler` alone close such an
   item, as done only, and only with the cause its fact names
   ([The fact an item closes on](#the-fact-an-item-closes-on)).
+- What only the tick knows (`migrations/0025_tick_status_and_run_records.sql`) has two
+  tables of its own, `tick_status` and `run_records`. The process tier writes both, and their
+  policies hold the writer to `process:dispatcher`: `tick_status` by an INSERT and UPDATE
+  grant on the snapshot's columns, `run_records` by an INSERT grant only, so a record is never
+  changed or deleted. The operator's tier and the process tier read both; the agent tier has
+  no grant on either ([What the tick reports](#what-the-tick-reports)).
 - Postgres refuses an `UPDATE` under these policies silently: no row changes and nothing is
   raised. The store checks the row count and raises `NotClaimHolder`, `ItemClosed` or
   `ItemNotFound`.
@@ -135,6 +141,9 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
   route must set that header and the public route must set it to `public`; a route that
   passes the client's own value through gives every tier to whoever knows a token.
 - Every session holds the same token, so a session's ID is asserted, not proven.
+- The dispatcher's token is the tick's. Beside claiming, it reports what only the tick knows:
+  `report_status` each pass and `report_run` for each run it collects
+  ([What the tick reports](#what-the-tick-reports)).
 - A run's token is not configured: the board mints it at the claim and keeps its SHA-256.
   It is looked up in the database (`run_of_token`) at the HTTP layer and again on every
   tool call, on the private route only, and says which run it is, which item the run holds
@@ -216,7 +225,7 @@ hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 | Session | `create_item`, `list_items`, `get_item`, `update_pr_head` |
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
-| Dispatcher | `list_claimable`, `claim`, `release`, `get_item`, `list_pipeline_items`, `list_assessments` |
+| Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item` |
 | Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)) |
 
@@ -327,6 +336,32 @@ cluster credential; the board holds none.
   and check that the actor is `process:gateway`. All three run as the owner.
 - `run`, `take` and `record-run` each log a `[BOARD]` line with the item's ID, as the
   other verbs do.
+
+### What the tick reports
+
+Two things only the tick on pilot knows reach the board for the overview page (homelab#3672,
+`migrations/0025_tick_status_and_run_records.sql`). The dispatcher alone sends them, and they
+hold counts and names only: no text from a run's stream.
+
+- **`report_status`** sends the tick's status on each pass: its time (`at`), the usage reading
+  (the 5-hour and the weekly window, each in points with its reset time), the decision (what
+  the dispatcher did, the gate that held it, the item it claimed) and, optionally, the seats
+  whose runs are going (each seat's run, turns, tool calls by tool name, and the age of its
+  last event). It replaces the one stored snapshot. The board keeps `gate_since`: a pass whose
+  gate is the stored one keeps it, and any other pass sets it to its own time. A trigger
+  writes it and `received_at`, which no tier has a grant on.
+- **`report_run`** writes a collected run's record onto its claim: its outcome, its cost in
+  dollars, the 5-hour and weekly window points at its start and end, its minutes and the model
+  it started on. A run that was never claimed is refused. A claim takes one record: the same
+  record sent again answers `already-recorded` and changes nothing (the tick retries after a
+  failed call), and a different one is refused. The gateway's `record_run` is another tool
+  ([The gateway's runs](#the-gateways-runs)).
+- Every field is typed and bounded, and every state name (outcome, gate, action, model, tool
+  name, seat, run) must match a pattern; an unknown field is refused, not stored. The
+  migration's CHECKs hold the same patterns and bounds.
+- The store reads them for the page: `tick_status` (the snapshot with `gate_since` and
+  `received_at`) and `run_records(since, until)`, each record with its claim's item, stage
+  and seat. There is no tool to read them. Runs before the migration are not backfilled.
 
 ### The pause flag
 
