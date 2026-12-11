@@ -126,13 +126,14 @@ A stage's run signs in with the token its claim returned, and has four tools. my
 the item the run holds. close_my_item closes it with the stage's result fields: that is the
 run's last act, and its token is dead from then on. release_my_item gives the item back
 where the stage allows it (a deploy-check whose change is not live yet), which ends the run
-too. create_item writes an item for the operator, of the kinds the stage may write.
+too. create_item writes an item for the operator, of the kinds the stage may write: urgent
+when the item the run holds is urgent, and never otherwise.
 
 An assess run has two more. my_issue_items reads every item about the issue it assesses,
 open and closed, with the operator's replies. write_work_item writes the issue's work item,
-when the issue is ready for one PR. Its close says what it decided: work, operator, wait
-(the board then writes the issue's next assess item for the date the close names), close,
-plan or none.
+when the issue is ready for one PR, urgent when the assess item is. Its close says what it
+decided: work, operator, wait (the board then writes the issue's next assess item for the
+date the close names), close, plan or none.
 
 The operator can pause the factory (pause, with a reason) and lift the pause (resume). The
 reconciler pauses it too, when a check of its own trips; only the operator lifts a pause.
@@ -786,19 +787,26 @@ def build_server(
         approval or merge without one: the board names that fact itself. Leave it out when
         no fact on GitHub shows the step done. It is set here and never changed.
 
-        A stage's run writes only the kinds its stage may: a deploy-check run a decision.
+        A stage's run writes only the kinds its stage may: a deploy-check run a decision. A
+        run's item is urgent exactly when the item the run holds is urgent (a run woken by a
+        page hands the operator an urgent decision); a session's item is never urgent. An
+        open item returned in place of a new one keeps its own urgency.
 
         """
 
         async def run(identity: Identity) -> dict[str, Any]:
+            urgent = False
             if who(identity) == "run":
-                stage = _own(identity).stage
+                own = _own(identity)
+                stage = own.stage
                 allowed = RUN_CREATES.get(stage, frozenset())
                 if item.kind not in allowed:
                     raise ToolError(
                         f"{'an' if stage[0] in 'aeiou' else 'a'} {stage} run writes "
                         f"{' or '.join(sorted(allowed)) or 'no'} items, not a {item.kind} item"
                     )
+                # Read from the held item, not the token: a bump while the run holds it counts.
+                urgent = (await store.get_item(identity.caller, own.item_id)).urgent
             return await create(
                 "create",
                 identity,
@@ -807,7 +815,8 @@ def build_server(
                 operator_identity,
                 after,
                 holds,
-                closes_on=closes_on,
+                urgent,
+                closes_on,
             )
 
         return await call("create_item", SESSION | RUN, run)
@@ -1479,9 +1488,11 @@ def build_server(
         one repo. For an assess run only, and for an issue that passes the rubric; name the
         item in the close, with the outcome work. Give it the close's done-when items in
         done_when, with their kinds and probes, so the work run knows how each is verified.
-        Nobody holds it until a work run claims it. When a PR of the issue is live and
-        healthy and its work run said more follows, the board writes the issue's next work
-        item itself, with the same done_when, and assess is not woken.
+        Nobody holds it until a work run claims it. It is urgent exactly when the assess
+        item this run holds is urgent, so a page's urgency carries on to the PR. When a PR
+        of the issue is live and healthy and its work run said more follows, the board
+        writes the issue's next work item itself, with the same done_when, and assess is
+        not woken.
 
         At most one work item is open per issue: when one is open already, it is returned
         and nothing is written; close with the outcome none then. The board refuses a
@@ -1518,6 +1529,7 @@ def build_server(
                         # What the issue looked like when it was assessed: a claim under
                         # another hash closes the item as stale.
                         input_hash=held.input_hash,
+                        urgent=held.urgent,
                     ),
                 )
             except FixForwardLimit as exc:
