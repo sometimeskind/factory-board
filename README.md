@@ -689,8 +689,11 @@ wake assess.
   `factory_board_oldest_open_item_created_timestamp_seconds` (by assignee, urgent,
   deferred, waiting), `factory_board_closed_items` (by assignee, resolution),
   `factory_board_issue_open_items` (by repo and issue: the operator's open items that hold
-  that issue, deferred and waiting ones included; an issue with none has no series) and
-  `factory_board_tool_calls_total`.
+  that issue, deferred and waiting ones included; an issue with none has no series),
+  `factory_board_issue_waiting_until` (by repo and issue: when the issue's open assess item
+  comes due, in seconds since the epoch, for an issue whose assess run closed as `wait`; the
+  earliest if there are several; no series once the date has passed, when the item is in the
+  queue) and `factory_board_tool_calls_total`.
 - The queue's metrics, from the same reading:
   - `factory_board_claimable_items` (by stage, urgent): what a run may be started on now,
     as the `claimable` view has it. Every stage of the order has both series, at 0 when
