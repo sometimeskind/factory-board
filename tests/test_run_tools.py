@@ -399,6 +399,20 @@ async def test_a_run_writes_only_the_kinds_its_stage_may(board: Board) -> None:
     assert (await board.call(AS_SESSION, "create_item", item=MANUAL))["status"] == "created"
 
 
+@pytest.mark.parametrize("urgent", [True, False], ids=["urgent", "ordinary"])
+async def test_a_run_s_item_is_urgent_exactly_when_the_item_it_holds_is(
+    board: Board, urgent: bool
+) -> None:
+    # homelab#3556: a run on an urgent item hands the operator an urgent decision.
+    item_id = await staged(board, DEPLOY_CHECK, urgent=urgent)
+    await claim(board, item_id, RUN_ID)
+    run = as_run(RUN_ID, item_id, "deploy-check")
+    written = (await board.call(run, "create_item", item=RUN_DECISION))["item"]
+    assert written["urgent"] is urgent
+    # A session's item is as it was, whatever a run holds.
+    assert (await board.call(AS_SESSION, "create_item", item=MANUAL))["item"]["urgent"] is False
+
+
 async def test_a_deploy_check_that_is_not_live_is_released_until_later(
     board: Board, store: Store
 ) -> None:
