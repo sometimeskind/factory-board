@@ -98,12 +98,16 @@ def failed(check: str = "located") -> list[dict[str, Any]]:
 
 
 async def assessing(
-    board: Board, number: int = 1, item: dict[str, Any] = ASSESS, **claimed: Any
+    board: Board,
+    number: int = 1,
+    item: dict[str, Any] = ASSESS,
+    urgent: bool = False,
+    **claimed: Any,
 ) -> tuple[Identity, str]:
     """An assess item, claimed for a run: the run as a caller, and the item's ID."""
     run_id = f"20260101-assess-0{number}"
     # The board may have written the issue's assess item itself, on a wake.
-    written = await board.call(AS_RECONCILER, "write_stage_item", item=item)
+    written = await board.call(AS_RECONCILER, "write_stage_item", item=item, urgent=urgent)
     item_id = written["item"]["id"]
     if "issue" in item:
         # An assess item on an issue is claimed with the issue's hash.
@@ -289,6 +293,33 @@ async def test_the_board_refuses_a_fourth_work_item_through_the_tool(
 
 
 # ---- the operator's items ----
+
+
+@pytest.mark.parametrize("urgent", [True, False], ids=["urgent", "ordinary"])
+async def test_an_assess_run_s_items_are_urgent_exactly_when_the_item_it_holds_is(
+    board: Board, urgent: bool
+) -> None:
+    # homelab#3556: a page's urgency reaches the decision and the work item without a bump.
+    run, _ = await assessing(board, urgent=urgent)
+    decision = (await board.call(run, "create_item", item=DECISION))["item"]
+    session = (await board.call(run, "create_item", item=SESSION_ITEM))["item"]
+    work = (await board.call(run, "write_work_item", repo=REPO, files=FILES))["item"]
+    assert (decision["urgent"], session["urgent"], work["urgent"]) == (urgent, urgent, urgent)
+
+
+async def test_an_open_work_item_keeps_its_own_urgency(board: Board) -> None:
+    ordinary, _ = await assessing(board)
+    work = (await board.call(ordinary, "write_work_item", repo=REPO, files=FILES))["item"]
+    result = NONE | {"outcome": "work", "work": work["id"]}
+    await board.call(ordinary, "close_my_item", result=result)
+    # An urgent run on the issue gets the open work item back, as it was.
+    urgent, _ = await assessing(board, 2, urgent=True)
+    again = await board.call(urgent, "write_work_item", repo=REPO, files=FILES)
+    assert (again["status"], again["item"]["id"], again["item"]["urgent"]) == (
+        "already open",
+        work["id"],
+        False,
+    )
 
 
 async def test_an_assess_run_writes_decision_and_session_items_only(board: Board) -> None:

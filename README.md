@@ -526,7 +526,10 @@ run holds.
   or a `session`: it reads issue text, so it writes no item whose command the operator
   would run, and proposes a step for the operator's hands inside a `decision`. A `work`
   run writes a `decision`, for a fork, under the same rule. The item
-  is the run's (`created_by`, `created_run`) and the operator holds it.
+  is the run's (`created_by`, `created_run`) and the operator holds it. It is urgent
+  exactly when the item the run holds is urgent (homelab#3556), read from that item at the
+  write, so a bump during the run counts; an open item returned in place of a new one keeps
+  its own urgency. A session's `create_item` writes no urgent item.
 - This is checked in the server. In the database a run is an agent like a session: it may
   close the item it holds while its claim runs, and insert items as itself, but only items
   for the operator (`migrations/0012_no_run_stage_items.sql`): no run inserts a stage's
@@ -541,7 +544,9 @@ run holds.
   (`IssueWork`: its PRs, one to three, in one repo), with the `input_hash` of the run's own item, so a claim under
   another hash closes it as stale. `done_when` holds the close's done-when rows without
   `state` and `evidence` (`DoneWhenCheck`: `item`, `kind`, `probe`), so the work run knows
-  how each item is verified; the board copies them to the issue's next work item. An open one is returned in its place. The board refuses
+  how each item is verified; the board copies them to the issue's next work item. The work
+  item is urgent exactly when the run's `assess` item is (homelab#3556), so it is taken
+  first without a bump. An open one is returned in its place, with its own urgency. The board refuses
   a fourth since the operator last acted on the issue (`BRD04`); the run then writes a
   `decision` item and closes as `operator`.
 - An `unhealthy` close makes the `assess` item it wakes urgent, and one that names no issue
