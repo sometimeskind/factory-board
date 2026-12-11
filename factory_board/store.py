@@ -413,6 +413,17 @@ class IssueCount:
 
 
 @dataclass(frozen=True)
+class IssueWaiting:
+    """An issue whose assess item is open and deferred: an assess run closed as `wait`, and
+    the issue is assessed again on the date. `until` is the earliest such item's
+    `not_before`, in seconds since the epoch."""
+
+    repo: str
+    issue: str
+    until: float
+
+
+@dataclass(frozen=True)
 class QueueCount:
     """The items of one stage that a run may be started on now."""
 
@@ -441,6 +452,7 @@ class Stats:
     open: tuple[OpenCount, ...]
     closed: tuple[ClosedCount, ...]
     issues: tuple[IssueCount, ...]
+    waiting_issues: tuple[IssueWaiting, ...]
     queue: tuple[QueueCount, ...]
     claims: tuple[ClaimCount, ...]
     # How many issues are at the fix-forward limit: a fourth `work` item would be refused.
@@ -1300,6 +1312,18 @@ class Store:
                 """
             )
             issues = [IssueCount(*row) for row in await cur.fetchall()]
+            # An issue whose next assess waits for a date. Only a date still ahead: one that
+            # has passed puts the item in the queue, where it is the agents' and late.
+            cur = await conn.execute(
+                """
+                SELECT subject_repo, subject_ref, min(extract(epoch FROM not_before))::float8
+                FROM items
+                WHERE closed_at IS NULL AND kind = 'assess' AND subject_type = 'issue'
+                      AND not_before > now()
+                GROUP BY 1, 2
+                """
+            )
+            waiting_issues = [IssueWaiting(*row) for row in await cur.fetchall()]
             # The queue as the dispatcher reads it. An item's age in it is not its age: a
             # dated item, a released one and one that waited entered the queue later.
             cur = await conn.execute(
@@ -1343,6 +1367,7 @@ class Store:
             tuple(open_items),
             tuple(closed_items),
             tuple(issues),
+            tuple(waiting_issues),
             tuple(queue),
             tuple(claims),
             at_limit[0],

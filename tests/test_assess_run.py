@@ -14,6 +14,7 @@ import pytest
 import test_server
 from fastmcp.exceptions import ToolError
 from helpers import REPO
+from prometheus_client import REGISTRY
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 from test_kinds import PROMQL
@@ -32,8 +33,10 @@ from test_server import (
     staged,
 )
 
+from factory_board import metrics
 from factory_board.auth import Identity
 from factory_board.kinds import NOT_PLANNED, AssessResult, IssueWork
+from factory_board.store import Caller, Store, Tier
 
 board = test_server.board
 
@@ -76,6 +79,7 @@ SESSION_ITEM: dict[str, Any] = {
 }
 PR_ASSESS: dict[str, Any] = {"kind": "assess", "pr": {"repo": REPO, "number": 202}}
 FILES = ["press/config.yaml", "docs/press.md"]
+METRICS = Caller(Tier.PROCESS, "process:metrics")
 
 
 def ahead(**delta: int) -> str:
@@ -425,6 +429,46 @@ async def test_a_wait_makes_the_board_write_the_dated_assess_item(board: Board) 
     }
     # It is in no queue before its date.
     assert (await board.call(test_server.AS_DISPATCHER, "list_claimable"))["items"] == []
+
+
+async def test_the_metrics_carry_the_date_an_issue_waits_for(
+    board: Board, store: Store, conn: Any
+) -> None:
+    def waiting_until(number: int) -> float | None:
+        return REGISTRY.get_sample_value(
+            "factory_board_issue_waiting_until", {"repo": REPO, "issue": str(number)}
+        )
+
+    # Issue 101 waits for a date; 102's assess item is in the queue; 103's closed; and a
+    # PR's wait names no issue.
+    when = ahead(days=7)
+    run, _ = await assessing(board)
+    await board.call(run, "close_my_item", result=waiting(when))
+    other, closed = ({"repo": REPO, "number": number} for number in (102, 103))
+    await board.call(AS_RECONCILER, "write_stage_item", item=ASSESS | {"issue": other})
+    run, _ = await assessing(board, 3, ASSESS | {"issue": closed})
+    await board.call(run, "close_my_item", result=NONE)
+    run, _ = await assessing(board, 4, PR_ASSESS)
+    await board.call(run, "close_my_item", result=waiting(ahead(days=1)))
+
+    metrics.show(await store.stats(METRICS))
+    assert waiting_until(101) == datetime.fromisoformat(when).timestamp()
+    assert [waiting_until(number) for number in (102, 103)] == [None, None]
+    series = [
+        sample.labels
+        for metric in REGISTRY.collect()
+        if metric.name == "factory_board_issue_waiting_until"
+        for sample in metric.samples
+    ]
+    assert series == [{"repo": REPO, "issue": "101"}]
+
+    # Once the date has passed the item is in the queue, the agents' and late: no series.
+    conn.execute(
+        "UPDATE items SET not_before = now() - interval '1 minute' "
+        "WHERE kind = 'assess' AND subject_ref = '101' AND closed_at IS NULL"
+    )
+    metrics.show(await store.stats(METRICS))
+    assert waiting_until(101) is None
 
 
 async def test_a_wake_that_waited_keeps_the_dated_item_due_now(board: Board) -> None:
