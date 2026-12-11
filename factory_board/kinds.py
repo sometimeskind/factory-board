@@ -812,6 +812,23 @@ CLOSES_ON_CAUSES: dict[str, tuple[str, ...]] = {
 }
 
 
+# The kinds of item each fact may close, as the SQL's board_closes_on_kinds lists them
+# (migrations/0024_closes_on_kinds.sql). The operator chose it on 2026-12-11: a PR fact may
+# close every kind a person holds but a decision, since a merge can't stand in for an
+# answer. A pr-approve item takes only its own fact, which the board writes.
+_PR_FACT_KINDS: tuple[str, ...] = tuple(
+    kind.value
+    for kind in OperatorKind
+    if kind not in (OperatorKind.DECISION, OperatorKind.PR_APPROVE)
+)
+CLOSES_ON_KINDS: dict[str, tuple[str, ...]] = {
+    "pr-merged": _PR_FACT_KINDS,
+    "pr-ready": _PR_FACT_KINDS,
+    "applied": (OperatorKind.TERRAFORM_APPLY.value,),
+    PR_APPROVED: (OperatorKind.PR_APPROVE.value,),
+}
+
+
 def closes_on_refusal(item: OperatorItem, closes_on: ClosesOn) -> str | None:
     """Why the item may not declare this fact, or None when it may."""
     if isinstance(item, PrApprove):
@@ -819,11 +836,23 @@ def closes_on_refusal(item: OperatorItem, closes_on: ClosesOn) -> str | None:
             "a pr-approve item closes on its own PR's approval or merge, which the board "
             "names itself: leave closes_on out"
         )
-    if isinstance(closes_on, Applied):
-        if not isinstance(item, TerraformApply):
-            return f"applied is a terraform-apply item's fact, not a {item.kind} item's"
-        if (closes_on.module, closes_on.pr) != (item.module, item.pr):
-            return "an applied fact names the item's own module and PR"
+    if isinstance(item, Decision):
+        return (
+            f"a decision item takes no {closes_on.type} fact: it closes on the operator's "
+            "answer, never on a fact"
+        )
+    kinds = CLOSES_ON_KINDS[closes_on.type]
+    if item.kind not in kinds:
+        return (
+            f"{closes_on.type} is a {' or '.join(kinds)} item's fact, not a {item.kind} "
+            "item's: the operator closes it"
+        )
+    if (
+        isinstance(closes_on, Applied)
+        and isinstance(item, TerraformApply)
+        and (closes_on.module, closes_on.pr) != (item.module, item.pr)
+    ):
+        return "an applied fact names the item's own module and PR"
     return None
 
 
