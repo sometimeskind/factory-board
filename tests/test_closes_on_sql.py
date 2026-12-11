@@ -58,6 +58,8 @@ def write(app_url: str, item_id: str = ITEM, caller: Caller = SESSION, **row: An
             conn,
             **{
                 "id": item_id,
+                # The kind a pr-merged or pr-ready fact closes (0024).
+                "kind": "session",
                 "created_by": caller.identity,
                 "created_run": None if tier == "process" else run,
             }
@@ -129,7 +131,7 @@ def test_no_closes_on_is_refused(app_url: str, owner: psycopg.Connection) -> Non
 def test_a_mismatched_cause_is_refused(
     app_url: str, owner: psycopg.Connection, fact: dict[str, Any], cause: str
 ) -> None:
-    kind = "terraform-apply" if fact is APPLIED else "manual"
+    kind = "terraform-apply" if fact is APPLIED else "session"
     write(app_url, kind=kind, closes_on=Jsonb(fact))
     with pytest.raises(psycopg.Error) as exc:
         close(app_url, cause)
@@ -220,7 +222,7 @@ def test_a_closed_item_is_refused(app_url: str, owner: psycopg.Connection) -> No
 def test_a_waiting_item_is_refused(app_url: str, owner: psycopg.Connection) -> None:
     write(app_url, OTHER)
     with as_tier(app_url, SESSION) as conn:
-        insert_row(conn, id=ITEM, closes_on=Jsonb(MERGED), created_run="0a1b2c3d")
+        insert_row(conn, id=ITEM, kind="session", closes_on=Jsonb(MERGED), created_run="0a1b2c3d")
         conn.execute("INSERT INTO item_after (item_id, after_id) VALUES (%s, %s)", (ITEM, OTHER))
     with pytest.raises(psycopg.Error) as exc:
         close(app_url, "merged")
@@ -243,16 +245,63 @@ def test_a_done_close_lets_what_waits_go_ahead(app_url: str, owner: psycopg.Conn
         assert changed.rowcount == 1
 
 
+# ---- which kinds a fact closes (0024) ----
+
+# A PR fact closes every kind a person holds but a decision: a merge can't stand in for the
+# operator's answer (the operator's choice, 2026-12-11). A pr-approve item takes only its own.
+PR_FACT_KINDS: list[dict[str, Any]] = [
+    {"kind": "session"},
+    {"kind": "manual"},
+    {"kind": "kubectl"},
+    {"kind": "music-tool"},
+    {"kind": "terraform-apply"},
+    {"kind": "pr-merge", "subject_type": "pr", "subject_ref": "303"},
+]
+
+
+@pytest.mark.parametrize("fact", [MERGED, READY], ids=["pr-merged", "pr-ready"])
+def test_a_pr_fact_is_refused_on_a_decision(
+    app_url: str, owner: psycopg.Connection, fact: dict[str, Any]
+) -> None:
+    for caller in (SESSION, RECONCILER):
+        with pytest.raises(
+            errors.CheckViolation, match=f"a decision item takes no {fact['type']} fact"
+        ):
+            write(app_url, caller=caller, kind="decision", closes_on=Jsonb(fact))
+    assert owner.execute("SELECT count(*) FROM items").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("row", PR_FACT_KINDS, ids=lambda row: row["kind"])
+def test_a_pr_fact_closes_every_other_kind(
+    app_url: str, owner: psycopg.Connection, row: dict[str, Any]
+) -> None:
+    write(app_url, closes_on=Jsonb(MERGED), **row)
+    close(app_url, "merged")
+    assert state(owner) == (False, "done", {"cause": "merged", "fact": MERGED})
+
+
+def test_close_for_fact_refuses_a_decision(
+    app_url: str, owner: psycopg.Connection, conn: psycopg.Connection
+) -> None:
+    """A decision written before 0024 with a fact (here past the trigger, as the superuser
+    with triggers off) is never closed for it."""
+    conn.execute("SET session_replication_role = replica")
+    insert_row(conn, id=ITEM, kind="decision", closes_on=Jsonb(MERGED))
+    conn.execute("SET session_replication_role = DEFAULT")
+    with pytest.raises(psycopg.Error) as exc:
+        close(app_url, "merged")
+    assert "is a decision item, which no fact closes" in refused(exc)
+    assert state(owner) == (True, None, None)
+
+
 # ---- the column ----
 
 
 def test_applied_is_refused_on_any_kind_but_terraform_apply(
     app_url: str, owner: psycopg.Connection
 ) -> None:
-    for kind in ("manual", "session", "kubectl", "decision"):
-        with pytest.raises(
-            errors.CheckViolation, match="items_closes_on_applied_on_terraform_apply"
-        ):
+    for kind in ("manual", "session", "kubectl", "music-tool", "decision"):
+        with pytest.raises(errors.CheckViolation, match=f"a {kind} item takes no applied fact"):
             write(app_url, kind=kind, closes_on=Jsonb(APPLIED))
     write(app_url, kind="terraform-apply", closes_on=Jsonb(APPLIED))
     close(app_url, "applied")
@@ -266,7 +315,7 @@ def test_an_item_a_process_holds_carries_no_fact(migrated: None, app_url: str, h
 
 
 def test_a_stage_item_carries_no_fact(migrated: None, app_url: str) -> None:
-    with pytest.raises(errors.CheckViolation, match="items_closes_on_person_s_item"):
+    with pytest.raises(errors.CheckViolation, match="a review item takes no pr-merged fact"):
         write(
             app_url,
             caller=RECONCILER,
@@ -301,7 +350,7 @@ def test_a_stage_item_carries_no_fact(migrated: None, app_url: str) -> None:
 )
 def test_a_malformed_fact_is_refused(migrated: None, app_url: str, fact: Any) -> None:
     applied = isinstance(fact, dict) and cast(dict[str, Any], fact).get("type") == "applied"
-    kind = "terraform-apply" if applied else "manual"
+    kind = "terraform-apply" if applied else "session"
     with pytest.raises(errors.CheckViolation, match="items_closes_on_well_formed"):
         write(app_url, kind=kind, closes_on=Jsonb(fact))
 
@@ -374,7 +423,7 @@ def test_a_session_names_no_other_fact_on_a_pr_approve_item(
 
 
 def test_pr_approved_is_a_pr_approve_item_s_own(migrated: None, app_url: str) -> None:
-    with pytest.raises(errors.CheckViolation, match="items_closes_on_approved_on_own_pr"):
+    with pytest.raises(errors.CheckViolation, match="a session item takes no pr-approved fact"):
         write(app_url, closes_on=Jsonb(APPROVED))
 
 

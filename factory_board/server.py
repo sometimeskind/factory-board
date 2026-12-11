@@ -26,6 +26,7 @@ from factory_board import metrics
 from factory_board.auth import Identity
 from factory_board.kinds import (
     CLOSES_ON_CAUSES,
+    CLOSES_ON_KINDS,
     FAILED_RUN_RELEASES,
     MAX_WAIT_DAYS,
     MAX_WORK_PULL_REQUESTS,
@@ -186,8 +187,9 @@ ClosesOnArgument = Annotated[
     Field(
         description=(
             "the fact on GitHub that shows the step is done, for the reconciler to close the "
-            "item on: pr-merged {repo, number}, pr-ready {repo, branch} (a PR from the branch "
-            "out of draft, or merged), or applied {module, pr} on a terraform-apply item"
+            "item on: pr-merged {repo, number} or pr-ready {repo, branch} (a PR from the "
+            "branch out of draft, or merged) on any kind but a decision, applied "
+            "{module, pr} on a terraform-apply item"
         )
     ),
 ]
@@ -777,11 +779,12 @@ def build_server(
 
         `closes_on` names the fact on GitHub that shows the step is done, when there is one:
         the reconciler then closes the item as done once it sees the fact, and the operator
-        need not. `pr-merged` for a step that is the merge of a PR (a post-merge item names
-        its PR), `pr-ready` for a session that ends in a PR from a branch (out of draft, or
-        merged), `applied` on a terraform-apply item. A pr-approve item closes on its own
-        PR's approval or merge without one: the board names that fact itself. Leave it out
-        when no fact on GitHub shows the step done. It is set here and never changed.
+        need not. `pr-merged` for a step that ends in the merge of a PR (a post-merge item
+        names its PR), `pr-ready` for one that ends in a PR from a branch (out of draft, or
+        merged): on any kind but a decision, which closes on the operator's answer only.
+        `applied` on a terraform-apply item only. A pr-approve item closes on its own PR's
+        approval or merge without one: the board names that fact itself. Leave it out when
+        no fact on GitHub shows the step done. It is set here and never changed.
 
         A stage's run writes only the kinds its stage may: a deploy-check run a decision.
 
@@ -1041,6 +1044,11 @@ def build_server(
             if fact is None:
                 raise ToolError(
                     f"item {item.id} declared no closes_on: only the operator closes it"
+                )
+            if item.kind not in CLOSES_ON_KINDS.get(str(fact.get("type")), ()):
+                raise ToolError(
+                    f"item {item.id} is a {item.kind} item, which no fact closes: only the "
+                    "operator closes it"
                 )
             causes = CLOSES_ON_CAUSES.get(str(fact.get("type")), ())
             if cause not in causes:

@@ -13,6 +13,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from helpers import DISPATCHER, NIGHTLY, OPERATOR, RECONCILER, REPO, SESSION, SHA_A
+from psycopg.types.json import Jsonb
 
 from factory_board.auth import Identity
 from factory_board.server import build_server
@@ -25,12 +26,11 @@ AS_NIGHTLY = Identity(NIGHTLY, operator_typed=False)
 AS_DISPATCHER = Identity(DISPATCHER, operator_typed=False)
 
 TICKET = {"repo": REPO, "number": 101}
-MANUAL: dict[str, Any] = {
-    "kind": "manual",
+POST_MERGE: dict[str, Any] = {
+    "kind": "session",
     "ticket": TICKET,
     "summary": "Run the post-merge steps for the widget press.",
-    "command": "/post-merge 303",
-    "machine": "pilot",
+    "prompt": "/post-merge 303",
 }
 SESSION_ITEM: dict[str, Any] = {
     "kind": "session",
@@ -53,6 +53,43 @@ TERRAFORM_APPLY: dict[str, Any] = {
     "module": "desec",
     "pr": {"repo": REPO, "number": 304},
     "expected_plan": "One record changes.",
+}
+MANUAL: dict[str, Any] = {
+    "kind": "manual",
+    "ticket": TICKET,
+    "summary": "Run the post-merge steps for the widget press.",
+    "command": "/post-merge 303",
+    "machine": "pilot",
+}
+DECISION: dict[str, Any] = {
+    "kind": "decision",
+    "ticket": TICKET,
+    "summary": "Keep the widget press after the merge?",
+    "options": ["keep it", "drop it"],
+}
+KUBECTL: dict[str, Any] = {
+    "kind": "kubectl",
+    "ticket": TICKET,
+    "summary": "Restart the widget press after the merge.",
+    "action": {
+        "verb": "rollout restart",
+        "namespace": "widgets",
+        "resource": "deployment",
+        "name": "press",
+    },
+}
+MUSIC_TOOL: dict[str, Any] = {
+    "kind": "music-tool",
+    "ticket": TICKET,
+    "summary": "Rescan after the merge.",
+    "tool": "trigger_scan",
+}
+PR_MERGE: dict[str, Any] = {
+    "kind": "pr-merge",
+    "summary": "Merge the widget press.",
+    "repo": REPO,
+    "number": 303,
+    "head_sha": SHA_A,
 }
 MERGED = {"type": "pr-merged", "repo": REPO, "number": 303}
 READY = {"type": "pr-ready", "repo": REPO, "branch": "feat/101-press-two"}
@@ -99,13 +136,13 @@ def board(store: Store) -> Board:
 
 
 async def test_an_item_that_declares_pr_merged_closes_on_merged(board: Board) -> None:
-    item = await board.create(MANUAL, closes_on=MERGED)
+    item = await board.create(POST_MERGE, closes_on=MERGED)
     assert item["closes_on"] == MERGED
     listed = (await board.call(AS_OPERATOR, "list_items"))["items"]
     assert [(entry["id"], entry["closes_on"]) for entry in listed] == [(item["id"], MERGED)]
     closed = await board.close(item["id"], "merged")
     assert (closed["status"], closed["fact"]) == ("done", MERGED)
-    assert closed["confirmation"] == f"manual for issue {REPO}#101: free text: /post-merge 303"
+    assert closed["confirmation"] == f"session for issue {REPO}#101: free text: /post-merge 303"
     shown = await board.shown(item["id"])
     assert (shown["resolution"], shown["result"]) == (
         "done",
@@ -123,7 +160,7 @@ async def test_an_item_that_declares_pr_ready_closes_on_ready(board: Board) -> N
 
 
 async def test_an_item_with_no_closes_on_stays_the_operator_s(board: Board) -> None:
-    item = await board.create(MANUAL)
+    item = await board.create(POST_MERGE)
     assert "closes_on" not in item
     for cause in ("merged", "ready", "approved", "applied"):
         with pytest.raises(ToolError, match="declared no closes_on: only the operator closes it"):
@@ -132,7 +169,7 @@ async def test_an_item_with_no_closes_on_stays_the_operator_s(board: Board) -> N
 
 
 async def test_a_mismatched_cause_is_refused(board: Board) -> None:
-    item = await board.create(MANUAL, closes_on=MERGED)
+    item = await board.create(POST_MERGE, closes_on=MERGED)
     for cause in ("ready", "approved", "applied", "head-moved"):
         with pytest.raises(
             ToolError, match=f"closes on pr-merged, with the cause merged, not {cause}"
@@ -142,7 +179,7 @@ async def test_a_mismatched_cause_is_refused(board: Board) -> None:
 
 
 async def test_a_superseded_close_of_a_person_s_item_is_refused(board: Board) -> None:
-    item = await board.create(MANUAL, closes_on=MERGED)
+    item = await board.create(POST_MERGE, closes_on=MERGED)
     with pytest.raises(ToolError, match="as done, never as superseded"):
         await board.close(item["id"], "merged", superseded=True)
     assert (await board.shown(item["id"]))["open"] is True
@@ -154,7 +191,7 @@ async def test_a_superseded_close_of_a_person_s_item_is_refused(board: Board) ->
     ids=["session", "nightly", "dispatcher", "operator"],
 )
 async def test_no_other_caller_closes_for_a_fact(board: Board, identity: Identity) -> None:
-    item = await board.create(MANUAL, closes_on=MERGED)
+    item = await board.create(POST_MERGE, closes_on=MERGED)
     with pytest.raises(ToolError, match="not a tool of this caller's tier"):
         await board.call(
             identity, "close_for_fact", item_id=item["id"], cause="merged", superseded=False
@@ -163,7 +200,7 @@ async def test_no_other_caller_closes_for_a_fact(board: Board, identity: Identit
 
 
 async def test_a_closed_item_is_refused(board: Board) -> None:
-    item = await board.create(MANUAL, closes_on=MERGED)
+    item = await board.create(POST_MERGE, closes_on=MERGED)
     await board.call(AS_OPERATOR, "done", item_id=item["id"])
     with pytest.raises(ToolError, match="is closed"):
         await board.close(item["id"], "merged")
@@ -259,6 +296,30 @@ async def test_applied_is_refused_on_any_other_kind(board: Board, item: dict[str
     assert (await board.call(AS_OPERATOR, "list_items"))["items"] == []
 
 
+@pytest.mark.parametrize("fact", [MERGED, READY], ids=["pr-merged", "pr-ready"])
+async def test_a_pr_fact_never_closes_a_decision(board: Board, fact: dict[str, Any]) -> None:
+    """A merge can't stand in for the operator's answer (the operator's choice, 2026-12-11)."""
+    for identity, tool in ((AS_SESSION, "create_item"), (AS_RECONCILER, "write_operator_item")):
+        with pytest.raises(ToolError, match=f"a decision item takes no {fact['type']} fact"):
+            await board.call(identity, tool, item=DECISION, closes_on=fact)
+    assert (await board.call(AS_OPERATOR, "list_items"))["items"] == []
+
+
+@pytest.mark.parametrize(
+    "item",
+    [POST_MERGE, MANUAL, KUBECTL, MUSIC_TOOL, PR_MERGE, TERRAFORM_APPLY],
+    ids=["session", "manual", "kubectl", "music-tool", "pr-merge", "terraform-apply"],
+)
+async def test_a_pr_fact_closes_every_other_kind_a_person_holds(
+    board: Board, item: dict[str, Any]
+) -> None:
+    created = await board.create(item, closes_on=MERGED)
+    assert (created["held_by"], created["closes_on"]) == (OPERATOR.identity, MERGED)
+    await board.close(created["id"], "merged")
+    shown = await board.shown(created["id"])
+    assert (shown["resolution"], shown["result"]) == ("done", {"cause": "merged", "fact": MERGED})
+
+
 async def test_applied_names_the_item_s_own_module_and_pr(board: Board) -> None:
     for fact in (APPLIED | {"module": "talos"}, APPLIED | {"pr": {"repo": REPO, "number": 305}}):
         with pytest.raises(ToolError, match="names the item's own module and PR"):
@@ -282,12 +343,12 @@ async def test_applied_names_the_item_s_own_module_and_pr(board: Board) -> None:
 )
 async def test_a_malformed_fact_is_refused(board: Board, fact: dict[str, Any]) -> None:
     with pytest.raises(ToolError):
-        await board.call(AS_SESSION, "create_item", item=MANUAL, closes_on=fact)
+        await board.call(AS_SESSION, "create_item", item=POST_MERGE, closes_on=fact)
     assert (await board.call(AS_OPERATOR, "list_items"))["items"] == []
 
 
 async def test_an_open_item_returned_in_place_keeps_its_own_fact(board: Board) -> None:
-    keyed = MANUAL | {"ticket": None}
+    keyed = POST_MERGE | {"ticket": None}
     first = await board.call(AS_SESSION, "create_item", item=keyed, key="finding:press")
     again = await board.call(
         AS_SESSION, "create_item", item=keyed, key="finding:press", closes_on=MERGED
@@ -300,8 +361,8 @@ async def test_an_open_item_returned_in_place_keeps_its_own_fact(board: Board) -
 
 
 async def test_a_done_close_lets_the_waiting_items_go_ahead(board: Board) -> None:
-    first = await board.create(MANUAL, closes_on=MERGED)
-    after = await board.create(MANUAL | {"command": "check the press"}, after=[first["id"]])
+    first = await board.create(POST_MERGE, closes_on=MERGED)
+    after = await board.create(POST_MERGE | {"prompt": "check the press"}, after=[first["id"]])
     assert after["waiting_on"] == [first["id"]]
     await board.close(first["id"], "merged")
     shown = await board.shown(after["id"])
@@ -313,8 +374,8 @@ async def test_a_done_close_lets_the_waiting_items_go_ahead(board: Board) -> Non
 
 
 async def test_a_reject_still_closes_the_waiting_items(board: Board) -> None:
-    first = await board.create(MANUAL, closes_on=MERGED)
-    after = await board.create(MANUAL | {"command": "check the press"}, after=[first["id"]])
+    first = await board.create(POST_MERGE, closes_on=MERGED)
+    after = await board.create(POST_MERGE | {"prompt": "check the press"}, after=[first["id"]])
     rejected = await board.call(AS_OPERATOR, "reject", item_id=first["id"], reason="not now")
     assert [entry["id"] for entry in rejected["also_closed"]] == [after["id"]]
     shown = await board.shown(after["id"])
@@ -324,9 +385,9 @@ async def test_a_reject_still_closes_the_waiting_items(board: Board) -> None:
 
 
 async def test_a_waiting_item_is_not_closed_for_its_fact(board: Board) -> None:
-    first = await board.create(MANUAL)
+    first = await board.create(POST_MERGE)
     waiting = await board.create(
-        MANUAL | {"command": "/post-merge 304"}, after=[first["id"]], closes_on=MERGED
+        POST_MERGE | {"prompt": "/post-merge 304"}, after=[first["id"]], closes_on=MERGED
     )
     with pytest.raises(ToolError, match="waits on"):
         await board.close(waiting["id"], "merged")
@@ -334,9 +395,25 @@ async def test_a_waiting_item_is_not_closed_for_its_fact(board: Board) -> None:
 
 
 async def test_closing_the_last_item_that_holds_the_issue_wakes_assess(board: Board) -> None:
-    item = await board.create(MANUAL, closes_on=MERGED)
+    item = await board.create(POST_MERGE, closes_on=MERGED)
     await board.close(item["id"], "merged")
     pipeline = (await board.call(AS_RECONCILER, "list_pipeline_items"))["items"]
     assert [(entry["kind"], entry["subject"], entry["reasons"]) for entry in pipeline] == [
         ("assess", f"issue {REPO}#101", ["operator-items-closed"])
     ]
+
+
+async def test_the_server_refuses_to_close_a_kind_no_fact_closes(board: Board, conn: Any) -> None:
+    """A decision written with a fact before 0024 refused it, past the database's trigger:
+    the server refuses its close before the database does."""
+    conn.execute("SET session_replication_role = replica")
+    conn.execute(
+        "INSERT INTO items (id, assignee, subject_repo, subject_type, subject_ref, kind, "
+        "fields, claimed_by, created_by, closes_on) VALUES ('aaaaaaaa', 'operator', %s, "
+        "'issue', '101', 'decision', %s, %s, %s, %s)",
+        (REPO, Jsonb(DECISION), OPERATOR.identity, SESSION.identity, Jsonb(MERGED)),
+    )
+    conn.execute("SET session_replication_role = DEFAULT")
+    with pytest.raises(ToolError, match="is a decision item, which no fact closes"):
+        await board.close("aaaaaaaa", "merged")
+    assert (await board.shown("aaaaaaaa"))["open"] is True

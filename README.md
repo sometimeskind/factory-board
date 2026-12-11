@@ -259,12 +259,17 @@ reconciler checks the fact and closes the item as done with the fact's cause. Wh
 it checks, and the guards it adds (the PR references the item's issue; the fact came about
 after the item was written), are the reconciler's.
 
-| `closes_on` | Holds when | Cause |
-|---|---|---|
-| `{"type": "pr-merged", "repo", "number"}` | The PR is merged | `merged` |
-| `{"type": "pr-ready", "repo", "branch"}` | A PR from the branch is open and out of draft, or merged | `ready` |
-| `{"type": "applied", "module", "pr": {"repo", "number"}}` | The module was applied by the operator's account on a trunk commit that contains the PR's merge. On a `terraform-apply` item only, naming its own module and PR | `applied` |
-| `{"type": "pr-approved", "repo", "number"}` | The operator approved the PR at the item's head, or it merged | `approved` or `merged` |
+| `closes_on` | On | Holds when | Cause |
+|---|---|---|---|
+| `{"type": "pr-merged", "repo", "number"}` | Any kind but `decision` and `pr-approve` | The PR is merged | `merged` |
+| `{"type": "pr-ready", "repo", "branch"}` | Any kind but `decision` and `pr-approve` | A PR from the branch is open and out of draft, or merged | `ready` |
+| `{"type": "applied", "module", "pr": {"repo", "number"}}` | `terraform-apply`, naming its own module and PR | The module was applied by the operator's account on a trunk commit that contains the PR's merge | `applied` |
+| `{"type": "pr-approved", "repo", "number"}` | `pr-approve`, its own PR | The operator approved the PR at the item's head, or it merged | `approved` or `merged` |
+
+- **Never a decision** (`migrations/0024_closes_on_kinds.sql`, the operator's choice of
+  2026-12-11): a merge can't stand in for an answer. A `decision` item takes no fact, and a
+  `pr-approve` item only its own. The server refuses one at the write, a trigger refuses the
+  insert, and `close_for_fact` refuses to close one.
 
 - **Written with the item, never changed.** A session names it in `create_item`, the
   reconciler in `write_operator_item`; `get_item` and `list_items` show it. An item that
