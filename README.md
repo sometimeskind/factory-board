@@ -240,7 +240,17 @@ the operator's is not orphaned.
   merges into the open item unless a run holds it (`merge_assess_trigger`,
   `migrations/0007_reconciler.sql`): the earlier `not_before` wins and new reasons are
   appended. A `deploy-check` lists the issues its merged PR references (`issues`, at most
-  10), and with `closed_as` it is written closed, as a record.
+  10), and with `closed_as` it is written closed, as a record. `nothing-to-deploy` and
+  `deploys-through-homelab` record a merge no run checks. A deploy outcome (`healthy`,
+  `unhealthy` or `stuck`) records a merge that went live inside another PR's change, a
+  satellite's image in homelab's digest PR (homelab#3477): it needs `carried_by`, the ID of
+  that PR's `deploy-check`, which a run closed as done with the same outcome, and the
+  result is `{"outcome": …, "carried_by": …}`. Anything else is refused: an outcome with no
+  `carried_by`, a `carried_by` that is open, not a `deploy-check`, a record, or closed with
+  another outcome, and a `carried_by` beside `nothing-to-deploy`, `deploys-through-homelab`
+  or no `closed_as`. The record wakes assess as the run's close would (below): urgent when
+  `unhealthy`, on the PR when it names no issue, and whatever the operator holds when
+  `stuck`.
 - `write_operator_item` writes any operator kind. The reconciler holds a `pr-approve` or
   `pr-merge` item it writes; the operator holds the rest.
   With `key` the item is about a finding and not an issue (the tripwire's, on a commit),
