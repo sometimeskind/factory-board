@@ -46,6 +46,15 @@ ISSUE_OPEN_ITEMS = Gauge(
     "The operator's open items that hold an issue",
     ["repo", "issue"],
 )
+# One series per issue whose open assess item is deferred to a date still ahead (an assess
+# run closed as `wait`): the date, in seconds since the epoch. The earliest, if there are
+# several. Like ISSUE_OPEN_ITEMS, a missing series means "none" only while the gauges are
+# fresh.
+ISSUE_WAITING_UNTIL = Gauge(
+    "factory_board_issue_waiting_until",
+    "When an issue's deferred assess item comes due, for an issue whose next assess waits",
+    ["repo", "issue"],
+)
 # The queue the dispatcher reads: what a run may be started on now. Every stage of the order
 # has both series, at 0 when its queue is empty, so a rule never sees "no data".
 QUEUE_STAGES = ("health", "digest", "review", "deploy-check", "assess", "work", "retro")
@@ -93,6 +102,7 @@ def show(stats: Stats) -> None:
     OLDEST_OPEN_ITEM.clear()
     CLOSED_ITEMS.clear()
     ISSUE_OPEN_ITEMS.clear()
+    ISSUE_WAITING_UNTIL.clear()
     # The operator's plain series is always there, so a rule on it never sees "no data".
     OPEN_ITEMS.labels("operator", "false", "false", "false").set(0)
     for row in stats.open:
@@ -108,6 +118,8 @@ def show(stats: Stats) -> None:
         CLOSED_ITEMS.labels(row.assignee, row.resolution).set(row.count)
     for row in stats.issues:
         ISSUE_OPEN_ITEMS.labels(row.repo, row.issue).set(row.count)
+    for row in stats.waiting_issues:
+        ISSUE_WAITING_UNTIL.labels(row.repo, row.issue).set(row.until)
     CLAIMABLE_ITEMS.clear()
     OLDEST_CLAIMABLE_ITEM.clear()
     CLAIMS.clear()
