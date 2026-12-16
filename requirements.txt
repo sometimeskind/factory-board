@@ -1,7 +1,7 @@
 psycopg[binary]==3.3.10
 psycopg-pool==3.3.3
 pydantic==2.14.4
-fastmcp==4.2.6
+fastmcp==4.2.9
 py-key-value-aio[postgresql]==0.4.6
 asyncpg==0.32.0
 cryptography==51.0.1
