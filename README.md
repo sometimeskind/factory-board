@@ -8,9 +8,43 @@ It is built for one homelab's pipeline and is not a general to-do service.
 
 ## Status
 
-The scaffold and the store: settings, the migration runner, the item schema with its roles
-and policies, and the store's primitives. The kinds' typed fields, auth, the operator's verbs
-and the MCP tools come in later PRs; nothing serves requests yet.
+Live in the homelab's cluster (homelab `kubernetes/factory-board/`): the operator uses it
+through the claude.ai connector, the homelab's sessions and nightly write items for the
+operator, and the factory's tick reconciles, dispatches and closes runs through it. The
+overview page is a placeholder ([The overview page](#the-overview-page), homelab#3090).
+
+## Items
+
+An item is one row of `items` (`migrations/0001_items.sql`):
+
+- **Who and what.** `assignee` is `operator`, a stage (`assess`, `work`, `review`,
+  `deploy-check`, `retro`, `health`, `digest`) or `merge`. The subject is an `issue` or a `pr`
+  (a repo and a number), or an `alert` or a `finding` (a repo optional), or nothing for an item
+  that has only a `key`. `kind` fixes the typed `fields`, checked by one model per kind
+  (`kinds.py`).
+- **The claim.** `claimed_by`, the one identity that may close the item, until
+  `claim_expires`.
+- **When.** `not_before` keeps the item out of every queue and list until then; `urgent`; a
+  `key` allows at most one open item per key.
+- **The close.** `result`, `closed_at` and `resolution`: `done`, `answered`, `replied`,
+  `rejected` or `superseded`. `superseded` is the system's close: its fact went away, a
+  cascade down `after`, a stale claim, an alert that resolved.
+- **Provenance.** `created_by`, `created_run`, `operator_typed`, `created_at`, `closed_by`.
+  IDs are eight random characters, never a sequence, so a restore never hands one out again.
+
+The operator's kinds, each with an optional `ticket` and a one-line `summary`; the board
+renders each one's command and picks its machine, except where the writer picks:
+
+| Kind | Fields | Command | Machine |
+|---|---|---|---|
+| `pr-approve` | repo, number, head SHA | `gh pr review <n> --repo <r> --approve` | `browser` or `workstation`, the writer's choice |
+| `pr-merge` | repo, number, head SHA | the PR's URL | `browser` |
+| `terraform-apply` | module (`talos`, `backblaze`, `desec`, `cloudflare`, `tailscale`, `hetzner`, `uptimerobot`), the PR, `expected_plan` | `just plan-<module>`, then `just apply-<module>` | `workstation` |
+| `kubectl` | one of four actions: `rollout restart`, `create job` from a CronJob, `delete`, `annotate` (an Argo CD refresh), each with its namespace and names, checked against Kubernetes' name patterns | a bare `kubectl …` | `phone-vm`, or `workstation` with `break_glass` and its reason |
+| `music-tool` | a tool and its arguments | the tool call | `browser` |
+| `decision` | 2 to 10 distinct options | none | none |
+| `session` | a prompt, shown as free text | the prompt | `pilot` |
+| `manual` | a free-text command and its machine | the command | the writer's: `browser`, `phone-vm`, `workstation`, `pilot`, or `other` with a `place` |
 
 ## Layout
 
@@ -535,7 +569,7 @@ run holds.
   | Field | Holds |
   |---|---|
   | `verdict` | `pass` or `block` |
-  | `block` | For a block only: `fixable` (work goes on, on the PR), `escalate` (the operator decides) or `operator` (a dependency PR: the operator approves or rejects this head through its `pr-approve` item, with no `decision`) |
+  | `block` | For a block only: `fixable` (work goes on, on the PR), `escalate` (the operator decides) or `operator` (a dependency PR: the reconciler asks the operator with a `decision` of three options, Fix first, Merge anyway or Close, and writes the `pr-approve` item only on Merge anyway; homelab#3458) |
   | `summary` | The reason, in a line |
   | `checks` | Every check once (`scope`, `done-when`, `test`, `quoted-data`), each with an `outcome` (`pass`, `fail`, `not-applicable`) and a `note`, which a `fail` needs. A pass has no failed check and a block has one |
   | `comment` | The ID of the PR comment the run wrote with the checklist result |
@@ -667,7 +701,8 @@ hash covers the issue's text and not the board's items, so nothing else would no
   merges into it as into any open item, and goes with it if the operator stops it.
 - The reconciler's own trigger on a held item is still dropped (`merge_assess_trigger`):
   its facts are on GitHub, where the next pass reads them again.
-- The reasons are `new`, `changed`, `reopened`, `closed-elsewhere`, `dated`, `orphaned`
+- The reasons are `new`, `changed`, `reopened`, `closed-elsewhere` (accepted, but no longer
+  written: a closed issue gets no assess run unless the wake is urgent, homelab#3750), `dated`, `orphaned`
   (an open issue with no open item of any kind, found by the reconciler's sweep) and
   `sub-issue-closed` (a sub-issue of a parent issue closed, written on the parent) from the
   reconciler, the board's two, and `alert` from the Alertmanager hook.
