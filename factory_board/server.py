@@ -43,6 +43,7 @@ from factory_board.kinds import (
     ClosesOn,
     Decision,
     DeployCheck,
+    DeployOutcome,
     DoneWhenCheck,
     HeadSha,
     Identifier,
@@ -903,6 +904,25 @@ def build_server(
             "item": view(created.item),
         }
 
+    async def carrier_closed_with(
+        identity: Identity, carried_by: str, outcome: DeployOutcome
+    ) -> None:
+        """Refuse unless `carried_by` is a deploy-check a run closed as done with `outcome`.
+
+        A closed item stays closed, so what is read here cannot change before the record
+        is written. A record is closed by nobody's run, so a record never carries another.
+        """
+        carrier = await store.get_item(identity.caller, carried_by)
+        result = carrier.result or {}
+        if (
+            carrier.kind != "deploy-check"
+            or carrier.is_open
+            or carrier.resolution is not Resolution.DONE
+            or not (carrier.claimed_by or "").startswith("run:")
+            or result.get("outcome") != outcome.value
+        ):
+            raise ToolError(f"item {carried_by} is not a deploy-check a run closed as {outcome}")
+
     async def write_stage_item(
         item: StageItem,
         not_before: Annotated[
@@ -915,8 +935,18 @@ def build_server(
         ] = [],  # noqa: B006
         urgent: bool = False,
         closed_as: Annotated[
-            NoDeployCheck | None,
-            Field(description="for a deploy-check that needs no session: written already closed"),
+            NoDeployCheck | DeployOutcome | None,
+            Field(
+                description="for a deploy-check that needs no session: written already closed;"
+                " a deploy outcome needs carried_by"
+            ),
+        ] = None,
+        carried_by: Annotated[
+            ItemId | None,
+            Field(
+                description="with a deploy outcome as closed_as: the deploy-check a run closed"
+                " as done with that outcome, whose outcome the record copies"
+            ),
         ] = None,
         after: After = [],  # noqa: B006
     ) -> dict[str, Any]:
@@ -936,7 +966,14 @@ def build_server(
         issue (`issue`) or, as the board writes one for an unhealthy PR that references no
         issue, a PR (`pr`). A deploy-check with closed_as is a record only: it is written closed
         (which wakes assess for its issues the same way), and a second write makes a second
-        record, so look for the first with list_pipeline_items."""
+        record, so look for the first with list_pipeline_items.
+
+        closed_as is `nothing-to-deploy` or `deploys-through-homelab` for a merge no session
+        checks, or a deploy outcome (`healthy`, `unhealthy`, `stuck`) for a merge that went
+        live inside another PR's change (a satellite's image in homelab's digest PR):
+        `carried_by` then names that PR's deploy-check, which a run closed as done with the
+        same outcome. The record wakes assess as that run's close would: urgent when
+        unhealthy, and even on an issue the operator holds when stuck."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             if not_before is not None and not_before.tzinfo is None:
@@ -951,6 +988,19 @@ def build_server(
                 raise ToolError("after is for a deploy-check item")
             if after and closed_as is not None:
                 raise ToolError("a deploy-check written closed waits on nothing")
+            if carried_by is not None and not isinstance(closed_as, DeployOutcome):
+                raise ToolError("carried_by is for a deploy-check written closed with an outcome")
+            result: dict[str, Any] | None = None
+            if isinstance(closed_as, DeployOutcome):
+                if carried_by is None:
+                    raise ToolError(
+                        "a deploy outcome is copied from the deploy-check that carried the"
+                        " change: name it in carried_by"
+                    )
+                await carrier_closed_with(identity, carried_by, closed_as)
+                result = {"outcome": closed_as.value, "carried_by": carried_by}
+            elif closed_as is not None:
+                result = {"outcome": closed_as.value}
             if len(set(reasons)) != len(reasons):
                 raise ToolError("a reason is named twice")
             subject = item.subject
@@ -967,9 +1017,7 @@ def build_server(
                     reasons=names,
                     after=tuple(after),
                 ),
-                close_as=None
-                if closed_as is None
-                else (Resolution.DONE, {"outcome": closed_as.value}),
+                close_as=None if result is None else (Resolution.DONE, result),
             )
             if created.existing and isinstance(item, Assess):
                 merged = await store.merge_assess_trigger(
