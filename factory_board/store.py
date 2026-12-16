@@ -27,7 +27,7 @@ import secrets
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
 from uuid import UUID
@@ -71,6 +71,14 @@ MAX_TAKE_RUNS = 50
 
 # How many items one item may wait on.
 MAX_AFTER = 10
+
+# The one caller of the factory's history (homelab#3677): the board gate that serves it to
+# assess runs.
+HISTORY_GATE = "process:history-gate"
+# The longest window the history is read over, and how many claims and how many closed
+# items one read returns at most: the newest.
+MAX_HISTORY_DAYS = 30
+MAX_HISTORY_ROWS = 100
 
 # An item as the store reads it: its row, the items it is after, and the ones of those
 # that are still open. Waiting is derived here and stored nowhere; a closed item waits on
@@ -179,6 +187,10 @@ class UnknownRun(StoreError):
 
 class RecordConflict(StoreError):
     """The run's claim holds a record already, and it is not the one sent."""
+
+
+class NoLiveAssessClaim(NotPermitted):
+    """The run the history is asked for holds no live assess claim."""
 
 
 @dataclass(frozen=True)
@@ -310,6 +322,9 @@ class Item:
     gateway_run: GatewayRun | None = None
     # The fact the item closes on, for the reconciler's close_for_fact. None for most.
     closes_on: dict[str, Any] | None = None
+    # Who closed it, as the board saw the caller (migrations/0026). None while it is open,
+    # and on an item closed before the board kept it.
+    closed_by: str | None = None
 
     @property
     def is_open(self) -> bool:
@@ -495,6 +510,12 @@ class NewRunRecord:
     w7_start: float | None = None
     w7_end: float | None = None
     model: str | None = None
+    # Since migrations/0026: how the harness said the run ended, the run's gate calls and
+    # egress checks counted by name, and the capabilities it wanted, as JSON.
+    harness_end: str | None = None
+    grafana: dict[str, int] | None = None
+    egress: dict[str, int] | None = None
+    wanted: list[dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True)
@@ -520,7 +541,13 @@ _RUN_RECORD_COLUMNS = (
     "w7_start",
     "w7_end",
     "model",
+    "harness_end",
+    "grafana",
+    "egress",
+    "wanted",
 )
+# The record's columns that hold JSON.
+_RUN_RECORD_JSON = frozenset({"grafana", "egress", "wanted"})
 
 _RECORDED_RUN = sql.SQL(
     """
@@ -530,6 +557,98 @@ _RECORDED_RUN = sql.SQL(
     JOIN items AS i ON i.id = c.item_id
     """
 ).format(sql.SQL(", ").join(sql.Identifier("r", column) for column in _RUN_RECORD_COLUMNS))
+
+
+@dataclass(frozen=True)
+class HistoryQuery:
+    """What the factory's history is read for: a window of at most MAX_HISTORY_DAYS, and
+    the filters. `stage` narrows the claims to that stage's runs, `kind` the closed items to
+    that kind; `repo`, `issue` and `pr` narrow both, and an issue or a PR needs its repo."""
+
+    since: datetime
+    until: datetime
+    repo: str | None = None
+    issue: int | None = None
+    pr: int | None = None
+    stage: str | None = None
+    kind: str | None = None
+
+
+@dataclass(frozen=True)
+class HistoryClaim:
+    """A claim in the history: the claim, its item's subject, and its run's record with
+    when the board received it, or None for a run the tick has not reported."""
+
+    claim: Claim
+    subject: Subject | None
+    record: NewRunRecord | None
+    recorded_at: datetime | None
+
+
+@dataclass(frozen=True)
+class History:
+    """The factory's history over a window, newest first. `more` says that a list was cut
+    at the cap and older rows were left out."""
+
+    claims: tuple[HistoryClaim, ...]
+    claims_more: bool
+    items: tuple[Item, ...]
+    items_more: bool
+
+
+def _about(table: str) -> sql.Composed:
+    """The history's repo, issue and PR filters on the items row `table`. An item is about
+    an issue when the issue is its subject, its ticket, or one a deploy-check lists; about a
+    PR when the PR is its subject."""
+    return sql.SQL(
+        """
+        (%(repo)s::text IS NULL
+            OR {t}.subject_repo = %(repo)s::text
+            OR {t}.fields #>> '{{ticket,repo}}' = %(repo)s::text)
+        AND (%(issue)s::text IS NULL
+            OR ({t}.subject_type = 'issue' AND {t}.subject_repo = %(repo)s::text
+                AND {t}.subject_ref = %(issue)s::text)
+            OR ({t}.fields #>> '{{ticket,repo}}' = %(repo)s::text
+                AND {t}.fields #>> '{{ticket,number}}' = %(issue)s::text)
+            OR {t}.fields -> 'issues' @> jsonb_build_array(
+                jsonb_build_object('repo', %(repo)s::text, 'number', %(issue_number)s::bigint)))
+        AND (%(pr)s::text IS NULL
+            OR ({t}.subject_type = 'pr' AND {t}.subject_repo = %(repo)s::text
+                AND {t}.subject_ref = %(pr)s::text))
+        """
+    ).format(t=sql.Identifier(table))
+
+
+_CLAIM_FIELDS = (
+    "run",
+    "item_id",
+    "stage",
+    "urgent",
+    "claimed_at",
+    "expires_at",
+    "ended_at",
+    "ending",
+    "reason",
+    "decision_id",
+    "seat",
+    "seat_type",
+)
+
+
+def _history_claim(row: DictRow) -> HistoryClaim:
+    subject = None
+    if row["subject_type"] is not None:
+        subject = Subject(row["subject_type"], row["subject_ref"], row["subject_repo"])
+    record = None
+    if row["record_run"] is not None:
+        values = {column: row[column] for column in _RUN_RECORD_COLUMNS if column != "run"}
+        record = NewRunRecord(run=row["record_run"], **values)
+    return HistoryClaim(
+        claim=Claim(**{name: row[name] for name in _CLAIM_FIELDS}),
+        subject=subject,
+        record=record,
+        recorded_at=row["recorded_at"],
+    )
 
 
 def _recorded_run(row: DictRow) -> RecordedRun:
@@ -590,6 +709,7 @@ def _item(row: DictRow) -> Item:
         alert_leads=tuple(row["alert_leads"]),
         gateway_run=_gateway_run(row.get("gateway_run")),
         closes_on=row["closes_on"],
+        closed_by=row.get("closed_by"),
     )
 
 
@@ -1380,6 +1500,9 @@ class Store:
         nothing and returns False; raises UnknownRun for a run that was never claimed, and
         RecordConflict when the claim holds another record."""
         values = {column: getattr(record, column) for column in _RUN_RECORD_COLUMNS}
+        for column in _RUN_RECORD_JSON:
+            if values[column] is not None:
+                values[column] = Jsonb(values[column])
         async with self._as(caller) as conn:
             cur = await conn.execute(
                 "SELECT EXISTS (SELECT FROM claims WHERE run = %s)", (record.run,)
@@ -1423,6 +1546,101 @@ class Store:
                 (since, until),
             )
             return [_recorded_run(row) for row in await cur.fetchall()]
+
+    # ---- the factory's history (homelab#3677) ----
+
+    async def factory_history(
+        self, caller: Caller, run: str, query: HistoryQuery, *, limit: int = MAX_HISTORY_ROWS
+    ) -> History:
+        """The claims made in the window, each with its run's record, and the items closed in
+        it, with who closed them; newest first, at most `limit` of each. Read-only.
+
+        For `process:history-gate` only (NotPermitted for any other caller), and only for a
+        `run` that holds a live assess claim (NoLiveAssessClaim): a claim that has not ended
+        or run out, on an open assess item the run holds. Raises InvalidItem for a window that
+        is empty, longer than MAX_HISTORY_DAYS or has no UTC offset, and for an issue or a PR
+        with no repo."""
+        if caller.identity != HISTORY_GATE:
+            raise NotPermitted(f"the factory's history is read by {HISTORY_GATE} only")
+        if query.since.tzinfo is None or query.until.tzinfo is None:
+            raise InvalidItem("since and until need a UTC offset")
+        if query.until <= query.since:
+            raise InvalidItem("until is not after since")
+        if query.until - query.since > timedelta(days=MAX_HISTORY_DAYS):
+            raise InvalidItem(f"the window is at most {MAX_HISTORY_DAYS} days")
+        if (query.issue is not None or query.pr is not None) and query.repo is None:
+            raise InvalidItem("an issue or a PR needs its repo")
+        about = {
+            "repo": query.repo,
+            "issue": None if query.issue is None else str(query.issue),
+            "issue_number": query.issue,
+            "pr": None if query.pr is None else str(query.pr),
+            "since": query.since,
+            "until": query.until,
+            # One more than the cap, to tell whether rows were left out.
+            "limit": limit + 1,
+        }
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                """
+                SELECT EXISTS (
+                    SELECT FROM claims AS c JOIN items AS i ON i.id = c.item_id
+                    WHERE c.run = %s
+                      AND c.ended_at IS NULL
+                      AND c.expires_at > now()
+                      AND i.kind = 'assess'
+                      AND i.closed_at IS NULL
+                      AND i.claimed_by = 'run:' || c.run
+                )
+                """,
+                (run,),
+            )
+            if await cur.fetchone() != (True,):
+                raise NoLiveAssessClaim(f"run {run} holds no live assess claim")
+            cur = await conn.cursor(row_factory=dict_row).execute(
+                sql.SQL(
+                    """
+                SELECT {claim}, i.subject_type, i.subject_ref, i.subject_repo,
+                       r.run AS record_run, {record}, r.recorded_at
+                FROM claims AS c
+                JOIN items AS i ON i.id = c.item_id
+                LEFT JOIN run_records AS r ON r.run = c.run
+                WHERE c.claimed_at >= %(since)s AND c.claimed_at < %(until)s
+                  AND (%(stage)s::text IS NULL OR i.kind = %(stage)s::text)
+                  AND {about}
+                ORDER BY c.claimed_at DESC, c.run DESC
+                LIMIT %(limit)s
+                """
+                ).format(
+                    claim=_CLAIM,
+                    record=sql.SQL(", ").join(
+                        sql.Identifier("r", column) for column in _RUN_RECORD_COLUMNS[1:]
+                    ),
+                    about=_about("i"),
+                ),
+                about | {"stage": query.stage},
+            )
+            claims = [_history_claim(row) for row in await cur.fetchall()]
+            cur = await conn.cursor(row_factory=dict_row).execute(
+                sql.SQL(
+                    """
+                SELECT {item} FROM items
+                WHERE closed_at >= %(since)s AND closed_at < %(until)s
+                  AND (%(kind)s::text IS NULL OR kind = %(kind)s::text)
+                  AND {about}
+                ORDER BY closed_at DESC, id DESC
+                LIMIT %(limit)s
+                """
+                ).format(item=_ITEM, about=_about("items")),
+                about | {"kind": query.kind},
+            )
+            items = [_item(row) for row in await cur.fetchall()]
+        return History(
+            claims=tuple(claims[:limit]),
+            claims_more=len(claims) > limit,
+            items=tuple(items[:limit]),
+            items_more=len(items) > limit,
+        )
 
     async def stats(self, caller: Caller) -> Stats:
         """Counts for the metrics: open items, closed ones, per issue, the queue and the

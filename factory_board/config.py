@@ -99,6 +99,8 @@ class ServerSettings:
     dispatcher_token_sha256: str | None = None
     # The tool gateway's (homelab#3241): it takes the runs the operator asked for.
     gateway_token_sha256: str | None = None
+    # The history gate's (homelab#3677): it reads the factory's history for assess runs.
+    history_gate_token_sha256: str | None = None
     # Alertmanager's, on the hook's port only (factory_board/hook.py). Unset, the hook
     # refuses every request.
     alertmanager_token_sha256: str | None = None
@@ -121,6 +123,7 @@ class ServerSettings:
             ("FACTORY_BOARD_RECONCILER_TOKEN_SHA256", self.reconciler_token_sha256),
             ("FACTORY_BOARD_DISPATCHER_TOKEN_SHA256", self.dispatcher_token_sha256),
             ("FACTORY_BOARD_GATEWAY_TOKEN_SHA256", self.gateway_token_sha256),
+            ("FACTORY_BOARD_HISTORY_GATE_TOKEN_SHA256", self.history_gate_token_sha256),
             ("FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256", self.alertmanager_token_sha256),
         )
         seen: dict[str, str] = {}
@@ -190,6 +193,7 @@ class ServerSettings:
             reconciler_token_sha256=optional("FACTORY_BOARD_RECONCILER_TOKEN_SHA256"),
             dispatcher_token_sha256=optional("FACTORY_BOARD_DISPATCHER_TOKEN_SHA256"),
             gateway_token_sha256=optional("FACTORY_BOARD_GATEWAY_TOKEN_SHA256"),
+            history_gate_token_sha256=optional("FACTORY_BOARD_HISTORY_GATE_TOKEN_SHA256"),
             alertmanager_token_sha256=optional("FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256"),
             session_key=optional("FACTORY_BOARD_SESSION_KEY"),
         )

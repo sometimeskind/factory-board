@@ -88,6 +88,10 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   grant on the snapshot's columns, `run_records` by an INSERT grant only, so a record is never
   changed or deleted. The operator's tier and the process tier read both; the agent tier has
   no grant on either ([What the tick reports](#what-the-tick-reports)).
+- `closed_by` (`migrations/0026_run_records_widened_and_history_gate.sql`) says who closed an
+  item: a trigger writes `board.actor` into it on the close, the board's own closes (a
+  cascade, a stale claim) included, and no tier has a grant on it. It is null on an item
+  closed before 0026 ([The factory's history](#the-factorys-history)).
 - Postgres refuses an `UPDATE` under these policies silently: no row changes and nothing is
   raised. The store checks the row count and raises `NotClaimHolder`, `ItemClosed` or
   `ItemNotFound`.
@@ -134,6 +138,7 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 | The reconciler | The reconciler token | `process:reconciler` | `board_process` |
 | The dispatcher | The dispatcher token | `process:dispatcher` | `board_process` |
 | The tool gateway | The gateway token | `process:gateway` | `board_process` |
+| The history gate | The history gate token | `process:history-gate` | `board_process` |
 | A stage's run | The token its claim returned, once | `run:<id>` | `board_agent` |
 | Alertmanager | The Alertmanager token, on the hook's port only | `process:alertmanager` | `board_process` |
 
@@ -144,6 +149,9 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 - The dispatcher's token is the tick's. Beside claiming, it reports what only the tick knows:
   `report_status` each pass and `report_run` for each run it collects
   ([What the tick reports](#what-the-tick-reports)).
+- The history gate's token is the board gate's, which serves the factory's history to assess
+  runs: it has `factory_history` and no other tool
+  ([The factory's history](#the-factorys-history)).
 - A run's token is not configured: the board mints it at the claim and keeps its SHA-256.
   It is looked up in the database (`run_of_token`) at the HTTP layer and again on every
   tool call, on the private route only, and says which run it is, which item the run holds
@@ -228,10 +236,12 @@ hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item` |
 | Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)) |
+| History gate | `factory_history` ([The factory's history](#the-factorys-history)) |
 
 The operator and a session also have `list_pipeline_items` and `list_assessments`: the
-pipeline's queue can be read by every caller but the nightly, a run and the gateway. The
-four processes share a tier and are told apart by identity; so do a session and a run.
+pipeline's queue can be read by every caller but the nightly, a run, the gateway and the
+history gate. The five processes share a tier and are told apart by identity; so do a
+session and a run.
 The reconciler also has `list_items`, for its orphaned sweep: an issue with an open item of
 the operator's is not orphaned.
 
@@ -352,7 +362,12 @@ hold counts and names only: no text from a run's stream.
   writes it and `received_at`, which no tier has a grant on.
 - **`report_run`** writes a collected run's record onto its claim: its outcome, its cost in
   dollars, the 5-hour and weekly window points at its start and end, its minutes and the model
-  it started on. A run that was never claimed is refused. A claim takes one record: the same
+  it started on. Since `migrations/0026_run_records_widened_and_history_gate.sql` (homelab#3677)
+  it may also hold how the harness said the run ended (`harness_end`, a state name that may
+  hold `_`), the run's calls through the Grafana gate and what the egress check did with its
+  writes (`grafana` and `egress`, each at most 20 counts by name), and the capabilities its
+  result said it wanted (`wanted`, as a stage's close carries it). Each is optional, and a
+  record without them is stored as before. A run that was never claimed is refused. A claim takes one record: the same
   record sent again answers `already-recorded` and changes nothing (the tick retries after a
   failed call), and a different one is refused. The gateway's `record_run` is another tool
   ([The gateway's runs](#the-gateways-runs)).
@@ -361,7 +376,32 @@ hold counts and names only: no text from a run's stream.
   migration's CHECKs hold the same patterns and bounds.
 - The store reads them for the page: `tick_status` (the snapshot with `gate_since` and
   `received_at`) and `run_records(since, until)`, each record with its claim's item, stage
-  and seat. There is no tool to read them. Runs before the migration are not backfilled.
+  and seat. The one tool that reads the records is the history gate's `factory_history`
+  ([The factory's history](#the-factorys-history)). Runs before the migration are not
+  backfilled.
+
+### The factory's history
+
+The history gate (`process:history-gate`) serves the factory's history to assess runs through
+the board gate (homelab#3677, a part of homelab#3540). It has one tool, read-only:
+
+- **`factory_history(run, since, until, repo, issue, pr, stage, kind)`** answers, newest first,
+  the claims made in the window, each with its run's record (null until the tick reports the
+  run), its item's stage and subject; and the items closed in the window, each with its kind,
+  subject, resolution, result (a stage's result, an answer, or the cause of a superseded
+  close), who closed it (`closed_by`) and when.
+- The window is `since` up to `until` (now when left out), at most 30 days. Each list holds at
+  most 100 rows, the newest: `claims_more` and `items_more` say that older ones were left out.
+- `repo`, `issue` and `pr` narrow both lists; an issue or a PR needs its repo. An item is
+  about an issue when the issue is its subject, its ticket, or one a deploy-check lists; about
+  a PR when the PR is its subject. `stage` narrows the claims to that stage's runs, `kind` the
+  closed items to that kind.
+- The board refuses it to every caller but `process:history-gate` (the server, and the store
+  again), and to that caller when `run` holds no live assess claim: a claim that has not ended
+  or run out, on the open `assess` item the run holds. An assess run never calls it with its
+  own token. Each read logs a `[BOARD] verb=history` line with the run and the caller.
+- It reads at the process tier, which reads claims, records and items already: the migration
+  grants no read.
 
 ### The pause flag
 
@@ -771,7 +811,8 @@ wake assess.
 | `FACTORY_BOARD_RECONCILER_TOKEN_SHA256` | The SHA-256 of the reconciler's token. Unset, that token is off |
 | `FACTORY_BOARD_DISPATCHER_TOKEN_SHA256` | The SHA-256 of the dispatcher's token. Unset, that token is off |
 | `FACTORY_BOARD_GATEWAY_TOKEN_SHA256` | The SHA-256 of the tool gateway's token. Unset, that token is off and no run is taken |
-| `FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256` | The SHA-256 of Alertmanager's token, for the hook only. Unset, the hook refuses every request. The six hashes must differ, and none may be the hash of an empty token |
+| `FACTORY_BOARD_HISTORY_GATE_TOKEN_SHA256` | The SHA-256 of the history gate's token. Unset, that token is off and nothing reads the factory's history |
+| `FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256` | The SHA-256 of Alertmanager's token, for the hook only. Unset, the hook refuses every request. The seven hashes must differ, and none may be the hash of an empty token |
 | `FACTORY_BOARD_SESSION_KEY` | The HMAC key of the overview page's cookies, at least 32 characters. Unset, every page path is 404 ([The overview page](#the-overview-page)) |
 
 `python -m factory_board migrate` applies the pending migrations and exits. A command asks

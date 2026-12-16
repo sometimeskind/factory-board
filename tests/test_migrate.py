@@ -225,6 +225,7 @@ def test_0014_applies_on_a_database_at_0013(
         "0023_alert_leads",
         "0024_closes_on_kinds",
         "0025_tick_status_and_run_records",
+        "0026_run_records_widened_and_history_gate",
     ]
     with as_tier(app_url, DISPATCHER) as tier:
         tier.execute(
