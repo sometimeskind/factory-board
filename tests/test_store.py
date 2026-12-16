@@ -393,8 +393,13 @@ async def test_who_may_close_whose_item(
     assert closed.closed_at is not None and not closed.is_open
     assert closed.resolution is Resolution.DONE
     assert closed.result == {"note": "widgets made"}
+    # The board writes who closed it: the closer, whoever held it (migrations/0026).
     assert closed == replace(
-        item, closed_at=closed.closed_at, resolution=Resolution.DONE, result=closed.result
+        item,
+        closed_at=closed.closed_at,
+        resolution=Resolution.DONE,
+        result=closed.result,
+        closed_by=closer.identity,
     )
     assert await store.get_item(SESSION, item.id) == closed
 

@@ -1485,9 +1485,10 @@ def build_server(
         """The factory's history over a window, read-only, newest first: the claims made in
         it, each with its run's record (null until the tick reports the run), and the items
         closed in it, with their result and who closed them. Capped: `claims_more` and
-        `items_more` say that older ones were left out, so narrow the window or the filters. `repo`, `issue` and `pr` narrow both lists (an item is
-        about an issue when it is its subject, its ticket, or one a deploy-check lists);
-        `stage` narrows the claims, `kind` the closed items.
+        `items_more` say that older ones were left out, so narrow the window or the filters.
+        `repo`, `issue` and `pr` narrow both lists (an item is about an issue when it is its
+        subject, its ticket, or one a deploy-check lists); `stage` narrows the claims, `kind`
+        the closed items.
 
         For the history gate only, and only for a `run` that holds a live assess claim: a
         claim that has not ended or run out, on the open assess item it holds. Anything else
