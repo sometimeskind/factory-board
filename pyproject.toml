@@ -8,7 +8,7 @@ version = "0.1.0"
 requires-python = ">=3.13"
 dependencies = [
     "psycopg[binary]>=3.3.10,<4",
-    "psycopg-pool>=3.3.3,<4",
+    "psycopg-pool>=3.3.4,<4",
     "pydantic>=2.14.4,<3",
     "fastmcp>=4.2.9,<5",
     "py-key-value-aio[postgresql]>=0.4.6,<1",
