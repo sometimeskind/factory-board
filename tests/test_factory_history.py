@@ -242,7 +242,8 @@ async def test_the_window_is_at_most_thirty_days(board: Board) -> None:
 
 async def test_an_issue_or_a_pr_needs_its_repo(board: Board) -> None:
     await asking(board)
-    for argument in ({"issue": 101}, {"pr": 202}):
+    numbered: list[dict[str, Any]] = [{"issue": 101}, {"pr": 202}]
+    for argument in numbered:
         with pytest.raises(ToolError, match="needs its repo"):
             await history(board, **argument)
 
