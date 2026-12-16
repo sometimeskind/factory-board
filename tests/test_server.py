@@ -40,6 +40,7 @@ AS_NIGHTLY = Identity(NIGHTLY, operator_typed=False)
 AS_RECONCILER = Identity(RECONCILER, operator_typed=False)
 AS_DISPATCHER = Identity(DISPATCHER, operator_typed=False)
 AS_GATEWAY = Identity(Caller(Tier.PROCESS, "process:gateway"), operator_typed=False)
+AS_HISTORY_GATE = Identity(Caller(Tier.PROCESS, "process:history-gate"), operator_typed=False)
 # A run whose token names an item that is not there.
 AS_RUN = Identity(
     RUN, operator_typed=False, run=RunToken("20260101-work-01", "abcdefgh", "deploy-check")
@@ -121,6 +122,7 @@ TOOLS = {
         "write_work_item",
     },
     "gateway": {"list_runs", "record_run"},
+    "history-gate": {"factory_history"},
 }
 RESULT: dict[str, Any] = {
     "kind": "deploy-check",
@@ -183,6 +185,7 @@ CALLS: dict[str, dict[str, Any]] = {
     "run": {"item_id": "abcdefgh"},
     "list_runs": {},
     "record_run": {"item_id": "abcdefgh", "exit_status": 0, "output": []},
+    "factory_history": {"run": "20260101-assess-01", "since": "2026-01-01T00:00:00+00:00"},
 }
 
 
@@ -241,7 +244,16 @@ async def test_the_mcp_s_port_does_not_serve_the_alertmanager_hook(board: Board)
 
 @pytest.mark.parametrize(
     "identity",
-    [AS_OPERATOR, AS_SESSION, AS_NIGHTLY, AS_RECONCILER, AS_DISPATCHER, AS_RUN, AS_GATEWAY],
+    [
+        AS_OPERATOR,
+        AS_SESSION,
+        AS_NIGHTLY,
+        AS_RECONCILER,
+        AS_DISPATCHER,
+        AS_RUN,
+        AS_GATEWAY,
+        AS_HISTORY_GATE,
+    ],
 )
 async def test_a_tool_outside_the_tier_s_row_is_refused(
     board: Board, store: Store, identity: Identity

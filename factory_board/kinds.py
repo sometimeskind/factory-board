@@ -1724,6 +1724,21 @@ class TickStatus(_Model):
         return self
 
 
+# How the harness said a run ended, in its own word (`success`, `error_max_turns`): a
+# state name that may hold `_` (homelab#3677). The SQL's CHECK
+# (migrations/0026_run_records_widened_and_history_gate.sql) uses the same pattern.
+HarnessEnd = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,39}$")]
+# The name of a count in a run's record (`calls`, `refused`, `line_queries`).
+CountName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,39}$")]
+# How many names a map of counts holds.
+MAX_RECORD_COUNTS = 20
+# Counts by name: what a run did through a gate (Grafana, the egress check).
+Counts = Annotated[dict[CountName, Count], Field(max_length=MAX_RECORD_COUNTS)]
+# A run's wants as its record carries them: `Wanted` with no default, so a record may say
+# none (null) apart from an empty list.
+RecordWanted = Annotated[tuple[Want, ...], Field(max_length=5), AfterValidator(_wants_differ)]
+
+
 class RunRecord(_Model):
     """A collected run's record, written once onto its claim."""
 
@@ -1738,6 +1753,15 @@ class RunRecord(_Model):
     minutes: RunMinutes
     # The model the run started on.
     model: ModelId | None = None
+    # How the harness said the run ended (homelab#3677).
+    harness_end: HarnessEnd | None = None
+    # The run's calls through the Grafana gate, and what the egress check did with its
+    # writes, counted by name.
+    grafana: Counts | None = None
+    egress: Counts | None = None
+    # What the run said it lacked, as its result's `wanted`: none when the tick has no
+    # result to read it from.
+    wanted: RecordWanted | None = None
 
 
 def parse_operator_item(data: object) -> OperatorItem:
