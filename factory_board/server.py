@@ -12,6 +12,7 @@ and no item text: after a database restore the log says which verbs to redo.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -253,6 +254,20 @@ NOT_WOKEN = (
     "The item stays open, so nothing is woken: its holder reads the reply. The nightly "
     "reads the replies on its own items; no stage reads a reply on a stage's item yet."
 )
+
+
+def _page_s_operator_item(item: Item, held: Item) -> bool:
+    """An item under the page's operator key, `<page>:operator` (then `-2`, …), when the held
+    item is alert-born (homelab#3700). The runner keys a page run's ticketless items so, and
+    the board keeps one open item per key: a run that retries the page, or a run on the
+    group's next page while the first decision is still open, is handed that item back by
+    its create and names it, though another run wrote it."""
+    page = held.key if isinstance(held.fields.get("alert"), dict) else None
+    return (
+        page is not None
+        and item.key is not None
+        and re.fullmatch(re.escape(page) + r":operator(-[1-9][0-9]*)?", item.key) is not None
+    )
 
 
 def _iso(when: datetime | None) -> str | None:
@@ -1617,8 +1632,9 @@ def build_server(
             )
 
     async def assess_names_its_own(identity: Identity, own: RunToken, result: AssessResult) -> None:
-        """Refuse an assess result that names an item this run did not write, or a wait
-        that is not ahead. The model has checked that the fields fit the outcome."""
+        """Refuse an assess result that names an item this run did not write (on a page, one
+        under the page's operator key counts as its own), or a wait that is not ahead. The
+        model has checked that the fields fit the outcome."""
         me = identity.caller.identity
         held = await store.get_item(identity.caller, own.item_id)
         if result.work is not None:
@@ -1632,7 +1648,9 @@ def build_server(
         written: list[Item] = []
         for item_id in result.items:
             item = await store.get_item(identity.caller, item_id)
-            if item.assignee != "operator" or item.created_by != me:
+            if item.assignee != "operator" or not (
+                item.created_by == me or _page_s_operator_item(item, held)
+            ):
                 raise ToolError(f"item {item_id} is not an item this run wrote for the operator")
             written.append(item)
         outcome = result.outcome
