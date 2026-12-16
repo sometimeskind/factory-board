@@ -575,7 +575,7 @@ run holds.
   | `comment` | The ID of the PR comment the run wrote with the checklist result |
   | `decision` | For an `escalate` block only: the `decision` item the run wrote. The board checks that this run wrote it |
 
-  An assess run's. The board checks that this run wrote every item the result names, but `not_planned`, which is the operator's answer.
+  An assess run's. The board checks that this run wrote every item the result names, but `not_planned`, which is the operator's answer. On a page (an item whose fields name `alert`) an item under the page's operator key, `<page>:operator` (then `-2`, …), counts as the run's own whoever wrote it: the board keeps one open item per key, so a retry on the page, or the group's next page while the first decision is open, is handed that item back by its create (homelab#3700).
 
   | Field | Holds |
   |---|---|
