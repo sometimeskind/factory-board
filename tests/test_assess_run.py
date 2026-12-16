@@ -16,9 +16,11 @@ from fastmcp.exceptions import ToolError
 from helpers import REPO
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
+from test_alert_leads import page
 from test_kinds import PROMQL
 from test_run_tools import PASSED, as_run
 from test_server import (
+    AS_DISPATCHER,
     AS_OPERATOR,
     AS_RECONCILER,
     AS_SESSION,
@@ -34,6 +36,7 @@ from test_server import (
 
 from factory_board.auth import Identity
 from factory_board.kinds import NOT_PLANNED, AssessResult, IssueWork
+from factory_board.store import Item, Store
 
 board = test_server.board
 
@@ -345,6 +348,93 @@ async def test_an_assess_run_writes_decision_and_session_items_only(board: Board
     assert (await board.call(run, "my_item"))["open"]
     closed = await board.call(run, "close_my_item", result=result("plan", decision, session))
     assert closed["item"]["result"]["items"] == [decision, session]
+
+
+# ---- a page's operator item (homelab#3700) ----
+
+# A decision on a page has no issue: the runner keys it `<page>:operator`.
+PAGE_DECISION: dict[str, Any] = DECISION | {"ticket": None}
+OPERATOR_CLOSE: dict[str, Any] = NONE | {"outcome": "operator"}
+
+
+async def paged(board: Board, store: Store, conn: Any, run_id: str) -> tuple[Identity, Item]:
+    """The Alertmanager hook's item for a firing group, its five minutes passed, claimed by
+    an assess run: the run as a caller, and the item."""
+    item = await page(store)
+    conn.execute("UPDATE items SET not_before = now() WHERE id = %s", (item.id,))
+    await claim(board, item.id, run_id, seat_type="urgent")
+    return as_run(run_id, item.id, "assess"), item
+
+
+async def keyed_decision(board: Board, run: Identity, key: str) -> str:
+    created = await board.call(run, "create_item", item=PAGE_DECISION, key=key)
+    return created["item"]["id"]
+
+
+async def test_a_repage_names_the_open_operator_item_an_earlier_page_s_run_wrote(
+    board: Board, store: Store, conn: Any
+) -> None:
+    # The group pages, its run hands the operator a decision and closes.
+    first, item = await paged(board, store, conn, "20260101-assess-01")
+    key = f"{item.key}:operator"
+    decision = await keyed_decision(board, first, key)
+    await board.call(first, "close_my_item", result=OPERATOR_CLOSE | {"items": [decision]})
+    # It pages again while the operator has not answered: the create hands the decision back,
+    # and the new run's close names it.
+    second, again = await paged(board, store, conn, "20260101-assess-02")
+    assert (again.id != item.id, again.key) == (True, item.key)
+    assert await keyed_decision(board, second, key) == decision
+    closed = await board.call(
+        second, "close_my_item", result=OPERATOR_CLOSE | {"items": [decision]}
+    )
+    assert closed["item"]["result"]["items"] == [decision]
+
+
+async def test_a_retry_on_the_same_page_names_the_item_the_refused_run_wrote(
+    board: Board, store: Store, conn: Any
+) -> None:
+    first, item = await paged(board, store, conn, "20260101-assess-01")
+    key = f"{item.key}:operator"
+    decision = await keyed_decision(board, first, key)
+    second_key = f"{item.key}:operator-2"
+    other = await keyed_decision(board, first, second_key)
+    # The run's close was refused, and the dispatcher gave the item back.
+    await board.call(AS_DISPATCHER, "release", item_id=item.id, reason="result-refused")
+    await claim(board, item.id, "20260101-assess-02", seat_type="urgent")
+    second = as_run("20260101-assess-02", item.id, "assess")
+    assert await keyed_decision(board, second, key) == decision
+    assert await keyed_decision(board, second, second_key) == other
+    result = OPERATOR_CLOSE | {"items": [decision, other]}
+    assert (await board.call(second, "close_my_item", result=result))["status"] == "closed"
+
+
+async def test_a_page_s_run_still_names_only_its_page_s_items(
+    board: Board, store: Store, conn: Any
+) -> None:
+    run, item = await paged(board, store, conn, "20260101-assess-01")
+    # Another writer's items under keys that are not this page's operator keys.
+    elsewhere = await board.call(
+        AS_SESSION, "create_item", item=PAGE_DECISION, key="alert:0123456789abcdef:operator"
+    )
+    near = await board.call(
+        AS_SESSION, "create_item", item=PAGE_DECISION, key=f"{item.key}:operators"
+    )
+    sibling = await board.call(AS_SESSION, "create_item", item=PAGE_DECISION, key=f"{item.key}:x")
+    for theirs in (elsewhere, near, sibling):
+        result = OPERATOR_CLOSE | {"items": [theirs["item"]["id"]]}
+        with pytest.raises(ToolError, match="not an item this run wrote for the operator"):
+            await board.call(run, "close_my_item", result=result)
+    assert (await board.call(run, "my_item"))["open"]
+
+
+async def test_an_issue_s_run_does_not_name_a_page_s_operator_item(
+    board: Board, store: Store, conn: Any
+) -> None:
+    page_run, item = await paged(board, store, conn, "20260101-assess-01")
+    decision = await keyed_decision(board, page_run, f"{item.key}:operator")
+    run, _ = await assessing(board, 2)
+    with pytest.raises(ToolError, match="not an item this run wrote for the operator"):
+        await board.call(run, "close_my_item", result=OPERATOR_CLOSE | {"items": [decision]})
 
 
 # ---- a close as not planned ----
