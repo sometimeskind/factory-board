@@ -129,13 +129,15 @@ paging alert writes an urgent assess item per alert group, from Alertmanager's w
 fields name `alert` (the group's key and its alertname, namespace and severity) and no issue or
 PR; it closes when the group resolves before a run claims it. When a factory merge deployed to
 the alert's namespace shortly before it paged, the reconciler records the merge on that item
-as a lead (leads), for the run working the page; a page never pauses the factory. The
-dispatcher reads the queue of the stages' items, claims one for each run it starts and
-releases a claim when a run is interrupted; it also reports the tick's status each pass and
-writes the record of each run it collects onto the run's claim. The history gate reads the
-factory's history (factory_history: claims with their runs' records, and closed items) for an
-assess run that holds a live claim, and has no other tool. A tool outside the caller's tier is
-refused.
+as a lead (leads), for the run working the page; a page never pauses the factory. When a
+stage's run closes its item as done with a bug-seen entry in its friction, the board writes an
+assess item about each entry (reason bug-seen), whose fields name `bug_seen` and no issue, PR
+or alert, under a key of its own. The dispatcher reads the queue of the stages' items, claims
+one for each run it starts and releases a claim when a run is interrupted; it also reports the
+tick's status each pass and writes the record of each run it collects onto the run's claim.
+The history gate reads the factory's history (factory_history: claims with their runs'
+records, and closed items) for an assess run that holds a live claim, and has no other tool. A
+tool outside the caller's tier is refused.
 
 A stage's run signs in with the token its claim returned, and has four tools. my_item reads
 the item the run holds. close_my_item closes it with the stage's result fields: that is the
@@ -1040,6 +1042,12 @@ def build_server(
                 raise ToolError("reasons are for an assess item")
             if isinstance(item, Assess) and item.alert is not None:
                 raise ToolError("an assess item on an alert is the Alertmanager hook's to write")
+            about_a_bug_seen = isinstance(item, Assess) and item.bug_seen is not None
+            if about_a_bug_seen or AssessReason.BUG_SEEN in reasons:
+                raise ToolError(
+                    "an assess item about a bug seen is the board's to write, on the close "
+                    "that reports it"
+                )
             if closed_as is not None and not isinstance(item, DeployCheck):
                 raise ToolError("closed_as is for a deploy-check item")
             if after and not isinstance(item, DeployCheck):

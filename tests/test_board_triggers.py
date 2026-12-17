@@ -584,7 +584,11 @@ async def test_a_run_s_close_with_nothing_pending_writes_nothing(
 # ---- the reasons ----
 
 
-@pytest.mark.parametrize("reason", [reason.value for reason in AssessReason])
+# The reasons the reconciler may write: all but the board's own `bug-seen` (homelab#3987).
+WRITTEN_REASONS = [reason.value for reason in AssessReason if reason is not AssessReason.BUG_SEEN]
+
+
+@pytest.mark.parametrize("reason", WRITTEN_REASONS)
 async def test_the_reconciler_writes_every_reason(board: Board, reason: str) -> None:
     written = await board.call(
         AS_RECONCILER,
@@ -595,7 +599,7 @@ async def test_the_reconciler_writes_every_reason(board: Board, reason: str) -> 
     assert written["item"]["reasons"] == [reason]
 
 
-async def test_the_reasons_are_these_ten(board: Board) -> None:
+async def test_the_reasons_are_these_eleven(board: Board) -> None:
     assert [reason.value for reason in AssessReason] == [
         "new",
         "changed",
@@ -607,8 +611,10 @@ async def test_the_reasons_are_these_ten(board: Board) -> None:
         "alert",
         "orphaned",
         "sub-issue-closed",
+        "bug-seen",
     ]
-    # The sweep's reason merges into an open item like any other, and all ten fit one write.
+    # The sweep's reason merges into an open item like any other, and the ten the reconciler
+    # may write fit one write.
     await board.call(AS_OPERATOR, "done", item_id=await board.create(MANUAL))
     merged = await board.call(
         AS_RECONCILER,
@@ -621,7 +627,7 @@ async def test_the_reasons_are_these_ten(board: Board) -> None:
         AS_RECONCILER,
         "write_stage_item",
         item={"kind": "assess", "issue": {"repo": REPO, "number": 102}},
-        reasons=[reason.value for reason in AssessReason],
+        reasons=WRITTEN_REASONS,
     )
     assert len(everything["item"]["reasons"]) == 10
     with pytest.raises(ToolError):
