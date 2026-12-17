@@ -1,14 +1,17 @@
 """The Alertmanager hook: `POST /alertmanager` on a port of its own.
 
 A paging alert wakes the factory. Alertmanager's webhook (the version 4 body) brings one
-notification group at a time, and the hook writes one urgent `assess` item per group:
+notification group at a time, and the hook writes one urgent item per group, of the stage
+the board's setting names (FACTORY_BOARD_ALERT_STAGE): `assess` by default, or `incident`
+(homelab#3696), which owns the page while runs work it one after another.
 
 - **Firing**, with no item open under the group's key (`alert:` and the first 16 hex
-  characters of the SHA-256 of `groupKey`): an `assess` item about the alert, urgent, due
-  five minutes after the notification, with the reason `alert` and held by nobody. Its fields
-  name the group only: its key and, of `commonLabels`, `alertname`, `namespace` and
+  characters of the SHA-256 of `groupKey`): an item about the alert, urgent, due five minutes
+  after the notification and held by nobody; an `assess` item has the reason `alert`. Its
+  fields name the group only: its key and, of `commonLabels`, `alertname`, `namespace` and
   `severity`. No annotation, no other label and no alert's own value: item text reaches
-  claude.ai, and the run reads the rest through the Grafana gate.
+  claude.ai, and the run reads the rest through the Grafana gate. An item open under the key
+  is the group's, whichever of the two stages it is.
 - **Firing again** while that item is open does nothing, whatever changed in the group: the
   run reads the group's live state. Once the item has closed, a firing notification writes
   a new one.
@@ -42,10 +45,12 @@ from factory_board import metrics
 from factory_board.auth import ALERTMANAGER_IDENTITY
 from factory_board.kinds import (
     ALERT_LABELS,
+    ALERT_STAGES,
     AlertGroup,
     Assess,
     AssessReason,
     GroupKey,
+    Incident,
     LabelValue,
     StageKind,
     SubjectType,
@@ -109,33 +114,48 @@ def _accepted(token: str | None, token_sha256: str | None) -> bool:
     return hmac.compare_digest(digest, token_sha256.lower())
 
 
-async def take(store: Store, notification: Notification) -> tuple[str, str | None]:
+async def take(
+    store: Store, notification: Notification, stage: str = StageKind.ASSESS.value
+) -> tuple[str, str | None]:
     """Act on one notification: what was done (`written`, `repeat`, `closed`, `held`) and
-    the item it was done to, if any."""
+    the item it was done to, if any. A firing group's new item is of `stage`, one of
+    ALERT_STAGES; a resolve acts on the open item under the key, of either."""
+    if stage not in ALERT_STAGES:
+        raise ValueError(f"an alert-born item goes to {' or '.join(ALERT_STAGES)}, not {stage}")
     group = group_of(notification)
     if notification.status == "resolved":
         done, item_id = await store.resolve_alert(CALLER, group.key)
         # A resolve that finds no open item changes nothing, as a repeat does not.
         return ("repeat" if done == "none" else done), item_id
-    fields = Assess(alert=group).model_dump(mode="json")
+    if stage == StageKind.INCIDENT.value:
+        fields = Incident(alert=group).model_dump(mode="json")
+        reasons: tuple[str, ...] = ()
+    else:
+        fields = Assess(alert=group).model_dump(mode="json")
+        reasons = (AssessReason.ALERT.value,)
     created = await store.create_item(
         CALLER,
         NewItem(
-            assignee=StageKind.ASSESS.value,
-            kind=StageKind.ASSESS.value,
+            assignee=stage,
+            kind=stage,
             subject=Subject(SubjectType.ALERT.value, group.ref),
             key=group.key,
             fields=fields,
             not_before=datetime.now(UTC) + DUE_AFTER,
             urgent=True,
-            reasons=(AssessReason.ALERT.value,),
+            reasons=reasons,
         ),
     )
     return ("repeat" if created.existing else "written"), created.item.id
 
 
-def build_app(store: Store, token_sha256: str | None) -> Starlette:
-    """The hook's app: the one route. With no token configured it refuses every request."""
+def build_app(
+    store: Store, token_sha256: str | None, stage: str = StageKind.ASSESS.value
+) -> Starlette:
+    """The hook's app: the one route. With no token configured it refuses every request.
+    `stage` is the stage a firing group's new item goes to (FACTORY_BOARD_ALERT_STAGE)."""
+    if stage not in ALERT_STAGES:
+        raise ValueError(f"an alert-born item goes to {' or '.join(ALERT_STAGES)}, not {stage}")
 
     async def alertmanager(request: Request) -> Response:
         if not _accepted(_bearer(request), token_sha256):
@@ -153,11 +173,12 @@ def build_app(store: Store, token_sha256: str | None) -> Starlette:
                 {"error": "the body is not an Alertmanager webhook payload, version 4"},
                 status_code=400,
             )
-        action, item_id = await take(store, notification)
+        action, item_id = await take(store, notification, stage)
         metrics.ALERT_NOTIFICATIONS.labels(notification.status, action).inc()
         log.info(
-            "[BOARD] item=%s kind=assess verb=alert-%s actor=%s",
+            "[BOARD] item=%s kind=%s verb=alert-%s actor=%s",
             item_id or "-",
+            stage,
             action,
             ALERTMANAGER_IDENTITY,
         )

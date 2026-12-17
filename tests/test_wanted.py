@@ -13,7 +13,7 @@ WANT = {
 
 
 def test_every_stage_s_result_takes_the_list_and_none_needs_it() -> None:
-    assert len(STAGE_RESULTS) == 4
+    assert len(STAGE_RESULTS) == 5
     for stage, model in STAGE_RESULTS.items():
         field = model.model_fields["wanted"]
         assert not field.is_required() and field.default == (), stage

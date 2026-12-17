@@ -180,6 +180,17 @@ RUN_SEATS = {
         "baku",
         "minsk",
     ],
+    "incident": [
+        "beijing",
+        "delhi",
+        "islamabad",
+        "kathmandu",
+        "colombo",
+        "thimphu",
+        "ulaanbaatar",
+        "tbilisi",
+        "yerevan",
+    ],
 }
 
 # The seats free_seat hands out: none is a run's, so the two never meet.

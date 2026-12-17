@@ -21,6 +21,8 @@ RUN_ID = RUN.identity.partition(":")[2]
 CHECK = "dddddddd"
 # Who helpers.VALID_ROW says wrote a row the owner inserts.
 VALID_CREATOR = "session:0a1b2c3d"
+# A made-up alert group's reference, for an incident item.
+ALERT_REF = "0123456789abcdef"
 
 
 @pytest.fixture
@@ -32,8 +34,17 @@ def owner(migrated: None, owner_url: str) -> Iterator[psycopg.Connection]:
 def insert_stage_as(
     app_url: str, caller: Caller, stage_name: str, held_by: str | None = None
 ) -> None:
-    """The caller inserts an open item of the stage, as itself."""
+    """The caller inserts an open item of the stage, as itself. An incident item is about an
+    alert group (0028), every other one about an issue."""
     tier_name, _, run = caller.identity.partition(":")
+    subject: dict[str, object] = {}
+    if stage_name == "incident":
+        subject = {
+            "subject_repo": None,
+            "subject_type": "alert",
+            "subject_ref": ALERT_REF,
+            "key": f"alert:{ALERT_REF}",
+        }
     with as_tier(app_url, caller) as conn:
         insert_stage_row(
             conn,
@@ -42,6 +53,7 @@ def insert_stage_as(
             claimed_by=held_by,
             created_by=caller.identity,
             created_run=None if tier_name == "process" else run,
+            **subject,
         )
 
 
