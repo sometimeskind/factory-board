@@ -321,6 +321,41 @@ def test_an_incident_run_writes_a_decision_or_a_session_for_the_operator() -> No
     assert kinds.RUN_CREATES["incident"] == {"decision", "session"}
 
 
+def test_an_assess_or_an_incident_run_writes_a_work_item() -> None:
+    assert kinds.WORK_WRITERS == {"assess", "incident"}
+
+
+PAGE = "alert:0123456789abcdef"
+
+
+@pytest.mark.parametrize("kind", ["decision", "session"])
+@pytest.mark.parametrize("key", [f"{PAGE}:1", f"{PAGE}:2", f"{PAGE}:999999"])
+def test_an_incident_run_s_item_that_does_not_hold_the_page_is_keyed_by_it(
+    kind: str, key: str
+) -> None:
+    assert kinds.incident_item_key_refusal(key, PAGE, kind) is None
+
+
+@pytest.mark.parametrize(
+    ("key", "page", "kind"),
+    [
+        (f"{PAGE}:1", PAGE, "manual"),
+        (f"{PAGE}:1", PAGE, "kubectl"),
+        (f"{PAGE}:0", PAGE, "decision"),
+        (f"{PAGE}:01", PAGE, "decision"),
+        (f"{PAGE}:1000000", PAGE, "decision"),
+        (f"{PAGE}:operator", PAGE, "decision"),
+        (PAGE, PAGE, "decision"),
+        ("alert:fedcba9876543210:1", PAGE, "decision"),
+        (f"{PAGE}:1", None, "decision"),
+        (None, PAGE, "session"),
+        ("finding:widget-press-hot", PAGE, "session"),
+    ],
+)
+def test_any_other_such_item_is_refused(key: str | None, page: str | None, kind: str) -> None:
+    assert kinds.incident_item_key_refusal(key, page, kind) is not None
+
+
 # --- Assess: a bug seen in passing (homelab#3987) ----------------------------------------
 
 BUG_SEEN: dict[str, object] = {

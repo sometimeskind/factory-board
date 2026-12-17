@@ -14,7 +14,9 @@ the board's setting names (FACTORY_BOARD_ALERT_STAGE): `assess` by default, or `
   is the group's, whichever of the two stages it is.
 - **Firing again** while that item is open does nothing, whatever changed in the group: the
   run reads the group's live state. Once the item has closed, a firing notification writes
-  a new one.
+  a new one, unless an incident run folded the group into its incident (`fold_page`) and
+  that incident is still open: the board then writes a `fold` entry on the incident
+  (`folded`), and no item.
 - **Resolved**: the open item is closed as superseded (`{"cause": "alert-resolved"}`) while
   no run holds it; while a run does, the resolve is recorded on the item, which `my_item`
   shows as `resolved_at`, and the run finishes.
@@ -117,8 +119,8 @@ def _accepted(token: str | None, token_sha256: str | None) -> bool:
 async def take(
     store: Store, notification: Notification, stage: str = StageKind.ASSESS.value
 ) -> tuple[str, str | None]:
-    """Act on one notification: what was done (`written`, `repeat`, `closed`, `held`) and
-    the item it was done to, if any. A firing group's new item is of `stage`, one of
+    """Act on one notification: what was done (`written`, `repeat`, `folded`, `closed`,
+    `held`) and the item it was done to, if any. A firing group's new item is of `stage`, one of
     ALERT_STAGES; a resolve acts on the open item under the key, of either."""
     if stage not in ALERT_STAGES:
         raise ValueError(f"an alert-born item goes to {' or '.join(ALERT_STAGES)}, not {stage}")
@@ -127,6 +129,10 @@ async def take(
         done, item_id = await store.resolve_alert(CALLER, group.key)
         # A resolve that finds no open item changes nothing, as a repeat does not.
         return ("repeat" if done == "none" else done), item_id
+    # A page folded into an open incident goes there, as a `fold` entry, and writes no item.
+    folded_into = await store.fold_firing(CALLER, group.key)
+    if folded_into is not None:
+        return "folded", folded_into
     if stage == StageKind.INCIDENT.value:
         fields = Incident(alert=group).model_dump(mode="json")
         reasons: tuple[str, ...] = ()
@@ -178,7 +184,8 @@ def build_app(
         log.info(
             "[BOARD] item=%s kind=%s verb=alert-%s actor=%s",
             item_id or "-",
-            stage,
+            # A folded firing went to an incident, whatever the setting.
+            StageKind.INCIDENT.value if action == "folded" else stage,
             action,
             ALERTMANAGER_IDENTITY,
         )

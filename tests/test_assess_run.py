@@ -258,11 +258,11 @@ async def test_the_work_item_tool_is_an_assess_run_s_on_an_issue(board: Board) -
     review_id = await staged(board, REVIEW)
     await claim(board, review_id, "20260101-review-01")
     reviewer = as_run("20260101-review-01", review_id, "review")
-    for tool, arguments in (
-        ("write_work_item", {"repo": REPO, "files": FILES}),
-        ("my_issue_items", {}),
+    for tool, arguments, whose in (
+        ("write_work_item", {"repo": REPO, "files": FILES}, "an assess or an incident run's"),
+        ("my_issue_items", {}, "an assess run's"),
     ):
-        with pytest.raises(ToolError, match=f"{tool} is an assess run's tool, not a review run's"):
+        with pytest.raises(ToolError, match=f"{tool} is {whose} tool, not a review run's"):
             await board.call(reviewer, tool, **arguments)
     with pytest.raises(ToolError, match="a review run closes with a review result"):
         await board.call(reviewer, "close_my_item", result=NONE)

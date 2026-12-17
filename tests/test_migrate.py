@@ -229,6 +229,7 @@ def test_0014_applies_on_a_database_at_0013(
         "0027_bug_seen_wake",
         "0028_incident_kind",
         "0029_incident_timeline",
+        "0030_incident_fold_and_run_writes",
     ]
     with as_tier(app_url, DISPATCHER) as tier:
         tier.execute(

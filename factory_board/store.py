@@ -237,7 +237,8 @@ class NewItem:
     operator_typed: bool = False
     # The items this one waits on. Set here and never changed.
     after: tuple[str, ...] = ()
-    # Whether an operator's item holds its issue. Only an item on an issue can say no.
+    # Whether an operator's item holds its issue. Only an item on an issue can say no, and an
+    # incident run's decision or session under a key of its page's (migrations/0030).
     holds: bool = True
     # The fact that closes an item a person holds, as the reconciler sees it on GitHub
     # (migrations/0022_closes_on.sql). Set here and never changed.
@@ -1402,6 +1403,33 @@ class Store:
             item = await self._fetch(conn, item_id)
         assert item is not None
         return item
+
+    async def fold_page(self, caller: Caller, item_id: str, key: str) -> tuple[str, Item, Item]:
+        """Fold the page under `key` (`alert:<ref>`) into the open `incident` item the calling
+        run holds: `folded`, or `repeat` when it is folded there already; the held item and the
+        page's item, as they are now. The page's item closes as superseded when nobody holds
+        it (migrations/0030_incident_fold_and_run_writes.sql). A run only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT action, page_item FROM fold_page(%s, %s)", (item_id, key)
+            )
+            row = await cur.fetchone()
+            assert row is not None
+            item = await self._fetch(conn, item_id)
+            page = await self._fetch(conn, row[1])
+        assert item is not None and page is not None
+        return row[0], item, page
+
+    async def fold_firing(self, caller: Caller, key: str) -> str | None:
+        """A firing notification for the group under `key`: when the group was folded into an
+        incident that is open and no item is open under the key, the board writes a `fold`
+        entry there and this returns that incident's ID; None otherwise. The Alertmanager hook
+        only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute("SELECT alert_fold_firing(%s)", (key,))
+            row = await cur.fetchone()
+        assert row is not None
+        return row[0]
 
     # ---- the gateway's runs ----
 

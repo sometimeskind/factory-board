@@ -1746,6 +1746,31 @@ RUN_CREATES: dict[str, frozenset[str]] = {
     StageKind.INCIDENT.value: frozenset({OperatorKind.DECISION.value, OperatorKind.SESSION.value}),
 }
 
+# The stages whose runs write an issue's `work` item (write_work_item), the one stage item a
+# run writes: assess, for the issue it assesses, and incident, for an issue the run names,
+# urgent as the page is. The fix-forward limit does not count an incident run's work item
+# (homelab#3696; migrations/0030_incident_fold_and_run_writes.sql).
+WORK_WRITERS: frozenset[str] = frozenset({StageKind.ASSESS.value, StageKind.INCIDENT.value})
+
+# How an incident run keys its decision or session item that does not hold the page
+# (holds=false, no ticket): the page's key, `alert:<ref>`, and `:<n>`.
+INCIDENT_ITEM_KEY = re.compile(r"^(alert:[0-9a-f]{16}):[1-9][0-9]{0,5}$")
+
+
+def incident_item_key_refusal(key: str | None, page: str | None, kind: str) -> str | None:
+    """Why an incident run's item with holds=false and no ticket is refused, or None when it
+    fits: a decision or a session, under `<page>:<n>` where the page is the held item's key."""
+    if kind not in (OperatorKind.DECISION.value, OperatorKind.SESSION.value):
+        return (
+            "an incident run's item that does not hold the page is a decision or a session, "
+            f"not a {kind}"
+        )
+    matched = None if key is None else INCIDENT_ITEM_KEY.fullmatch(key)
+    if matched is None or page is None or matched.group(1) != page:
+        return f"an incident run's item that does not hold the page is keyed {page}:<n>, n from 1"
+    return None
+
+
 # How far ahead an assess run's `wait` may set the issue's next assess item.
 MAX_WAIT_DAYS = 90
 
