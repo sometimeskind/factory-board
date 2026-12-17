@@ -670,6 +670,26 @@ written urgent and an open one becomes urgent. No wake makes an urgent item ordi
 | A `pr-approve` or `pr-merge` item closed as rejected or replied | `operator-items-closed` | For the issue in its `ticket`, and only when no item of the operator's holds that issue. Closed as done or superseded it wakes nothing: the PR goes on by itself |
 | The last open `deploy-check` that names an issue closed | `deploy-checks-closed` | For each issue in its `issues`, however it closed, also when it was written closed. Urgent when this check, or another that names the issue and closed after the issue's last `assess` run started, closed `unhealthy`. A wake that is not urgent, from a close other than `stuck`, is skipped while an open operator item holds the issue (homelab#3499), unless its `assess` item waits on an open decision of its own failed runs, which a merge doesn't start: the close of the last such item wakes assess with `operator-items-closed` instead. An urgent or `stuck` wake is written whatever the operator has open |
 | A `deploy-check` that names no issue closed `unhealthy` | `deploy-checks-closed` | On its PR, urgent: assess files the issue. Healthy, stuck or closed for a fact, it wakes nothing |
+| A stage's item closed as done with a `bug-seen` entry in its result's `friction` | `bug-seen` | One new `assess` item per entry, about the entry and not about an issue (below). Assess files the issue or closes `none` |
+
+- **The `assess` item about a bug seen in passing** (`migrations/0027_bug_seen_wake.sql`,
+  homelab#3987). When an item of any stage (not the operator's) closes as `done` and its
+  result's `friction` holds an entry of kind `bug-seen`, the board writes, in that
+  transaction, one `assess` item for each distinct `where` among those entries (the first
+  entry in a place is the one written). The item has no subject and no ticket; its fields
+  are `{"kind": "assess", "issue": null, "pr": null, "bug_seen": {…}, "note": null}`, where
+  `bug_seen` holds `item` (the closed item's ID), `stage` (its stage), `subject` (its subject
+  as the board labels it, such as `issue <repo>#<n>`, or null for an item with only a key)
+  and the entry's own `kind`, `where`, `cost` and `why`. It is due now, ordinary, held by
+  nobody, written by `process:board`, with the reasons `["bug-seen"]`, and keyed
+  `bug-seen:<closed item's ID>:<the first 16 hex characters of the SHA-256 of where>`: the
+  same close seen again writes nothing, open or closed as the first item may be, and two
+  entries in different places write two. A close as anything but `done`, an entry of
+  another kind, and an entry whose `where`, `cost` or `why` is not a string write nothing.
+  Since it has no subject, it merges into no issue's, PR's or alert's `assess` item, and no
+  wake merges into it. It is claimed with no hash, as an item on an alert is. The
+  reconciler's `write_stage_item` refuses an `assess` item about a bug seen and the reason
+  `bug-seen`: they are the board's.
 
 - **The `assess` item on a PR** (`migrations/0013_urgent_assess.sql`) has `pr`
   (`{"repo", "number"}`) in its fields and `issue` null; an issue's has `issue` and `pr`
@@ -705,7 +725,8 @@ hash covers the issue's text and not the board's items, so nothing else would no
   written: a closed issue gets no assess run unless the wake is urgent, homelab#3750), `dated`, `orphaned`
   (an open issue with no open item of any kind, found by the reconciler's sweep) and
   `sub-issue-closed` (a sub-issue of a parent issue closed, written on the parent) from the
-  reconciler, the board's two, and `alert` from the Alertmanager hook.
+  reconciler, the board's two, `bug-seen` (the board's too, on an item about a bug seen in
+  passing), and `alert` from the Alertmanager hook.
 
 ### The Alertmanager hook
 
@@ -744,8 +765,9 @@ never the gateway's port. On the MCP's port the path is 404.
 - `factory_board_alert_notifications_total{status, action}` counts the notifications:
   `status` is `firing` or `resolved`, and `action` is `written`, `repeat` (nothing changed:
   the item was open already, or a resolve found none open), `closed` or `held`.
-- An `assess` item names exactly one of `issue`, `pr` and `alert`. An item on an issue or a
-  PR has no `alert` key in its fields, as before.
+- An `assess` item names exactly one of `issue`, `pr` and `alert`, or `bug_seen` alone
+  ([What the board does by itself](#what-the-board-does-by-itself)). An item on an issue or a
+  PR has no `alert` or `bug_seen` key in its fields, as before.
 
 ### Leads on a page
 
