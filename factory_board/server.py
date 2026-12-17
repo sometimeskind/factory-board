@@ -37,6 +37,7 @@ from factory_board.kinds import (
     RUN_RELEASES,
     RUN_TIMELINE_KINDS,
     STAGE_RESULTS,
+    WORK_WRITERS,
     AlertLead,
     Assess,
     AssessOutcome,
@@ -76,6 +77,7 @@ from factory_board.kinds import (
     TimelineKind,
     WorkResult,
     closes_on_refusal,
+    incident_item_key_refusal,
     parse_operator_item,
 )
 from factory_board.kinds import Subject as KindSubject
@@ -161,9 +163,15 @@ date the close names), close, plan or none.
 An incident run works a page. It reads the incident's timeline (my_item shows it under
 `timeline`, oldest first) and adds to it with add_timeline_entry: a note, an action or a
 severity. The timeline is append-only; the board writes its close entry, and a note when the
-alert group resolves while a run holds the page. The run writes a decision or a session item
-for the operator, and closes as resolved, handed-off or none with the severity it set (P0 to
-P3). Nothing it does pauses the factory.
+alert group resolves while a run holds the page. A later page with the same cause is folded
+into the incident with fold_page: the page's item closes when nobody holds it, the board
+writes a fold entry, and the page's later firings add fold entries to the incident instead
+of writing an item while it is open. The run writes a decision or a session item for the
+operator; one that does not hold the page says holds=false, with no ticket, under the key
+`<page>:<n>`. It may write one urgent work item per issue with write_work_item, naming the
+issue; the fix-forward limit does not count it. It closes as resolved, handed-off or none
+with the severity it set (P0 to P3). A page never pauses the factory: nothing an incident
+run does pauses it.
 
 The operator can pause the factory (pause, with a reason) and lift the pause (resume). The
 reconciler pauses it too, when a check of its own trips; only the operator lifts a pause.
@@ -499,7 +507,11 @@ def _new_item(
     holds: bool = True,
     urgent: bool = False,
     closes_on: ClosesOn | None = None,
+    page: str | None = None,
 ) -> NewItem:
+    """`page` is the key of the incident item the calling run holds, for an incident run
+    only: its decision or session item with no ticket may then say holds=false, under a key
+    `<page>:<n>`."""
     if closes_on is not None:
         refusal = closes_on_refusal(item, closes_on)
         if refusal is None and not holder.startswith("human:"):
@@ -516,7 +528,14 @@ def _new_item(
     else:
         raise ToolError("an item needs a ticket or a key")
     if not holds and subject.type is not SubjectType.ISSUE:
-        raise ToolError("holds=false is for an item on an issue: one with a ticket, and not a PR's")
+        if page is None or subject.type is not SubjectType.FINDING:
+            raise ToolError(
+                "holds=false is for an item on an issue: one with a ticket, and not a PR's, "
+                "or for an incident run's decision or session keyed <page>:<n>"
+            )
+        refusal = incident_item_key_refusal(key, page, item.kind)
+        if refusal is not None:
+            raise ToolError(refusal)
     rendered = item.render(subject)
     return NewItem(
         assignee="operator",
@@ -628,10 +647,11 @@ def build_server(
         holds: bool = True,
         urgent: bool = False,
         closes_on: ClosesOn | None = None,
+        page: str | None = None,
     ) -> dict[str, Any]:
         created = await store.create_item(
             identity.caller,
-            _new_item(item, key, holder, identity, after, holds, urgent, closes_on),
+            _new_item(item, key, holder, identity, after, holds, urgent, closes_on, page),
         )
         if not created.existing:
             record(verb, created.item, identity)
@@ -858,7 +878,10 @@ def build_server(
         here and never changed, and an open item returned in place of a new one keeps its own.
 
         `holds` says whether the item's issue waits on the operator because of this item.
-        Leave it true unless the issue can go on without it; false needs a ticket.
+        Leave it true unless the issue can go on without it; false needs a ticket. An
+        incident run's decision or session item that does not hold the page may say false
+        with no ticket, under the key `<page>:<n>`: the key of the incident item it holds,
+        a colon and a number from 1.
 
         `closes_on` names the fact on GitHub that shows the step is done, when there is one:
         the reconciler then closes the item as done once it sees the fact, and the operator
@@ -878,6 +901,7 @@ def build_server(
 
         async def run(identity: Identity) -> dict[str, Any]:
             urgent = False
+            page = None
             if who(identity) == "run":
                 own = _own(identity)
                 stage = own.stage
@@ -888,7 +912,10 @@ def build_server(
                         f"{' or '.join(sorted(allowed)) or 'no'} items, not a {item.kind} item"
                     )
                 # Read from the held item, not the token: a bump while the run holds it counts.
-                urgent = (await store.get_item(identity.caller, own.item_id)).urgent
+                held = await store.get_item(identity.caller, own.item_id)
+                urgent = held.urgent
+                if stage == StageKind.INCIDENT.value:
+                    page = held.key
             return await create(
                 "create",
                 identity,
@@ -899,6 +926,7 @@ def build_server(
                 holds,
                 urgent,
                 closes_on,
+                page,
             )
 
         return await call("create_item", SESSION | RUN, run)
@@ -1622,6 +1650,13 @@ def build_server(
             raise ToolError(f"{tool} is an assess run's tool, not a {own.stage} run's")
         return own
 
+    def on_a_page(identity: Identity, tool: str) -> RunToken:
+        """The run, for a tool only an incident run has."""
+        own = _own(identity)
+        if own.stage != StageKind.INCIDENT.value:
+            raise ToolError(f"{tool} is an incident run's tool, not a {own.stage} run's")
+        return own
+
     def asks_not_planned(item: Item) -> bool:
         """A decision item that offers the operator the close as not planned."""
         return item.kind == "decision" and NOT_PLANNED in (item.fields.get("options") or ())
@@ -1732,9 +1767,18 @@ def build_server(
                 ),
             ),
         ] = [],  # noqa: B006
+        issue: Annotated[
+            Ticket | None,
+            Field(
+                description=(
+                    "the issue the work is for: an incident run names it; an assess run's is "
+                    "the issue it assesses, and it leaves this out"
+                )
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         """Write the work item for the issue this run assesses: its PRs, at most three, in
-        one repo. For an assess run only, and for an issue that passes the rubric; name the
+        one repo. For an assess run, and for an issue that passes the rubric; name the
         item in the close, with the outcome work. Give it the close's done-when items in
         done_when, with their kinds and probes, so the work run knows how each is verified.
         Nobody holds it until a work run claims it. It is urgent exactly when the assess
@@ -1748,12 +1792,29 @@ def build_server(
         fourth work item on an issue since the operator last acted on it: write a decision
         item with the evidence instead, and close with the outcome operator.
 
+        An incident run writes one too, for the issue it names in `issue`: one per issue,
+        urgent when the page is. The fix-forward limit does not count it, and does not
+        refuse it.
+
         """
 
         async def run(identity: Identity) -> dict[str, Any]:
-            own = assessing(identity, "write_work_item")
+            own = _own(identity)
+            if own.stage not in WORK_WRITERS:
+                raise ToolError(
+                    f"write_work_item is an assess or an incident run's tool, not a {own.stage} "
+                    "run's"
+                )
             held = await store.get_item(identity.caller, own.item_id)
-            subject = held.subject
+            assessed = own.stage == StageKind.ASSESS.value
+            if not assessed:
+                if issue is None:
+                    raise ToolError("an incident run names the issue the work is for: `issue`")
+                subject = Subject(SubjectType.ISSUE.value, str(issue.number), issue.repo)
+            else:
+                if issue is not None:
+                    raise ToolError("an assess run's work item is for the issue it assesses")
+                subject = held.subject
             if subject is None or subject.type != SubjectType.ISSUE.value or subject.repo is None:
                 raise ToolError("this assess item is about a PR: a work item needs an issue")
             try:
@@ -1776,8 +1837,9 @@ def build_server(
                         subject=subject,
                         fields=work.model_dump(mode="json"),
                         # What the issue looked like when it was assessed: a claim under
-                        # another hash closes the item as stale.
-                        input_hash=held.input_hash,
+                        # another hash closes the item as stale. An incident run's has none:
+                        # no assess run read the issue.
+                        input_hash=held.input_hash if assessed else None,
                         urgent=held.urgent,
                     ),
                 )
@@ -1786,11 +1848,13 @@ def build_server(
                     f"{exc} (create_item), and close with the outcome operator"
                 ) from exc
             answer = answer_for("create", identity, created)
-            if created.existing:
+            if created.existing and assessed:
                 answer["note"] = (
                     "A work item is open for this issue already, and it is not this run's: "
                     "close with the outcome none."
                 )
+            elif created.existing:
+                answer["note"] = "A work item is open for this issue already: none was written."
             return answer
 
         return await call("write_work_item", RUN, run)
@@ -1872,6 +1936,46 @@ def build_server(
         return await call("add_timeline_entry", RUN, run)
 
     add_timeline_entry.__doc__ = f"{add_timeline_entry.__doc__}\n\n{CONTENT_RULE}"
+
+    async def fold_page(
+        group_key_ref: Annotated[
+            str,
+            Field(
+                pattern=r"^(alert:)?[0-9a-f]{16}$",
+                description="the page to fold in: its key, alert:<ref>, or the ref alone",
+            ),
+        ],
+    ) -> dict[str, Any]:
+        """Fold another page with the same cause into the incident this run holds, so it
+        does not start a second incident. The page is named by its key (`alert:<ref>`); its
+        open item must be an incident item. When nobody holds that item it closes as
+        superseded (cause `folded`, `into` this item); one another run holds stays with that
+        run. Either way the board writes a fold entry on this incident's timeline, and while
+        this incident is open a later firing of the page adds a fold entry here and writes no
+        item. A page whose item is closed, this incident's own page and a page whose item is
+        of another kind are refused; folding the same page again answers `repeat`. An
+        incident run only."""
+
+        async def run(identity: Identity) -> dict[str, Any]:
+            own = on_a_page(identity, "fold_page")
+            key = group_key_ref if group_key_ref.startswith("alert:") else f"alert:{group_key_ref}"
+            action, item, page = await store.fold_page(identity.caller, own.item_id, key)
+            if action == "folded":
+                record("fold", item, identity)
+            answer: dict[str, Any] = {
+                "status": action,
+                "confirmation": _confirmation(item),
+                "page": view(page),
+                "timeline": list(item.timeline),
+            }
+            if page.is_open:
+                answer["note"] = (
+                    f"Item {page.id} is held by {page.claimed_by}, and stays with it; the "
+                    "page's later firings come here."
+                )
+            return answer
+
+        return await call("fold_page", RUN, run)
 
     async def close_my_item(result: StageResult) -> dict[str, Any]:
         """Close the item this run holds, with its stage's result fields. It is the run's
@@ -2017,6 +2121,7 @@ def build_server(
         (factory_history, read_only),
         (my_item, read_only),
         (add_timeline_entry, write),
+        (fold_page, write),
         (my_issue_items, read_only),
         (write_work_item, write),
         (close_my_item, final),

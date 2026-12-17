@@ -108,7 +108,10 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   delete one. See [Waiting](#waiting).
 - `holds` is written with the item and never changed. It says whether an operator's item
   holds its issue (the issue waits on the operator because of it), and may be false only on
-  an operator's item about an issue (a CHECK). An item that does not hold wakes nothing
+  an operator's item about an issue, or on an incident run's `decision` or `session` with
+  no ticket under a key `alert:<ref>:<n>` of the page it holds (a CHECK, and a restrictive
+  insert policy for the second, `migrations/0030_incident_fold_and_run_writes.sql`). An
+  item that does not hold wakes nothing
   when it closes ([What the board does by itself](#what-the-board-does-by-itself)).
 - `closes_on` is written with the item and never changed (an INSERT grant for the agent and
   process tiers, no UPDATE grant): the fact on GitHub that shows the step of an item a person
@@ -268,7 +271,7 @@ hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `get_item`, `list_pipeline_items`, `list_assessments` |
-| Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item` |
+| Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `write_work_item` |
 | Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)) |
 | History gate | `factory_history` ([The factory's history](#the-factorys-history)) |
 
@@ -538,8 +541,8 @@ run holds.
 
 - `my_item` reads that item, as `get_item` shows it. A run reads no other item.
 - `add_timeline_entry(text, kind)`, an `incident` run's only, adds a `note`, an `action` or
-  a `severity` to the timeline of the item it holds ([The incident
-  stage](#the-incident-stage)).
+  a `severity` to the timeline of the item it holds, and `fold_page(group_key_ref)` folds
+  another page into it ([The incident stage](#the-incident-stage)).
 - Every stage's result takes an optional `wanted`: at most five entries, each a
   `capability` off a fixed list (`Capability` in `factory_board/kinds.py`: `metrics`,
   `library-docs`, `web`, `run-code`, `render`, `cluster`, `music`, `other-repos`,
@@ -632,9 +635,11 @@ run holds.
   close the item it holds while its claim runs, and insert items as itself, but only items
   for the operator (`migrations/0012_no_run_stage_items.sql`): no run inserts a stage's
   item, of any stage. The items the board writes itself after a run's close (the `assess`
-  item a `deploy-check` wakes) are the board's and not the run's. One exception
-  (`migrations/0016_assess_run.sql`): a run that holds an issue's open `assess` item may
-  insert that issue's `work` item, held by nobody.
+  item a `deploy-check` wakes) are the board's and not the run's. Two exceptions: a run that
+  holds an issue's open `assess` item may insert that issue's `work` item, held by nobody
+  (`migrations/0016_assess_run.sql`), and a run that holds an open `incident` item may
+  insert one `work` item per issue, held by nobody
+  (`migrations/0030_incident_fold_and_run_writes.sql`).
 - An assess run has two more tools. `my_issue_items` reads every item about its issue,
   open and closed, each with the operator's replies: the items whose subject is the issue,
   and the operator's PR and keyed items that name it as their ticket; the newest 50.
@@ -647,6 +652,11 @@ run holds.
   first without a bump. An open one is returned in its place, with its own urgency. The board refuses
   a fourth since the operator last acted on the issue (`BRD04`); the run then writes a
   `decision` item and closes as `operator`.
+- An incident run writes a `work` item with `write_work_item` too, naming the issue in
+  `issue` (`{"repo", "number"}`, which an assess run leaves out): one per issue, urgent as
+  the page is, with no `input_hash`. The fix-forward limit neither counts it nor refuses it
+  (homelab#3696): `fix_forward` leaves out a `work` item whose writer's claim is on an
+  `incident` item.
 - An `unhealthy` close makes the `assess` item it wakes urgent, and one that names no issue
   wakes an urgent `assess` item on its PR ([What the board does by
   itself](#what-the-board-does-by-itself)).
@@ -770,7 +780,9 @@ never the gateway's port. On the MCP's port the path is 404.
 - **A repeat while the item is open does nothing**, a change in the group's members
   included: the run reads the group's live state. The open item is the group's whichever
   stage it is, so a change of the setting leaves a page with the item it has. A firing
-  notification after the item closed writes a new item.
+  notification after the item closed writes a new item, unless the group was folded into an
+  `incident` item that is still open: then the board writes a `fold` entry there, and no
+  item ([The incident stage](#the-incident-stage)).
 - **Resolved.** An open item under the key, `assess` or `incident`, that no run holds is closed as `superseded` with
   the result `{"cause": "alert-resolved"}`. On an item a run holds nothing is closed: the
   time is recorded once in `alert_resolved_at`, which `my_item` and `get_item` show as
@@ -783,7 +795,7 @@ never the gateway's port. On the MCP's port the path is 404.
   `write_stage_item` refuses an `assess` item on an alert, and writes no `incident` item.
 - `factory_board_alert_notifications_total{status, action}` counts the notifications:
   `status` is `firing` or `resolved`, and `action` is `written`, `repeat` (nothing changed:
-  the item was open already, or a resolve found none open), `closed` or `held`.
+  the item was open already, or a resolve found none open), `folded`, `closed` or `held`.
 - An `assess` item names exactly one of `issue`, `pr` and `alert`, or `bug_seen` alone
   ([What the board does by itself](#what-the-board-does-by-itself)). An item on an issue or a
   PR has no `alert` or `bug_seen` key in its fields, as before.
@@ -816,14 +828,36 @@ pauses it either.
   - The board adds the rest itself: a `close` entry however the item closes (the run's
     outcome, severity and summary, or the cause of a `superseded` close, written by
     whoever closed it), and a `note` by `process:alertmanager` the first time the group
-    resolves while a run holds the item. `fold` entries are the board's too.
+    resolves while a run holds the item. `fold` entries are the board's too: one when a
+    page is folded into the incident (written by the run that folded it), and one by
+    `process:alertmanager` for each later firing of a folded page.
   - In the database no tier has a grant on the column: `add_timeline_entry(item, kind,
     text)` writes it, as the owner, and checks that its caller is the run holding the open
     `incident` item. A trigger refuses any change that removes or rewrites an entry, the
     owner's included, and `items_timeline_list` keeps every other kind's timeline empty.
-- **A run** on it writes a `decision` or a `session` for the operator, urgent as the item is,
-  and closes with the incident result ([A run's tools](#a-runs-tools)): `resolved`,
-  `handed-off` or `none`, a `summary` and the `severity` it set.
+- **Folding.** A later page with the same cause folds into the open incident instead of
+  starting a second one (`migrations/0030_incident_fold_and_run_writes.sql`). The run that
+  holds the incident calls `fold_page(group_key_ref)` with the other page's key
+  (`alert:<ref>`, or the ref alone), whose open item must be an `incident` item:
+  - that item closes as `superseded` with `{"cause": "folded", "into": <incident>}` when
+    nobody holds it; one another run holds stays with that run;
+  - the board writes a `fold` entry on the incident, and the key is folded: while the
+    incident is open, a later firing of the page writes a `fold` entry there and no item
+    (the hook answers `folded`). What was folded into the page's item moves with it;
+  - folding the same page again answers `repeat`. A page whose item closed, the
+    incident's own page, a page whose item is of another kind and a key no item was
+    written for are refused, with the reason.
+  - In the database the folds are the `alert_folds` table, which no tier writes:
+    `fold_page(item, key)` (the agent tier, checking that its caller is the run holding the
+    open `incident` item) and `alert_fold_firing(key)` (the process tier, for
+    `process:alertmanager` only) run as the owner.
+- **A run** on it writes a `decision` or a `session` for the operator, urgent as the item
+  is; one that does not hold the page says `holds` false with no ticket, under the key
+  `<page>:<n>` (the incident's own key, a colon and a number from 1). The board refuses
+  `holds` false without a ticket on any other item. It may write one urgent `work` item per
+  issue ([A run's tools](#a-runs-tools)), which the fix-forward limit does not count. It
+  closes with the incident result: `resolved`, `handed-off` or `none`, a `summary` and the
+  `severity` it set.
 
 ### Leads on a page
 

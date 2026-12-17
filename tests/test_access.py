@@ -669,14 +669,16 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
     # test_board_triggers_sql.py and, for the bug-seen wake, test_bug_seen_wake_sql.py; the
     # Alertmanager hook's in test_hook.py; the gateway's runs' in test_gateway_runs.py;
     # close_for_fact's in test_closes_on_sql.py; the leads' in test_alert_leads.py; the
-    # timeline's in test_incident_timeline.py.
+    # timeline's in test_incident_timeline.py; the folds' in test_incident_fold.py.
     assert definers == [
         ("add_timeline_entry",),
+        ("alert_fold_firing",),
         ("alert_resolved",),
         ("claim_item",),
         ("claims_end_on_close",),
         ("close_for_fact",),
         ("expire_claims",),
+        ("fold_page",),
         ("items_carry_pending_wake",),
         ("items_cascade_close",),
         ("items_incident_timeline_close",),
