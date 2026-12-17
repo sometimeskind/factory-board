@@ -61,6 +61,14 @@ class StageKind(StrEnum):
     HEALTH = "health"
     DIGEST = "digest"
     MERGE = "merge"
+    # A page, owned by one item and worked by runs one after another (homelab#3696). The
+    # Alertmanager hook writes it in place of an `assess` item when the board is set to.
+    INCIDENT = "incident"
+
+
+# The stages an alert-born item may go to: the hook writes the one the board's setting names
+# (FACTORY_BOARD_ALERT_STAGE, `assess` by default).
+ALERT_STAGES: tuple[str, ...] = (StageKind.ASSESS.value, StageKind.INCIDENT.value)
 
 
 class Machine(StrEnum):
@@ -238,6 +246,26 @@ class WorkOutcome(StrEnum):
     GAVE_UP = "gave-up"
     # A choice the issue does not make: the run wrote a `decision` item.
     FORK = "fork"
+
+
+class IncidentOutcome(StrEnum):
+    """How an incident run ended."""
+
+    # The page's cause is dealt with: the alert resolved, or the run's action holds.
+    RESOLVED = "resolved"
+    # The operator takes it on: the run wrote what they need.
+    HANDED_OFF = "handed-off"
+    # The page needed nothing.
+    NONE = "none"
+
+
+class Severity(StrEnum):
+    """An incident's severity, as the run set it: one of homelab#3711's labels."""
+
+    P0 = "P0"
+    P1 = "P1"
+    P2 = "P2"
+    P3 = "P3"
 
 
 class DoneWhenState(StrEnum):
@@ -1071,6 +1099,21 @@ class Work(_PullRequestStageItem):
     cause: ContinuationCause
 
 
+class Incident(_Model):
+    """A page (homelab#3696): one `incident` item owns it, and runs work it one after another.
+    The Alertmanager hook writes it in place of an `assess` item about the alert when the
+    board's setting names this stage, under the same key and as urgent. It is no member of
+    StageItem: the reconciler writes none. Its fields name the alert group as an `assess`
+    item's `alert` does, and nothing else."""
+
+    kind: Literal["incident"] = "incident"
+    alert: AlertGroup
+
+    @property
+    def subject(self) -> Subject:
+        return Subject(type=SubjectType.ALERT, ref=self.alert.ref)
+
+
 StageItem = Annotated[
     Assess | Review | Merge | DeployCheck | Work,
     Field(discriminator="kind"),
@@ -1638,19 +1681,35 @@ class WorkResult(_Model):
         return self
 
 
+class IncidentResult(_Model):
+    """An incident run's close (homelab#3696): how the page ended for this run, and the
+    severity it set. A page never pauses the factory, and nothing here does."""
+
+    kind: Literal["incident"] = "incident"
+    outcome: IncidentOutcome
+    # What was found and done, in a line.
+    summary: Prose
+    # The severity the run set, one of homelab#3711's labels. Needed: the other stages'
+    # results have none, so a close that leaves `kind` out still fits one model only.
+    severity: Severity
+    # What the run did not have and would have used.
+    wanted: Wanted
+    # What in the code or the tooling cost the run.
+    friction: Frictions
+
+
 # Not discriminated by `kind`: a run's close may leave `kind` out. Each model forbids a
 # field it does not know and needs one the others lack, so one fits at most. close_my_item
 # then holds the result to the run's own stage.
-StageResult = DeployCheckResult | ReviewResult | AssessResult | WorkResult
+StageResult = DeployCheckResult | ReviewResult | AssessResult | WorkResult | IncidentResult
 
 # A stage's result model. A stage that is not here has no run's close yet.
-STAGE_RESULTS: dict[
-    str, type[DeployCheckResult] | type[ReviewResult] | type[AssessResult] | type[WorkResult]
-] = {
+STAGE_RESULTS: dict[str, type[StageResult]] = {
     StageKind.DEPLOY_CHECK.value: DeployCheckResult,
     StageKind.REVIEW.value: ReviewResult,
     StageKind.ASSESS.value: AssessResult,
     StageKind.WORK.value: WorkResult,
+    StageKind.INCIDENT.value: IncidentResult,
 }
 
 # The operator kinds a stage's run may write. A stage that is not here writes none. An
@@ -1663,6 +1722,9 @@ RUN_CREATES: dict[str, frozenset[str]] = {
     StageKind.ASSESS.value: frozenset({OperatorKind.DECISION.value, OperatorKind.SESSION.value}),
     # A work run reads issue and PR text too: the same rule as assess, and no `session`.
     StageKind.WORK.value: frozenset({OperatorKind.DECISION.value}),
+    # An incident run reads log lines and alert state, which are not its author's either:
+    # the same rule as assess (homelab#3696).
+    StageKind.INCIDENT.value: frozenset({OperatorKind.DECISION.value, OperatorKind.SESSION.value}),
 }
 
 # How far ahead an assess run's `wait` may set the issue's next assess item.

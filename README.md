@@ -18,7 +18,7 @@ overview page is a placeholder ([The overview page](#the-overview-page), homelab
 An item is one row of `items` (`migrations/0001_items.sql`):
 
 - **Who and what.** `assignee` is `operator`, a stage (`assess`, `work`, `review`,
-  `deploy-check`, `retro`, `health`, `digest`) or `merge`. The subject is an `issue` or a `pr`
+  `deploy-check`, `retro`, `health`, `digest`, `incident`) or `merge`. The subject is an `issue` or a `pr`
   (a repo and a number), or an `alert` or a `finding` (a repo optional), or nothing for an item
   that has only a `key`. `kind` fixes the typed `fields`, checked by one model per kind
   (`kinds.py`).
@@ -477,8 +477,9 @@ check the caller; no tier may write the claim columns or the counters.
 
 - `list_claimable` first counts the claims that ran out, then lists the queue: every open
   item of a stage that nobody holds, whose `not_before` has come and that waits on no open
-  item, without `merge` items. The order is the `claimable` view's rank (1 anything urgent,
-  then `health`, `digest`, `review`, `deploy-check`, `assess`, `work`, `retro`), then the
+  item, without `merge` items. The order is the `claimable` view's rank (1 anything urgent
+  and any `incident` item, then `health`, `digest`, `review`, `deploy-check`, `assess`,
+  `work`, `retro`), then the
   oldest. `last_claims` are the two claims made last, for the dispatcher's alternation rule.
   `running` are the claims that have not ended, oldest first, each with its seat and the
   seat's type.
@@ -553,7 +554,7 @@ run holds.
 - `close_my_item` closes it as done, with the stage's result fields as the item's `result`.
   It is the run's last act. The fields are a model per stage (`STAGE_RESULTS` in
   `factory_board/kinds.py`); a stage without one can't close yet. `deploy-check`,
-  `review` and `assess` have one. A deploy-check's:
+  `review`, `assess`, `work` and `incident` have one. A deploy-check's:
 
   | Field | Holds |
   |---|---|
@@ -601,6 +602,15 @@ run holds.
   | `decision` | For `fork` only: the `decision` item the run wrote. The board checks that this run wrote it |
   | `note` | Optional, one line of at most 300 characters: what the stage's next runs should know |
 
+  An incident run's, for the `incident` item that owns a page ([The incident
+  stage](#the-incident-stage)). It names no item, and a page never pauses the factory.
+
+  | Field | Holds |
+  |---|---|
+  | `outcome` | `resolved` (the cause is dealt with), `handed-off` (the operator takes it on) or `none` (the page needed nothing) |
+  | `summary` | What was found and done, in a line |
+  | `severity` | The severity the run set: `P0`, `P1`, `P2` or `P3` (homelab#3711's labels). Needed, so a close that leaves `kind` out fits this stage's result only |
+
 - `release_my_item` gives the item back with a reason the stage may give (`RUN_RELEASES`).
   A `deploy-check` whose change is not live yet releases with `not-live` and a `not_before`,
   at most a day ahead. The other reasons are the dispatcher's. A release ends the run too.
@@ -609,7 +619,8 @@ run holds.
   `review` run a `decision`, for a block it escalates, and an `assess` run a `decision`
   or a `session`: it reads issue text, so it writes no item whose command the operator
   would run, and proposes a step for the operator's hands inside a `decision`. A `work`
-  run writes a `decision`, for a fork, under the same rule. The item
+  run writes a `decision`, for a fork, under the same rule, and an `incident` run a
+  `decision` or a `session`, since it reads log lines and alert state. The item
   is the run's (`created_by`, `created_run`) and the operator holds it. It is urgent
   exactly when the item the run holds is urgent (homelab#3556), read from that item at the
   write, so a bump during the run counts; an open item returned in place of a new one keeps
@@ -745,29 +756,55 @@ never the gateway's port. On the MCP's port the path is 404.
 - **Firing.** The group's key is `alert:` and the first 16 hex characters of the SHA-256 of
   `groupKey`. With no open item under it, the hook writes an `assess` item about the alert
   (subject type `alert`, the 16 characters as its reference), urgent, due five minutes after
-  the notification, with the reason `alert` and held by nobody. Its fields name the group
+  the notification, with the reason `alert` and held by nobody; or, when the board is set to
+  (`FACTORY_BOARD_ALERT_STAGE=incident`), an `incident` item the same way, with no reason
+  ([The incident stage](#the-incident-stage)). Its fields name the group
   only: `{"kind": "assess", "issue": null, "pr": null, "alert": {"group_key": …, "labels":
   {…}}, "note": null}`, where `labels` is `commonLabels` restricted to `alertname`,
   `namespace` and `severity` (one whose value is not one short line is left out). No
   annotation, no other label and no alert's own value: item text reaches claude.ai, and the
   run reads the rest through the Grafana gate.
 - **A repeat while the item is open does nothing**, a change in the group's members
-  included: the run reads the group's live state. A firing notification after the item
-  closed writes a new item.
-- **Resolved.** An open item under the key that no run holds is closed as `superseded` with
+  included: the run reads the group's live state. The open item is the group's whichever
+  stage it is, so a change of the setting leaves a page with the item it has. A firing
+  notification after the item closed writes a new item.
+- **Resolved.** An open item under the key, `assess` or `incident`, that no run holds is closed as `superseded` with
   the result `{"cause": "alert-resolved"}`. On an item a run holds nothing is closed: the
   time is recorded once in `alert_resolved_at`, which `my_item` and `get_item` show as
   `resolved_at`, and the run finishes. Both are `alert_resolved(key)`, a function that runs
   as the owner and checks that its caller is `process:alertmanager`.
 - In the database, `items_insert_alertmanager_alert_only` holds `process:alertmanager` to
-  inserting such an item: an `assess` item about an alert, under its own key, held by
-  nobody. The reconciler's `write_stage_item` refuses an `assess` item on an alert.
+  inserting such an item: an `assess` or an `incident` item about an alert, under its own
+  key, held by nobody (`migrations/0028_incident_kind.sql`). The reconciler's
+  `write_stage_item` refuses an `assess` item on an alert, and writes no `incident` item.
 - `factory_board_alert_notifications_total{status, action}` counts the notifications:
   `status` is `firing` or `resolved`, and `action` is `written`, `repeat` (nothing changed:
   the item was open already, or a resolve found none open), `closed` or `held`.
 - An `assess` item names exactly one of `issue`, `pr` and `alert`, or `bug_seen` alone
   ([What the board does by itself](#what-the-board-does-by-itself)). An item on an issue or a
   PR has no `alert` or `bug_seen` key in its fields, as before.
+
+### The incident stage
+
+A page is owned by one `incident` item, worked by runs one after another (homelab#3696; the
+board's side is homelab#4003). A page never pauses the factory, and nothing the stage does
+pauses it either.
+
+- **Where pages go** is the board's setting `FACTORY_BOARD_ALERT_STAGE`: `assess` by
+  default, so the hook writes the `assess` item it always has, or `incident`. The homelab's
+  side of the stage flips it once its runs are ready to take a page.
+- **The item** is about the alert group: subject type `alert` with no repo, the group's 16
+  hex characters as its reference, keyed `alert:<ref>` and urgent, as the hook writes an
+  `assess` item. Its fields are `{"kind": "incident", "alert": {"group_key": …, "labels":
+  {…}}}`, the group as an `assess` item names it and nothing else. In the database
+  `items_incident_on_alert` holds every `incident` item to that subject and key
+  (`migrations/0028_incident_kind.sql`), and the `claimable` view ranks it first.
+- **The resolve** works on it as on an `assess` item: closed as `superseded` while no run
+  holds it, `resolved_at` on `my_item` while one does.
+- **Leads** are recorded on it as on an `assess` item ([Leads on a page](#leads-on-a-page)).
+- **A run** on it writes a `decision` or a `session` for the operator, urgent as the item is,
+  and closes with the incident result ([A run's tools](#a-runs-tools)): `resolved`,
+  `handed-off` or `none`, a `summary` and the `severity` it set.
 
 ### Leads on a page
 
@@ -777,12 +814,12 @@ for the run working the page, not a cause: that run decides, after diagnosis, wh
 merge caused the page. Nothing is paused for it (homelab#3697, which replaced the self-stop's
 pause of homelab#3475).
 
-- **`record_lead`** (the reconciler) appends a lead to an open `assess` item about an alert:
+- **`record_lead`** (the reconciler) appends a lead to an open `assess` or `incident` item about an alert:
   `{"repo", "number", "merged_at", "namespaces"}`, the PR, GitHub's merge time (with its UTC
   offset) and the namespaces it deployed to that the page shares (1 to 20). It answers
   `recorded`; `repeat` when the item has a lead on the same PR already (nothing changes),
   `closed` when the item has closed (a closed item is final, so nothing changes), and `full`
-  when it has ten leads. An item that is not an `assess` item about an alert is refused, and
+  when it has ten leads. An item that is not an `assess` or an `incident` item about an alert is refused, and
   an unknown ID is not found. Whether a run holds the item doesn't matter: the lead is for
   that run.
 - The leads are kept in the `alert_leads` column (`migrations/0023_alert_leads.sql`), at
@@ -880,6 +917,7 @@ wake assess.
 | `FACTORY_BOARD_GATEWAY_TOKEN_SHA256` | The SHA-256 of the tool gateway's token. Unset, that token is off and no run is taken |
 | `FACTORY_BOARD_HISTORY_GATE_TOKEN_SHA256` | The SHA-256 of the history gate's token. Unset, that token is off and nothing reads the factory's history |
 | `FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256` | The SHA-256 of Alertmanager's token, for the hook only. Unset, the hook refuses every request. The seven hashes must differ, and none may be the hash of an empty token |
+| `FACTORY_BOARD_ALERT_STAGE` | The stage an alert-born item goes to: `assess` (the default) or `incident` ([The incident stage](#the-incident-stage)). Anything else is refused at start-up |
 | `FACTORY_BOARD_SESSION_KEY` | The HMAC key of the overview page's cookies, at least 32 characters. Unset, every page path is 404 ([The overview page](#the-overview-page)) |
 
 `python -m factory_board migrate` applies the pending migrations and exits. A command asks

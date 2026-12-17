@@ -140,6 +140,18 @@ def test_the_hook_s_port_and_token_are_read() -> None:
     assert settings.alertmanager_token_sha256 == "d" * 64
 
 
+def test_the_alert_stage_is_assess_unless_set_to_incident() -> None:
+    assert ServerSettings.from_env(SERVER_ENV).alert_stage == "assess"
+    blank = ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_ALERT_STAGE": "  "})
+    assert blank.alert_stage == "assess"
+    for stage in ("assess", "incident"):
+        env = SERVER_ENV | {"FACTORY_BOARD_ALERT_STAGE": f" {stage} "}
+        assert ServerSettings.from_env(env).alert_stage == stage
+    for wrong in ("review", "Incident", "operator"):
+        with pytest.raises(ConfigError, match="FACTORY_BOARD_ALERT_STAGE is assess or incident"):
+            ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_ALERT_STAGE": wrong})
+
+
 @pytest.mark.parametrize("name", sorted(SERVER_ENV))
 def test_each_server_setting_is_required(name: str) -> None:
     env = {key: value for key, value in SERVER_ENV.items() if key != name}

@@ -312,11 +312,11 @@ class Item:
     # Every item this one is after, and the ones of them that are still open. Both sorted.
     after: tuple[str, ...]
     waiting_on: tuple[str, ...]
-    # On an `assess` item about an alert that a run held: when its group resolved
-    # (migrations/0019_alert_hook.sql). None otherwise.
+    # On an `assess` or `incident` item about an alert that a run held: when its group
+    # resolved (migrations/0019_alert_hook.sql, 0028). None otherwise.
     alert_resolved_at: datetime | None = None
-    # On an `assess` item about an alert: the factory merges the reconciler matched to it,
-    # one per PR (migrations/0023_alert_leads.sql). Empty otherwise.
+    # On an `assess` or `incident` item about an alert: the factory merges the reconciler
+    # matched to it, one per PR (migrations/0023_alert_leads.sql, 0028). Empty otherwise.
     alert_leads: tuple[dict[str, Any], ...] = ()
     # On a `kubectl` item the operator ran with the gateway: the run. None otherwise.
     gateway_run: GatewayRun | None = None
@@ -1361,9 +1361,10 @@ class Store:
         return None if row is None else RunToken(*row)
 
     async def resolve_alert(self, caller: Caller, key: str) -> tuple[str, str | None]:
-        """An alert group resolved: close its open `assess` item while no run holds it
-        (`closed`), or record the resolve on it while one does (`held`); `none` when no item
-        is open under the key. Returns that and the item's ID. The Alertmanager hook only."""
+        """An alert group resolved: close its open `assess` or `incident` item while no run
+        holds it (`closed`), or record the resolve on it while one does (`held`); `none` when
+        no item is open under the key. Returns that and the item's ID. The Alertmanager hook
+        only."""
         async with self._as(caller) as conn:
             cur = await conn.execute("SELECT action, item FROM alert_resolved(%s)", (key,))
             row = await cur.fetchone()
@@ -1373,9 +1374,9 @@ class Store:
     async def record_lead(
         self, caller: Caller, item_id: str, lead: dict[str, Any]
     ) -> tuple[str, Item]:
-        """Record a lead on an open `assess` item about an alert: `recorded`, `repeat` (a
-        lead on the same PR is there), `closed` or `full`, and the item as it is now. Any
-        other item is refused. The reconciler only."""
+        """Record a lead on an open `assess` or `incident` item about an alert: `recorded`,
+        `repeat` (a lead on the same PR is there), `closed` or `full`, and the item as it is
+        now. Any other item is refused. The reconciler only."""
         async with self._as(caller) as conn:
             cur = await conn.execute(
                 "SELECT action FROM record_alert_lead(%s, %s)", (item_id, Jsonb(lead))

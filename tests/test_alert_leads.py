@@ -19,11 +19,15 @@ from psycopg.types.json import Jsonb
 from factory_board.auth import Identity
 from factory_board.hook import Notification, take
 from factory_board.server import build_server
-from factory_board.store import Caller, Item, Resolution, RunToken, Store, Tier
+from factory_board.store import Caller, Item, NewItem, Resolution, RunToken, Store, Subject, Tier
 
 GROUP_KEY = '{}/{severity="critical"}:{alertname="WidgetPressHot", namespace="widgets"}'
 LABELS = {"alertname": "WidgetPressHot", "namespace": "widgets", "severity": "critical"}
 ASSESS_RUN = "20260101-assess-01"
+# The run of each stage a page's item may go to (homelab#3696).
+PAGE_RUNS = {"assess": ASSESS_RUN, "incident": "20260101-incident-01"}
+# Each test that takes `kind` runs on an assess item and on an incident item.
+EITHER_KIND = pytest.mark.parametrize("kind", ["assess", "incident"])
 
 
 def lead(number: int = 501, **overrides: Any) -> dict[str, Any]:
@@ -61,8 +65,8 @@ def board(store: Store) -> Board:
     return Board(store)
 
 
-async def page(store: Store) -> Item:
-    """The Alertmanager hook's item for a firing group."""
+async def page(store: Store, stage: str = "assess") -> Item:
+    """The Alertmanager hook's item for a firing group, of the stage the board is set to."""
     notification = Notification.model_validate(
         {
             "version": "4",
@@ -72,7 +76,7 @@ async def page(store: Store) -> Item:
             "alerts": [{"labels": LABELS}],
         }
     )
-    _, item_id = await take(store, notification)
+    _, item_id = await take(store, notification, stage)
     assert item_id is not None
     return await store.get_item(RECONCILER, item_id)
 
@@ -80,8 +84,12 @@ async def page(store: Store) -> Item:
 # ---- recording ----
 
 
-async def test_a_lead_is_recorded_and_shown_on_the_item(store: Store, board: Board) -> None:
-    item = await page(store)
+@EITHER_KIND
+async def test_a_lead_is_recorded_and_shown_on_the_item(
+    store: Store, board: Board, kind: str
+) -> None:
+    item = await page(store, kind)
+    assert item.kind == kind
     assert "leads" not in (
         await board.call(Identity(OPERATOR, operator_typed=True), "get_item", item_id=item.id)
     )
@@ -100,8 +108,11 @@ async def test_a_lead_is_recorded_and_shown_on_the_item(store: Store, board: Boa
     assert got["leads"] == [lead()]
 
 
-async def test_one_lead_per_pr_and_another_pr_adds_one(store: Store, board: Board) -> None:
-    item = await page(store)
+@EITHER_KIND
+async def test_one_lead_per_pr_and_another_pr_adds_one(
+    store: Store, board: Board, kind: str
+) -> None:
+    item = await page(store, kind)
     assert (await board.record(item.id, lead()))["status"] == "recorded"
     again = await board.record(item.id, lead(namespaces=["widgets", "gadgets"]))
     assert again["status"] == "repeat"
@@ -111,8 +122,9 @@ async def test_one_lead_per_pr_and_another_pr_adds_one(store: Store, board: Boar
     assert (await store.get_item(RECONCILER, item.id)).alert_leads == (lead(), lead(502))
 
 
-async def test_an_item_takes_ten_leads_at_most(store: Store, board: Board) -> None:
-    item = await page(store)
+@EITHER_KIND
+async def test_an_item_takes_ten_leads_at_most(store: Store, board: Board, kind: str) -> None:
+    item = await page(store, kind)
     for number in range(1, 11):
         assert (await board.record(item.id, lead(number)))["status"] == "recorded"
     full = await board.record(item.id, lead(11))
@@ -120,28 +132,31 @@ async def test_an_item_takes_ten_leads_at_most(store: Store, board: Board) -> No
     assert len(full["item"]["leads"]) == 10
 
 
+@EITHER_KIND
 async def test_a_held_item_takes_a_lead_and_the_run_reads_it(
-    store: Store, board: Board, conn: psycopg.Connection
+    store: Store, board: Board, conn: psycopg.Connection, kind: str
 ) -> None:
-    item = await page(store)
+    item = await page(store, kind)
+    run = PAGE_RUNS[kind]
     conn.execute("UPDATE items SET not_before = now() WHERE id = %s", (item.id,))
     claimed = await store.claim_item(
-        DISPATCHER, item.id, ASSESS_RUN, 30, seat=seat_of(ASSESS_RUN), seat_type="urgent"
+        DISPATCHER, item.id, run, 30, seat=seat_of(run), seat_type="urgent"
     )
     assert not claimed.stale
     assert (await board.record(item.id, lead()))["status"] == "recorded"
     as_run = Identity(
-        Caller(Tier.AGENT, f"run:{ASSESS_RUN}"),
+        Caller(Tier.AGENT, f"run:{run}"),
         operator_typed=False,
-        run=RunToken(ASSESS_RUN, item.id, "assess"),
+        run=RunToken(run, item.id, kind),
     )
     mine = await board.call(as_run, "my_item")
     assert mine["leads"] == [lead()]
-    assert mine["held_by"] == f"run:{ASSESS_RUN}"
+    assert mine["held_by"] == f"run:{run}"
 
 
-async def test_a_closed_item_is_left_as_it_is(store: Store, board: Board) -> None:
-    item = await page(store)
+@EITHER_KIND
+async def test_a_closed_item_is_left_as_it_is(store: Store, board: Board, kind: str) -> None:
+    item = await page(store, kind)
     await store.close_item(RECONCILER, item.id, Resolution.SUPERSEDED, {"cause": "alert-resolved"})
     answer = await board.record(item.id, lead())
     assert answer["status"] == "closed"
@@ -154,8 +169,15 @@ async def test_a_closed_item_is_left_as_it_is(store: Store, board: Board) -> Non
 
 async def test_an_item_that_is_no_alert_assess_item_is_refused(store: Store, board: Board) -> None:
     on_issue = await store.create_item(RECONCILER, stage("assess"))
-    with pytest.raises(ToolError, match="assess item about an alert only"):
+    with pytest.raises(ToolError, match="an assess or an incident item about an alert only"):
         await board.record(on_issue.item.id, lead())
+    # An item of another stage, though about an alert, is refused too.
+    on_alert = await store.create_item(
+        RECONCILER,
+        NewItem(assignee="review", kind="review", subject=Subject("alert", "0123456789abcdef")),
+    )
+    with pytest.raises(ToolError, match="an assess or an incident item about an alert only"):
+        await board.record(on_alert.item.id, lead())
     with pytest.raises(ToolError, match="no item"):
         await board.record("zzzzzzzz", lead())
 

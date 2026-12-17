@@ -48,7 +48,16 @@ ISSUE_OPEN_ITEMS = Gauge(
 )
 # The queue the dispatcher reads: what a run may be started on now. Every stage of the order
 # has both series, at 0 when its queue is empty, so a rule never sees "no data".
-QUEUE_STAGES = ("health", "digest", "review", "deploy-check", "assess", "work", "retro")
+QUEUE_STAGES = (
+    "incident",
+    "health",
+    "digest",
+    "review",
+    "deploy-check",
+    "assess",
+    "work",
+    "retro",
+)
 CLAIMABLE_ITEMS = Gauge(
     "factory_board_claimable_items",
     "Stage items a run may be started on now: open, unheld, not deferred, not waiting",

@@ -74,7 +74,7 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
             # Its own listener, so nothing the gateway routes to the MCP's port reaches it.
             hook = uvicorn.Server(
                 uvicorn.Config(
-                    build_app(store, settings.alertmanager_token_sha256),
+                    build_app(store, settings.alertmanager_token_sha256, settings.alert_stage),
                     host=settings.host,
                     port=settings.hook_port,
                 )

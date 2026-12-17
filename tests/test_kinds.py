@@ -16,6 +16,8 @@ from factory_board.kinds import (
     Assess,
     Decision,
     DoneWhenCheck,
+    Incident,
+    IncidentResult,
     Kubectl,
     Machine,
     Manual,
@@ -87,8 +89,10 @@ def test_the_exported_names() -> None:
         "health",
         "digest",
         "merge",
+        "incident",
     )
     assert kinds.KINDS == kinds.OPERATOR_KINDS + kinds.STAGE_KINDS
+    assert kinds.ALERT_STAGES == ("assess", "incident")
     assert kinds.MACHINES == ("browser", "phone-vm", "workstation", "pilot", "other")
     assert kinds.SUBJECT_TYPES == ("issue", "pr", "alert", "finding")
     assert kinds.TERRAFORM_MODULES == (
@@ -226,6 +230,95 @@ def test_an_assess_item_has_exactly_one_subject(subjects: dict[str, object]) -> 
 def test_a_bad_alert_group_is_refused(alert: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         parse_stage_item({"kind": "assess", "alert": alert})
+
+
+# --- Incident: a page (homelab#3696) ------------------------------------------------------
+
+
+def test_an_incident_item_names_the_alert_group_as_an_assess_item_does() -> None:
+    parsed = Incident.model_validate({"alert": ALERT})
+    ref = hashlib.sha256(GROUP_KEY.encode()).hexdigest()[:16]
+    assert (parsed.alert.ref, parsed.alert.key) == (ref, f"alert:{ref}")
+    assert parsed.subject.label == f"alert {ref}"
+    assert parsed.model_dump(mode="json") == {"kind": "incident", "alert": ALERT}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"alert": None},
+        {"alert": ALERT | {"labels": {"pod": "widget-press-0"}}},
+        {"alert": ALERT, "issue": TICKET},
+        {"alert": ALERT, "note": "hot"},
+        {"kind": "assess", "alert": ALERT},
+    ],
+)
+def test_an_incident_item_is_about_one_alert_group_and_nothing_else(
+    fields: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        Incident.model_validate(fields)
+
+
+def test_the_reconciler_s_stage_items_have_no_incident() -> None:
+    with pytest.raises(ValidationError):
+        parse_stage_item({"kind": "incident", "alert": ALERT})
+
+
+INCIDENT_CLOSE: dict[str, object] = {
+    "kind": "incident",
+    "outcome": "resolved",
+    "summary": "The widget press cooled once its fan was restarted.",
+    "severity": "P2",
+}
+
+
+@pytest.mark.parametrize("outcome", ["resolved", "handed-off", "none"])
+@pytest.mark.parametrize("severity", ["P0", "P1", "P2", "P3"])
+def test_an_incident_close_has_an_outcome_a_summary_and_a_severity(
+    outcome: str, severity: str
+) -> None:
+    close = INCIDENT_CLOSE | {"outcome": outcome, "severity": severity}
+    parsed = kinds.STAGE_RESULTS["incident"].model_validate(close)
+    assert isinstance(parsed, IncidentResult)
+    assert (parsed.outcome, parsed.severity) == (outcome, severity)
+    assert (parsed.wanted, parsed.friction) == ((), ())
+    # A close that leaves `kind` out fits the incident result and no other stage's.
+    bare = {key: value for key, value in close.items() if key != "kind"}
+    fits = [stage for stage, model in kinds.STAGE_RESULTS.items() if _fits(model, bare)]
+    assert fits == ["incident"]
+
+
+def _fits(model: type[kinds.StageResult], data: dict[str, object]) -> bool:
+    try:
+        model.model_validate(data)
+    except ValidationError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize(
+    "close",
+    [
+        {key: value for key, value in INCIDENT_CLOSE.items() if key != "severity"},
+        {key: value for key, value in INCIDENT_CLOSE.items() if key != "summary"},
+        INCIDENT_CLOSE | {"severity": "P4"},
+        INCIDENT_CLOSE | {"severity": "critical"},
+        INCIDENT_CLOSE | {"outcome": "gave-up"},
+        INCIDENT_CLOSE | {"summary": "two\nlines"},
+        INCIDENT_CLOSE | {"summary": "x" * 501},
+        INCIDENT_CLOSE | {"pause": True},
+        INCIDENT_CLOSE | {"kind": "work"},
+    ],
+)
+def test_a_bad_incident_close_is_refused(close: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        IncidentResult.model_validate(close)
+
+
+def test_an_incident_run_writes_a_decision_or_a_session_for_the_operator() -> None:
+    assert kinds.RUN_CREATES["incident"] == {"decision", "session"}
 
 
 # --- Assess: a bug seen in passing (homelab#3987) ----------------------------------------

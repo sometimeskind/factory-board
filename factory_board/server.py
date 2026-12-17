@@ -49,6 +49,7 @@ from factory_board.kinds import (
     DoneWhenCheck,
     HeadSha,
     Identifier,
+    IncidentResult,
     IssueWork,
     NoDeployCheck,
     Number,
@@ -127,9 +128,12 @@ deploy-check found the change unhealthy. An unhealthy deploy-check whose PR refe
 issue wakes an urgent assess item on the PR instead, whose fields name `pr` and no `issue`. A
 paging alert writes an urgent assess item per alert group, from Alertmanager's webhook, whose
 fields name `alert` (the group's key and its alertname, namespace and severity) and no issue or
-PR; it closes when the group resolves before a run claims it. When a factory merge deployed to
-the alert's namespace shortly before it paged, the reconciler records the merge on that item
-as a lead (leads), for the run working the page; a page never pauses the factory. When a
+PR; it closes when the group resolves before a run claims it. When the board is set to, the
+hook writes an urgent incident item instead, with the same fields under the same key: the
+incident stage owns the page, and its runs work it one after another. When a factory merge
+deployed to the alert's namespace shortly before it paged, the reconciler records the merge on
+that item, of either kind, as a lead (leads), for the run working the page; a page never
+pauses the factory. When a
 stage's run closes its item as done with a bug-seen entry in its friction, the board writes an
 assess item about each entry (reason bug-seen), whose fields name `bug_seen` and no issue, PR
 or alert, under a key of its own. The dispatcher reads the queue of the stages' items, claims
@@ -151,6 +155,10 @@ open and closed, with the operator's replies. write_work_item writes the issue's
 when the issue is ready for one PR, urgent when the assess item is. Its close says what it
 decided: work, operator, wait (the board then writes the issue's next assess item for the
 date the close names), close, plan or none.
+
+An incident run works a page. It writes a decision or a session item for the operator, and
+closes as resolved, handed-off or none with the severity it set (P0 to P3). Nothing it does
+pauses the factory.
 
 The operator can pause the factory (pause, with a reason) and lift the pause (resume). The
 reconciler pauses it too, when a check of its own trips; only the operator lifts a pause.
@@ -1212,8 +1220,8 @@ def build_server(
         return await call("close_for_fact", RECONCILER, run)
 
     async def record_lead(item_id: ItemId, lead: AlertLead) -> dict[str, Any]:
-        """Record a lead on an open assess item about an alert: a factory merge that
-        deployed to the alert's namespace shortly before it paged (homelab#3697). The run
+        """Record a lead on an open assess or incident item about an alert: a factory merge
+        that deployed to the alert's namespace shortly before it paged (homelab#3697). The run
         working the page reads it under `leads` and decides whether the merge caused the
         page; nothing is paused for it. One lead per PR: a second record of the same PR
         changes nothing (`repeat`). A closed item is left as it is (`closed`), and an item
@@ -1804,10 +1812,10 @@ def build_server(
 
     async def my_item() -> dict[str, Any]:
         """The item this run holds, as get_item shows it: its inputs under `fields`, the
-        operator's replies on it, and the runs that claimed it. On an assess item about an
-        alert, `resolved_at` says when the alert group resolved while the run held it, and
-        `leads` lists the factory merges that deployed to its namespace shortly before it
-        paged: leads to check, not causes."""
+        operator's replies on it, and the runs that claimed it. On an assess or an incident
+        item about an alert, `resolved_at` says when the alert group resolved while the run
+        held it, and `leads` lists the factory merges that deployed to its namespace shortly
+        before it paged: leads to check, not causes."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             held = _own(identity).item_id
@@ -1847,6 +1855,10 @@ def build_server(
         with why; or as fork with the decision item it wrote (create_item). It may give
         one short `note` for the stage's next runs.
 
+        An incident run closes as resolved, handed-off (the operator takes it on) or none
+        (the page needed nothing), with a one-line summary and the severity it set (P0 to
+        P3). A page never pauses the factory.
+
         """
 
         async def run(identity: Identity) -> dict[str, Any]:
@@ -1874,10 +1886,15 @@ def build_server(
                     raise ToolError(
                         f"`pr` is a PR in the work item's repo, {held.fields.get('repo')}"
                     )
-            if not isinstance(result, AssessResult) and result.decision is not None:
-                decision = await store.get_item(identity.caller, result.decision)
+            # The decision item a close names: an assess close names its items in a list of
+            # its own, checked above, and an incident close names none.
+            decision_id = (
+                None if isinstance(result, AssessResult | IncidentResult) else result.decision
+            )
+            if decision_id is not None:
+                decision = await store.get_item(identity.caller, decision_id)
                 if decision.kind != "decision" or decision.created_by != identity.caller.identity:
-                    raise ToolError(f"item {result.decision} is not a decision item this run wrote")
+                    raise ToolError(f"item {decision_id} is not a decision item this run wrote")
             closed = await store.close_item(
                 identity.caller, own.item_id, Resolution.DONE, result.model_dump(mode="json")
             )

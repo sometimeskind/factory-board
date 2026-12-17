@@ -9,6 +9,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from factory_board.kinds import ALERT_STAGES, StageKind
+
 # A source checkout keeps migrations/ beside the package. The image installs the package
 # into a venv, so its Dockerfile sets FACTORY_BOARD_MIGRATIONS_DIR instead.
 DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
@@ -113,10 +115,17 @@ class ServerSettings:
     metrics_port: int = 9090
     # The Alertmanager hook's own port, never the gateway's.
     hook_port: int = 9091
+    # The stage an alert-born item goes to: `assess`, or `incident` once that stage runs
+    # (homelab#3696). The default changes nothing the hook did before.
+    alert_stage: str = StageKind.ASSESS.value
 
     def __post_init__(self) -> None:
         if not _IDENTITY_NAME.fullmatch(self.operator):
             raise ConfigError("FACTORY_BOARD_OPERATOR is not a username")
+        if self.alert_stage not in ALERT_STAGES:
+            raise ConfigError(
+                f"FACTORY_BOARD_ALERT_STAGE is {' or '.join(ALERT_STAGES)}, not {self.alert_stage}"
+            )
         hashes = (
             ("FACTORY_BOARD_SESSION_TOKEN_SHA256", self.session_token_sha256),
             ("FACTORY_BOARD_NIGHTLY_TOKEN_SHA256", self.nightly_token_sha256),
@@ -196,4 +205,5 @@ class ServerSettings:
             history_gate_token_sha256=optional("FACTORY_BOARD_HISTORY_GATE_TOKEN_SHA256"),
             alertmanager_token_sha256=optional("FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256"),
             session_key=optional("FACTORY_BOARD_SESSION_KEY"),
+            alert_stage=optional("FACTORY_BOARD_ALERT_STAGE") or StageKind.ASSESS.value,
         )
