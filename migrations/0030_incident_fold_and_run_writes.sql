@@ -238,9 +238,12 @@ CREATE POLICY items_insert_no_run_stage_item ON items
                   AND held.claimed_by = current_setting('board.actor', true)
                   AND held.claim_expires > now()
             )
+            -- An open one is returned by the uniqueness rule, which comes after this check;
+            -- one that closed is the run's one.
             AND NOT EXISTS (
                 SELECT FROM items AS written
                 WHERE written.kind = 'work'
+                  AND written.closed_at IS NOT NULL
                   AND written.created_by = current_setting('board.actor', true)
                   AND written.subject_type = 'issue'
                   AND written.subject_repo = items.subject_repo

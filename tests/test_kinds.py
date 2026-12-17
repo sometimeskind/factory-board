@@ -322,7 +322,7 @@ def test_an_incident_run_writes_a_decision_or_a_session_for_the_operator() -> No
 
 
 def test_an_assess_or_an_incident_run_writes_a_work_item() -> None:
-    assert kinds.WORK_WRITERS == {"assess", "incident"}
+    assert {"assess", "incident"} == kinds.WORK_WRITERS
 
 
 PAGE = "alert:0123456789abcdef"
