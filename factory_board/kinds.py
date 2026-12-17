@@ -259,6 +259,25 @@ class IncidentOutcome(StrEnum):
     NONE = "none"
 
 
+class TimelineKind(StrEnum):
+    """An entry of an incident's timeline (migrations/0029_incident_timeline.sql)."""
+
+    # What a run found or thinks.
+    NOTE = "note"
+    # What a run did.
+    ACTION = "action"
+    # The severity a run set, and why.
+    SEVERITY = "severity"
+    # The board's: another page folded into this incident.
+    FOLD = "fold"
+    # The board's: the item closed.
+    CLOSE = "close"
+
+
+# The entries a run writes with add_timeline_entry; the others are the board's.
+RUN_TIMELINE_KINDS = frozenset({TimelineKind.NOTE, TimelineKind.ACTION, TimelineKind.SEVERITY})
+
+
 class Severity(StrEnum):
     """An incident's severity, as the run set it: one of homelab#3711's labels."""
 

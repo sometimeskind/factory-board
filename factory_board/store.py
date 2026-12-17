@@ -318,6 +318,9 @@ class Item:
     # On an `assess` or `incident` item about an alert: the factory merges the reconciler
     # matched to it, one per PR (migrations/0023_alert_leads.sql, 0028). Empty otherwise.
     alert_leads: tuple[dict[str, Any], ...] = ()
+    # On an `incident` item: its timeline, oldest first, each entry `{"at", "by", "kind",
+    # "text"}` (migrations/0029_incident_timeline.sql). Empty on every other item.
+    timeline: tuple[dict[str, Any], ...] = ()
     # On a `kubectl` item the operator ran with the gateway: the run. None otherwise.
     gateway_run: GatewayRun | None = None
     # The fact the item closes on, for the reconciler's close_for_fact. None for most.
@@ -707,6 +710,7 @@ def _item(row: DictRow) -> Item:
         waiting_on=tuple(sorted(row["waiting_on"])),
         alert_resolved_at=row["alert_resolved_at"],
         alert_leads=tuple(row["alert_leads"]),
+        timeline=tuple(row["timeline"]),
         gateway_run=_gateway_run(row.get("gateway_run")),
         closes_on=row["closes_on"],
         closed_by=row.get("closed_by"),
@@ -1388,6 +1392,16 @@ class Store:
             item = await self._fetch(conn, item_id)
         assert item is not None
         return row[0], item
+
+    async def add_timeline_entry(self, caller: Caller, item_id: str, kind: str, text: str) -> Item:
+        """Append an entry to the timeline of the open `incident` item the calling run holds,
+        and return the item as it is now. A run only, and only a `note`, an `action` or a
+        `severity` (migrations/0029_incident_timeline.sql)."""
+        async with self._as(caller) as conn:
+            await conn.execute("SELECT add_timeline_entry(%s, %s, %s)", (item_id, kind, text))
+            item = await self._fetch(conn, item_id)
+        assert item is not None
+        return item
 
     # ---- the gateway's runs ----
 
