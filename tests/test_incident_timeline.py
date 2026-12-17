@@ -46,8 +46,7 @@ EXTRA = Jsonb([{"at": "2026-01-01T08:00:00+00:00", "by": "x", "kind": "note", "t
 # Changes that remove or rewrite an entry, which not even the owner makes.
 OWNER_CHANGES: tuple[LiteralString, ...] = (
     "UPDATE items SET timeline = '[]'::jsonb WHERE id = %(id)s",
-    "UPDATE items SET timeline = jsonb_set(timeline, '{0,text}', '\"changed\"') "
-    "WHERE id = %(id)s",
+    "UPDATE items SET timeline = jsonb_set(timeline, '{0,text}', '\"y\"') WHERE id = %(id)s",
     "UPDATE items SET timeline = (timeline - 0) || %(extra)s WHERE id = %(id)s",
 )
 
