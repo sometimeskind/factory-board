@@ -228,6 +228,62 @@ def test_a_bad_alert_group_is_refused(alert: dict[str, object]) -> None:
         parse_stage_item({"kind": "assess", "alert": alert})
 
 
+# --- Assess: a bug seen in passing (homelab#3987) ----------------------------------------
+
+BUG_SEEN: dict[str, object] = {
+    "item": "abcdefgh",
+    "stage": "work",
+    "subject": "issue example/repo#101",
+    "kind": "bug-seen",
+    "where": "example/repo: scripts/count_widgets.py",
+    "cost": "minutes",
+    "why": "it counts each widget twice",
+}
+
+
+def test_an_assess_item_about_a_bug_seen_names_the_entry_and_no_subject() -> None:
+    fields = {"kind": "assess", "issue": None, "pr": None, "bug_seen": BUG_SEEN, "note": None}
+    parsed = parse_stage_item(fields)
+    assert isinstance(parsed, Assess) and parsed.bug_seen is not None
+    assert (parsed.bug_seen.item, parsed.bug_seen.stage) == ("abcdefgh", "work")
+    assert parsed.model_dump(mode="json") == fields
+    # An item that had only a key has no subject to name.
+    keyed = parse_stage_item({"kind": "assess", "bug_seen": BUG_SEEN | {"subject": None}})
+    assert isinstance(keyed, Assess) and keyed.bug_seen is not None
+    assert keyed.bug_seen.subject is None
+    # The board keys it; there is no subject to write it under.
+    with pytest.raises(ValueError, match="no subject"):
+        _ = parsed.subject
+
+
+@pytest.mark.parametrize("other", [{"issue": TICKET}, {"pr": ON_PR}, {"alert": ALERT}])
+def test_an_assess_item_about_a_bug_seen_has_no_other_subject(other: dict[str, object]) -> None:
+    with pytest.raises(ValidationError, match="exactly one of"):
+        parse_stage_item({"kind": "assess", "bug_seen": BUG_SEEN, **other})
+
+
+@pytest.mark.parametrize(
+    "bug_seen",
+    [
+        BUG_SEEN | {"kind": "slow"},
+        BUG_SEEN | {"item": "ABCDEFGH"},
+        BUG_SEEN | {"stage": "operator"},
+        BUG_SEEN | {"where": "x" * 201},
+        BUG_SEEN | {"why": "two\nlines"},
+        BUG_SEEN | {"cost": "hours"},
+        {key: value for key, value in BUG_SEEN.items() if key != "where"},
+        BUG_SEEN | {"fix": "count once"},
+    ],
+)
+def test_a_bad_bug_seen_is_refused(bug_seen: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        parse_stage_item({"kind": "assess", "bug_seen": bug_seen})
+
+
+def test_bug_seen_is_a_reason_of_its_own() -> None:
+    assert kinds.AssessReason("bug-seen") is kinds.AssessReason.BUG_SEEN
+
+
 # --- Each kind: its model, its command, its machine ------------------------------------
 
 

@@ -130,6 +130,9 @@ class AssessReason(StrEnum):
     ORPHANED = "orphaned"
     # The reconciler: a sub-issue of this (parent) issue closed.
     SUB_ISSUE_CLOSED = "sub-issue-closed"
+    # The board: a stage's close reported a bug outside its task, on an item about the entry
+    # (homelab#3987). The board's alone to write.
+    BUG_SEEN = "bug-seen"
 
 
 class ContinuationCause(StrEnum):
@@ -856,6 +859,52 @@ def closes_on_refusal(item: OperatorItem, closes_on: ClosesOn) -> str | None:
     return None
 
 
+# --- Friction --------------------------------------------------------------------------
+# What a run says cost it, on every stage's close (homelab#3579). Here, ahead of the stage
+# kinds, because an `assess` item about a bug seen in passing carries one entry.
+
+# Why a run wanted a capability, or why something cost it. One line, shorter than other prose.
+Why = Annotated[str, StringConstraints(min_length=1, max_length=300), AfterValidator(_one_line)]
+
+
+class FrictionKind(StrEnum):
+    # A check, build or command that cost much of the run.
+    SLOW = "slow"
+    # A doc, comment, name or error message that sent the run the wrong way.
+    MISLEADING = "misleading"
+    # A check that failed and passed with no change.
+    FLAKY = "flaky"
+    # A step done by hand that a script should do.
+    TOIL = "toil"
+    # A bug outside the item's task.
+    BUG_SEEN = "bug-seen"
+
+
+class FrictionCost(StrEnum):
+    # The run lost time to it.
+    MINUTES = "minutes"
+    # The run went the wrong way and had to come back.
+    WRONG_TURN = "wrong-turn"
+
+
+# Where a run hit friction: a pointer (repo and path, a check or workflow name, a script, a
+# command), never a quote. One line.
+FrictionWhere = Annotated[
+    str, StringConstraints(min_length=1, max_length=200), AfterValidator(_one_line)
+]
+
+
+class Friction(_Model):
+    """One thing in the code or the tooling that cost a run (homelab#3579): not a
+    capability it lacked (that is `Want`), and not the item's own task. The board stores
+    it; the operator and the retro stage read the count over many runs."""
+
+    kind: FrictionKind
+    where: FrictionWhere
+    cost: FrictionCost
+    why: Why
+
+
 # --- Stage kinds -----------------------------------------------------------------------
 # A stage item carries its inputs and no command: nothing here is rendered for the operator.
 
@@ -909,32 +958,59 @@ class AlertLead(_Model):
     namespaces: list[LabelValue] = Field(min_length=1, max_length=20)
 
 
+class BugSeen(_Model):
+    """A bug a stage's run saw outside its task (homelab#3987): one `bug-seen` entry of the
+    `friction` on its close, with the item it held. When that item closes as done, the board
+    writes an `assess` item about each such entry (migrations/0027_bug_seen_wake.sql), and
+    assess files the issue or closes `none`."""
+
+    # The item the run held, closed now.
+    item: ItemRef
+    # The stage that ran it.
+    stage: StageKind
+    # That item's subject as the board labels it (`issue <repo>#<n>`); None for an item that
+    # has only a key.
+    subject: Prose | None = None
+    # The entry itself.
+    kind: Literal["bug-seen"] = "bug-seen"
+    where: FrictionWhere
+    cost: FrictionCost
+    why: Why
+
+
 class Assess(_Model):
-    """An issue to assess, a PR or an alert group: the board writes one on a PR whose
-    deploy check found the change unhealthy when the PR references no issue, and assess
-    files the issue; the Alertmanager hook writes one on a paging alert group. Exactly one
-    of `issue`, `pr` and `alert` is set, and the others are None."""
+    """An issue to assess, a PR, an alert group or a bug seen in passing: the board writes
+    one on a PR whose deploy check found the change unhealthy when the PR references no
+    issue, and assess files the issue; the Alertmanager hook writes one on a paging alert
+    group; the board writes one for each `bug-seen` entry of a stage's close. Exactly one of
+    `issue`, `pr`, `alert` and `bug_seen` is set, and the others are None."""
 
     kind: Literal["assess"] = "assess"
     issue: Ticket | None = None
     pr: PullRequest | None = None
     # Left out of the fields when None, so an item on an issue or a PR reads as before.
     alert: AlertGroup | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Left out of the fields when None, like `alert`. An item about a bug seen has no subject:
+    # its key names it.
+    bug_seen: BugSeen | None = Field(default=None, exclude_if=lambda value: value is None)
     # On a dated item: what to check once the date is reached.
     note: Prose | None = None
 
     @model_validator(mode="after")
     def _one_subject(self) -> Self:
-        named = [one for one in (self.issue, self.pr, self.alert) if one is not None]
+        subjects = (self.issue, self.pr, self.alert, self.bug_seen)
+        named = [one for one in subjects if one is not None]
         if len(named) != 1:
             raise ValueError(
-                "an assess item is about an issue, a PR or an alert: set exactly one of "
-                "issue, pr and alert"
+                "an assess item is about an issue, a PR, an alert or a bug seen in passing: "
+                "set exactly one of issue, pr and alert, or bug_seen alone"
             )
         return self
 
     @property
     def subject(self) -> Subject:
+        if self.bug_seen is not None:
+            raise ValueError("an assess item about a bug seen has no subject: its key names it")
         if self.alert is not None:
             return Subject(type=SubjectType.ALERT, ref=self.alert.ref)
         if self.pr is not None:
@@ -1068,10 +1144,6 @@ class WantEffect(StrEnum):
     SLOWER = "slower"
 
 
-# Why a run wanted a capability. One line, shorter than other prose.
-Why = Annotated[str, StringConstraints(min_length=1, max_length=300), AfterValidator(_one_line)]
-
-
 class Want(_Model):
     """One capability a run did not have and would have used. It grants nothing: the
     operator reads the count over many runs and decides what a role gets."""
@@ -1089,44 +1161,6 @@ def _wants_differ(wanted: tuple[Want, ...]) -> tuple[Want, ...]:
 
 # On every stage's close: at most five, each capability once.
 Wanted = Annotated[tuple[Want, ...], Field(default=(), max_length=5), AfterValidator(_wants_differ)]
-
-
-class FrictionKind(StrEnum):
-    # A check, build or command that cost much of the run.
-    SLOW = "slow"
-    # A doc, comment, name or error message that sent the run the wrong way.
-    MISLEADING = "misleading"
-    # A check that failed and passed with no change.
-    FLAKY = "flaky"
-    # A step done by hand that a script should do.
-    TOIL = "toil"
-    # A bug outside the item's task.
-    BUG_SEEN = "bug-seen"
-
-
-class FrictionCost(StrEnum):
-    # The run lost time to it.
-    MINUTES = "minutes"
-    # The run went the wrong way and had to come back.
-    WRONG_TURN = "wrong-turn"
-
-
-# Where a run hit friction: a pointer (repo and path, a check or workflow name, a script, a
-# command), never a quote. One line.
-FrictionWhere = Annotated[
-    str, StringConstraints(min_length=1, max_length=200), AfterValidator(_one_line)
-]
-
-
-class Friction(_Model):
-    """One thing in the code or the tooling that cost a run (homelab#3579): not a
-    capability it lacked (that is `Want`), and not the item's own task. The board stores
-    it; the operator and the retro stage read the count over many runs."""
-
-    kind: FrictionKind
-    where: FrictionWhere
-    cost: FrictionCost
-    why: Why
 
 
 # On every stage's close: at most five.
