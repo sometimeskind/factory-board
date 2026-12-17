@@ -537,6 +537,9 @@ A stage's run has four tools, and none takes an item's ID: the token says which 
 run holds.
 
 - `my_item` reads that item, as `get_item` shows it. A run reads no other item.
+- `add_timeline_entry(text, kind)`, an `incident` run's only, adds a `note`, an `action` or
+  a `severity` to the timeline of the item it holds ([The incident
+  stage](#the-incident-stage)).
 - Every stage's result takes an optional `wanted`: at most five entries, each a
   `capability` off a fixed list (`Capability` in `factory_board/kinds.py`: `metrics`,
   `library-docs`, `web`, `run-code`, `render`, `cluster`, `music`, `other-repos`,
@@ -771,7 +774,8 @@ never the gateway's port. On the MCP's port the path is 404.
 - **Resolved.** An open item under the key, `assess` or `incident`, that no run holds is closed as `superseded` with
   the result `{"cause": "alert-resolved"}`. On an item a run holds nothing is closed: the
   time is recorded once in `alert_resolved_at`, which `my_item` and `get_item` show as
-  `resolved_at`, and the run finishes. Both are `alert_resolved(key)`, a function that runs
+  `resolved_at` (on an `incident` item, with a timeline entry), and the run finishes.
+  Both are `alert_resolved(key)`, a function that runs
   as the owner and checks that its caller is `process:alertmanager`.
 - In the database, `items_insert_alertmanager_alert_only` holds `process:alertmanager` to
   inserting such an item: an `assess` or an `incident` item about an alert, under its own
@@ -802,6 +806,21 @@ pauses it either.
 - **The resolve** works on it as on an `assess` item: closed as `superseded` while no run
   holds it, `resolved_at` on `my_item` while one does.
 - **Leads** are recorded on it as on an `assess` item ([Leads on a page](#leads-on-a-page)).
+- **The timeline** is the incident's record, so each run reads what the runs before it did
+  (`migrations/0029_incident_timeline.sql`). It is an append-only list of entries, oldest
+  first, each `{"at", "by", "kind", "text"}`: the time, the writer's identity (`run:<id>`
+  or `process:<name>`), a kind and one line of at most 500 characters. `my_item`, `get_item`
+  and `list_pipeline_items` show it as `timeline` on an `incident` item.
+  - The run that holds the item adds a `note`, an `action` or a `severity` with
+    `add_timeline_entry(text, kind)`, while its claim runs.
+  - The board adds the rest itself: a `close` entry however the item closes (the run's
+    outcome, severity and summary, or the cause of a `superseded` close, written by
+    whoever closed it), and a `note` by `process:alertmanager` the first time the group
+    resolves while a run holds the item. `fold` entries are the board's too.
+  - In the database no tier has a grant on the column: `add_timeline_entry(item, kind,
+    text)` writes it, as the owner, and checks that its caller is the run holding the open
+    `incident` item. A trigger refuses any change that removes or rewrites an entry, the
+    owner's included, and `items_timeline_list` keeps every other kind's timeline empty.
 - **A run** on it writes a `decision` or a `session` for the operator, urgent as the item is,
   and closes with the incident result ([A run's tools](#a-runs-tools)): `resolved`,
   `handed-off` or `none`, a `summary` and the `severity` it set.

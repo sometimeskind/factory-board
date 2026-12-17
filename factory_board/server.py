@@ -35,6 +35,7 @@ from factory_board.kinds import (
     NOT_PLANNED,
     RUN_CREATES,
     RUN_RELEASES,
+    RUN_TIMELINE_KINDS,
     STAGE_RESULTS,
     AlertLead,
     Assess,
@@ -72,6 +73,7 @@ from factory_board.kinds import (
     SubjectType,
     Ticket,
     TickStatus,
+    TimelineKind,
     WorkResult,
     closes_on_refusal,
     parse_operator_item,
@@ -156,9 +158,12 @@ when the issue is ready for one PR, urgent when the assess item is. Its close sa
 decided: work, operator, wait (the board then writes the issue's next assess item for the
 date the close names), close, plan or none.
 
-An incident run works a page. It writes a decision or a session item for the operator, and
-closes as resolved, handed-off or none with the severity it set (P0 to P3). Nothing it does
-pauses the factory.
+An incident run works a page. It reads the incident's timeline (my_item shows it under
+`timeline`, oldest first) and adds to it with add_timeline_entry: a note, an action or a
+severity. The timeline is append-only; the board writes its close entry, and a note when the
+alert group resolves while a run holds the page. The run writes a decision or a session item
+for the operator, and closes as resolved, handed-off or none with the severity it set (P0 to
+P3). Nothing it does pauses the factory.
 
 The operator can pause the factory (pause, with a reason) and lift the pause (resume). The
 reconciler pauses it too, when a check of its own trips; only the operator lifts a pause.
@@ -439,6 +444,9 @@ def view(
         if item.alert_leads:
             # The factory merges the reconciler matched to the page: leads, not causes.
             out["leads"] = list(item.alert_leads)
+        if item.kind == StageKind.INCIDENT.value:
+            # What the runs on the page and the board recorded, oldest first.
+            out["timeline"] = list(item.timeline)
     else:
         parsed, rendered = shown
         out |= {
@@ -1815,7 +1823,8 @@ def build_server(
         operator's replies on it, and the runs that claimed it. On an assess or an incident
         item about an alert, `resolved_at` says when the alert group resolved while the run
         held it, and `leads` lists the factory merges that deployed to its namespace shortly
-        before it paged: leads to check, not causes."""
+        before it paged: leads to check, not causes. An incident item shows its `timeline`,
+        oldest first: each entry's time, writer, kind and text."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             held = _own(identity).item_id
@@ -1827,6 +1836,42 @@ def build_server(
             )
 
         return await call("my_item", RUN, run)
+
+    async def add_timeline_entry(
+        text: Annotated[Prose, Field(description="one line, at most 500 characters")],
+        kind: Annotated[
+            TimelineKind,
+            Field(description="note (what you found), action (what you did) or severity"),
+        ],
+    ) -> dict[str, Any]:
+        """Add an entry to the timeline of the incident item this run holds: a note, an
+        action or a severity. The timeline is append-only and in order: an entry is never
+        changed or taken away. The board writes the fold and close entries itself, and a
+        note when the alert group resolves while the run holds the page. my_item shows the
+        entries under `timeline`. An incident run only."""
+
+        async def run(identity: Identity) -> dict[str, Any]:
+            own = _own(identity)
+            if own.stage != StageKind.INCIDENT.value:
+                raise ToolError(
+                    f"add_timeline_entry is an incident run's tool, not a {own.stage} run's"
+                )
+            if kind not in RUN_TIMELINE_KINDS:
+                raise ToolError(
+                    f"a run's entry is a note, an action or a severity: {kind.value} entries "
+                    "are the board's"
+                )
+            item = await store.add_timeline_entry(identity.caller, own.item_id, kind.value, text)
+            record("timeline", item, identity)
+            return {
+                "status": "added",
+                "confirmation": _confirmation(item),
+                "timeline": list(item.timeline),
+            }
+
+        return await call("add_timeline_entry", RUN, run)
+
+    add_timeline_entry.__doc__ = f"{add_timeline_entry.__doc__}\n\n{CONTENT_RULE}"
 
     async def close_my_item(result: StageResult) -> dict[str, Any]:
         """Close the item this run holds, with its stage's result fields. It is the run's
@@ -1971,6 +2016,7 @@ def build_server(
         (report_run, write),
         (factory_history, read_only),
         (my_item, read_only),
+        (add_timeline_entry, write),
         (my_issue_items, read_only),
         (write_work_item, write),
         (close_my_item, final),
