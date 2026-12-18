@@ -55,6 +55,7 @@ renders each one's command and picks its machine, except where the writer picks:
 | `factory_board/store.py` | The store: items, their edges and replies, read and written as the caller's tier |
 | `factory_board/hook.py` | The Alertmanager hook, on a port of its own ([The Alertmanager hook](#the-alertmanager-hook)) |
 | `factory_board/web.py`, `factory_board/templates/` | The overview page and its browser sign-in ([The overview page](#the-overview-page)) |
+| `factory_board/matrix.py` | A Matrix client that acts as the bot `@factory` ([Matrix](#matrix)). Nothing calls it yet |
 | `migrations/` | Numbered SQL migrations, shipped in the image ([rules](migrations/README.md)) |
 | `dev/roles.sql` | The five roles, for a throwaway database. Not a migration and not in the image |
 | `tests/` | Tests against a real Postgres |
@@ -1012,9 +1013,33 @@ wake assess.
 | `FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256` | The SHA-256 of Alertmanager's token, for the hook only. Unset, the hook refuses every request. The seven hashes must differ, and none may be the hash of an empty token |
 | `FACTORY_BOARD_ALERT_STAGE` | The stage an alert-born item goes to: `assess` (the default) or `incident` ([The incident stage](#the-incident-stage)). Anything else is refused at start-up |
 | `FACTORY_BOARD_SESSION_KEY` | The HMAC key of the overview page's cookies, at least 32 characters. Unset, every page path is 404 ([The overview page](#the-overview-page)) |
+| `FACTORY_BOARD_MATRIX_URL` | Synapse's base URL, `http` or `https` ([Matrix](#matrix)) |
+| `FACTORY_BOARD_MATRIX_USER_ID` | The bot's Matrix ID, `@factory:<server>` |
+| `FACTORY_BOARD_MATRIX_TOKEN_FILE` | A file that holds the bot's application-service token, read once at start-up. The three Matrix settings are all set or none: a partial set, or a token file that is empty or can't be read, is refused at start-up. Unset, the board has no Matrix client |
 
 `python -m factory_board migrate` applies the pending migrations and exits. A command asks
 only for the URL it needs, and fails by name when that one is missing.
+
+### Matrix
+
+`factory_board/matrix.py` acts in Matrix as the board's bot, `@factory`, an application
+service's user (homelab#4066, the first part of homelab#4063). Every request sends the
+service's token as the bearer and `user_id=<the bot's ID>` in the query: there is no login
+and no device.
+
+- `create_room(name, space)`: a private room (`private_chat`) with that name that invites the
+  operator, and with an `m.space.parent` state event in its initial state when a Space is
+  given.
+- `add_to_space(space, room)`: the `m.space.child` state event on the Space.
+- `send(room, txn_id, text)`: a plain message, a `PUT` under the caller's transaction ID, so
+  a retried send stays one message.
+- `whoami()`: the user ID Synapse takes the calls for.
+
+The operator it invites is `@<FACTORY_BOARD_OPERATOR>:<the bot's server>`: Synapse takes a
+user's localpart from the Pocket ID username, so there is no setting for it. The calls sit
+behind the `Matrix` protocol, so a caller's tests can hand it a double. The caller owns the
+httpx client the calls go through. Nothing calls the client yet, and `serve` starts nothing
+for it.
 
 ## Development
 

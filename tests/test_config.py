@@ -260,3 +260,104 @@ def test_the_reconciler_token_alone_is_enough_and_blank_is_unset() -> None:
     assert settings.nightly_token_sha256 is None
     blank = ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_RECONCILER_TOKEN_SHA256": "  "})
     assert blank.reconciler_token_sha256 is None
+
+
+MATRIX_TOKEN = "as-token-for-tests"
+
+
+def matrix_env(token_file: Path) -> dict[str, str]:
+    """The three Matrix settings, the token in `token_file`."""
+    return {
+        "FACTORY_BOARD_MATRIX_URL": "http://synapse.example.test",
+        "FACTORY_BOARD_MATRIX_USER_ID": "@factory:example.test",
+        "FACTORY_BOARD_MATRIX_TOKEN_FILE": str(token_file),
+    }
+
+
+@pytest.fixture
+def token_file(tmp_path: Path) -> Path:
+    path = tmp_path / "as_token"
+    path.write_text(f"  {MATRIX_TOKEN}\n")
+    return path
+
+
+def test_without_the_matrix_settings_there_is_no_matrix_part() -> None:
+    settings = ServerSettings.from_env(SERVER_ENV)
+    assert settings.matrix is None
+    assert settings.matrix_operator() is None
+    blank = {name: "  " for name in matrix_env(Path("unused"))}
+    assert ServerSettings.from_env(SERVER_ENV | blank).matrix is None
+
+
+def test_the_matrix_settings_are_read(token_file: Path) -> None:
+    env = matrix_env(token_file) | {"FACTORY_BOARD_MATRIX_URL": " http://synapse.example.test/ "}
+    settings = ServerSettings.from_env(SERVER_ENV | env)
+    assert settings.matrix is not None
+    assert settings.matrix.url == "http://synapse.example.test"
+    assert settings.matrix.user_id == "@factory:example.test"
+    # Read once, from the file, without the whitespace around it.
+    assert settings.matrix.token == MATRIX_TOKEN
+    assert settings.matrix.server_name == "example.test"
+    # The operator's Pocket ID username, on the bot's server: no fourth setting.
+    assert settings.matrix_operator() == "@olive:example.test"
+    # The token is read at start and kept: the file can go.
+    token_file.unlink()
+    assert settings.matrix.token == MATRIX_TOKEN
+    assert MATRIX_TOKEN not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    "present",
+    [
+        ("FACTORY_BOARD_MATRIX_URL",),
+        ("FACTORY_BOARD_MATRIX_USER_ID",),
+        ("FACTORY_BOARD_MATRIX_TOKEN_FILE",),
+        ("FACTORY_BOARD_MATRIX_URL", "FACTORY_BOARD_MATRIX_USER_ID"),
+        ("FACTORY_BOARD_MATRIX_URL", "FACTORY_BOARD_MATRIX_TOKEN_FILE"),
+        ("FACTORY_BOARD_MATRIX_USER_ID", "FACTORY_BOARD_MATRIX_TOKEN_FILE"),
+    ],
+)
+def test_a_partial_set_of_matrix_settings_is_refused(
+    token_file: Path, present: tuple[str, ...]
+) -> None:
+    full = matrix_env(token_file)
+    partial = {name: full[name] for name in present}
+    with pytest.raises(ConfigError, match="the Matrix settings are all three or none"):
+        ServerSettings.from_env(SERVER_ENV | partial)
+    blanked = full | {name: " " for name in full if name not in present}
+    with pytest.raises(ConfigError, match="the Matrix settings are all three or none"):
+        ServerSettings.from_env(SERVER_ENV | blanked)
+
+
+@pytest.mark.parametrize("content", ["", " \n", "\n\n"])
+def test_an_empty_token_file_is_refused(token_file: Path, content: str) -> None:
+    token_file.write_text(content)
+    with pytest.raises(ConfigError, match=r"^FACTORY_BOARD_MATRIX_TOKEN_FILE holds an empty"):
+        ServerSettings.from_env(SERVER_ENV | matrix_env(token_file))
+
+
+def test_an_unreadable_token_file_is_refused(tmp_path: Path) -> None:
+    for path in (tmp_path / "missing", tmp_path):
+        with pytest.raises(ConfigError, match=r"^FACTORY_BOARD_MATRIX_TOKEN_FILE could not be"):
+            ServerSettings.from_env(SERVER_ENV | matrix_env(path))
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"\xff\xfe\xfa")
+    with pytest.raises(ConfigError, match="could not be read"):
+        ServerSettings.from_env(SERVER_ENV | matrix_env(binary))
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("FACTORY_BOARD_MATRIX_URL", "synapse.example.test", "MATRIX_URL is not an http"),
+        ("FACTORY_BOARD_MATRIX_URL", "ftp://synapse.example.test", "MATRIX_URL is not an http"),
+        ("FACTORY_BOARD_MATRIX_USER_ID", "factory:example.test", "not a Matrix user ID"),
+        ("FACTORY_BOARD_MATRIX_USER_ID", "@factory", "not a Matrix user ID"),
+        ("FACTORY_BOARD_MATRIX_USER_ID", "@Factory:example.test", "not a Matrix user ID"),
+    ],
+)
+def test_an_unusable_matrix_setting_is_refused(
+    token_file: Path, name: str, value: str, message: str
+) -> None:
+    with pytest.raises(ConfigError, match=message):
+        ServerSettings.from_env(SERVER_ENV | matrix_env(token_file) | {name: value})
