@@ -1,0 +1,226 @@
+"""The Matrix client: each call's method, path, bearer, `user_id` and body.
+
+Synapse is an httpx.MockTransport that records each request. Every token, ID and name here
+is invented.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from test_config import SERVER_ENV
+
+from factory_board.config import MatrixSettings, ServerSettings
+from factory_board.matrix import Matrix, MatrixClient, MatrixError, client_for
+
+TOKEN = "as-token-for-tests"
+BOT = "@factory:example.test"
+SETTINGS = MatrixSettings(url="http://synapse.example.test", user_id=BOT, token=TOKEN)
+INVITEE = "@olive:example.test"
+ROOM = "!room:example.test"
+SPACE = "!space:example.test"
+API = "/_matrix/client/v3"
+# The IDs as one path segment each, their `!` and `:` percent-encoded.
+ROOM_SEGMENT = "%21room%3Aexample.test"
+SPACE_SEGMENT = "%21space%3Aexample.test"
+
+
+@dataclass
+class Synapse:
+    """A stand-in for Synapse: it records each request and answers `status` with `body`."""
+
+    status: int = 200
+    body: Any = None
+    requests: list[httpx.Request] = field(default_factory=list[httpx.Request])
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if isinstance(self.body, bytes):
+            return httpx.Response(self.status, content=self.body)
+        return httpx.Response(self.status, json=self.body)
+
+    def only(self) -> httpx.Request:
+        assert len(self.requests) == 1
+        return self.requests[0]
+
+
+@pytest.fixture
+def synapse() -> Synapse:
+    return Synapse()
+
+
+@pytest.fixture
+async def matrix(synapse: Synapse) -> AsyncIterator[MatrixClient]:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(synapse)) as http:
+        yield MatrixClient(http, SETTINGS, INVITEE)
+
+
+def assert_as_bot(request: httpx.Request) -> None:
+    """Every call goes to the configured Synapse, with the bot's token and the bot named."""
+    assert request.url.scheme == "http"
+    assert request.url.host == "synapse.example.test"
+    assert request.headers["authorization"] == f"Bearer {TOKEN}"
+    assert request.url.params.get_list("user_id") == [BOT]
+
+
+def raw_path(request: httpx.Request) -> str:
+    """The path as it went on the wire, still percent-encoded."""
+    return request.url.raw_path.decode().partition("?")[0]
+
+
+def body(request: httpx.Request) -> Any:
+    return json.loads(request.content) if request.content else None
+
+
+async def test_whoami(matrix: MatrixClient, synapse: Synapse) -> None:
+    synapse.body = {"user_id": BOT}
+    assert await matrix.whoami() == BOT
+    request = synapse.only()
+    assert_as_bot(request)
+    assert request.method == "GET"
+    assert raw_path(request) == f"{API}/account/whoami"
+    assert body(request) is None
+
+
+async def test_create_room_invites_the_operator(matrix: MatrixClient, synapse: Synapse) -> None:
+    synapse.body = {"room_id": ROOM}
+    assert await matrix.create_room("An incident") == ROOM
+    request = synapse.only()
+    assert_as_bot(request)
+    assert request.method == "POST"
+    assert raw_path(request) == f"{API}/createRoom"
+    assert body(request) == {
+        "name": "An incident",
+        "preset": "private_chat",
+        "visibility": "private",
+        "invite": [INVITEE],
+    }
+
+
+async def test_create_room_in_a_space(matrix: MatrixClient, synapse: Synapse) -> None:
+    synapse.body = {"room_id": ROOM}
+    assert await matrix.create_room("An incident", space=SPACE) == ROOM
+    request = synapse.only()
+    assert_as_bot(request)
+    assert request.method == "POST"
+    assert raw_path(request) == f"{API}/createRoom"
+    assert body(request) == {
+        "name": "An incident",
+        "preset": "private_chat",
+        "visibility": "private",
+        "invite": [INVITEE],
+        "initial_state": [
+            {
+                "type": "m.space.parent",
+                "state_key": SPACE,
+                "content": {"via": ["example.test"], "canonical": True},
+            }
+        ],
+    }
+
+
+async def test_add_to_space(matrix: MatrixClient, synapse: Synapse) -> None:
+    synapse.body = {"event_id": "$child"}
+    assert await matrix.add_to_space(SPACE, ROOM) == "$child"
+    request = synapse.only()
+    assert_as_bot(request)
+    assert request.method == "PUT"
+    assert raw_path(request) == f"{API}/rooms/{SPACE_SEGMENT}/state/m.space.child/{ROOM_SEGMENT}"
+    assert request.url.path == f"{API}/rooms/{SPACE}/state/m.space.child/{ROOM}"
+    assert body(request) == {"via": ["example.test"]}
+
+
+async def test_send_puts_under_the_caller_s_transaction_id(
+    matrix: MatrixClient, synapse: Synapse
+) -> None:
+    synapse.body = {"event_id": "$message"}
+    assert await matrix.send(ROOM, "txn-1", "The page fired.") == "$message"
+    # A retry with the same transaction ID is the same request: Synapse keeps one message.
+    assert await matrix.send(ROOM, "txn-1", "The page fired.") == "$message"
+    first, again = synapse.requests
+    for request in (first, again):
+        assert_as_bot(request)
+        assert request.method == "PUT"
+        assert raw_path(request) == f"{API}/rooms/{ROOM_SEGMENT}/send/m.room.message/txn-1"
+        assert body(request) == {"msgtype": "m.text", "body": "The page fired."}
+
+
+async def test_send_needs_a_transaction_id(matrix: MatrixClient, synapse: Synapse) -> None:
+    with pytest.raises(ValueError, match="transaction ID"):
+        await matrix.send(ROOM, "", "The page fired.")
+    assert synapse.requests == []
+
+
+async def test_a_refusal_is_an_error_without_the_token(
+    matrix: MatrixClient, synapse: Synapse
+) -> None:
+    synapse.status = 403
+    synapse.body = {"errcode": "M_FORBIDDEN", "error": "not allowed"}
+    with pytest.raises(MatrixError, match=r"^send: Synapse answered 403 M_FORBIDDEN$") as raised:
+        await matrix.send(ROOM, "txn-1", "The page fired.")
+    assert TOKEN not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "message"),
+    [
+        (500, b"oops", "^whoami: Synapse answered 500$"),
+        (200, b"not json", "^whoami: Synapse's answer is not a JSON object$"),
+        (200, [BOT], "^whoami: Synapse's answer is not a JSON object$"),
+        (200, {"user": BOT}, "^whoami: Synapse's answer has no user_id$"),
+    ],
+)
+async def test_an_unreadable_answer_is_an_error(
+    matrix: MatrixClient, synapse: Synapse, status: int, answer: Any, message: str
+) -> None:
+    synapse.status = status
+    synapse.body = answer
+    with pytest.raises(MatrixError, match=message):
+        await matrix.whoami()
+
+
+async def test_synapse_out_of_reach_is_an_error() -> None:
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unreachable)) as http:
+        matrix = MatrixClient(http, SETTINGS, INVITEE)
+        with pytest.raises(MatrixError, match=r"^whoami: Synapse could not be reached$"):
+            await matrix.whoami()
+
+
+async def test_the_board_s_client_comes_from_its_settings(tmp_path: Path) -> None:
+    token_file = tmp_path / "as_token"
+    token_file.write_text(f"{TOKEN}\n")
+    settings = ServerSettings.from_env(
+        SERVER_ENV
+        | {
+            "FACTORY_BOARD_MATRIX_URL": "http://synapse.example.test/",
+            "FACTORY_BOARD_MATRIX_USER_ID": BOT,
+            "FACTORY_BOARD_MATRIX_TOKEN_FILE": str(token_file),
+        }
+    )
+    synapse = Synapse(body={"room_id": ROOM})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(synapse)) as http:
+        client = client_for(settings, http)
+        assert client is not None
+        # The operator is the Pocket ID username on the bot's server.
+        assert client.invitee == "@olive:example.test"
+        # Callers hold the protocol, so their tests can hand them a double.
+        matrix: Matrix = client
+        assert await matrix.create_room("An incident") == ROOM
+    request = synapse.only()
+    assert_as_bot(request)
+    assert raw_path(request) == f"{API}/createRoom"
+
+
+async def test_without_the_settings_the_board_has_no_client() -> None:
+    settings = ServerSettings.from_env(SERVER_ENV)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(Synapse())) as http:
+        assert client_for(settings, http) is None

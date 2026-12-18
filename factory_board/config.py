@@ -6,7 +6,7 @@ import hashlib
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from factory_board.kinds import ALERT_STAGES, StageKind
@@ -69,6 +69,68 @@ CLAUDE_REDIRECT = "https://claude.ai/api/mcp/auth_callback"
 # The overview page's session key signs its cookies: a short one is guessable.
 MIN_SESSION_KEY_LENGTH = 32
 
+MATRIX_URL_VAR = "FACTORY_BOARD_MATRIX_URL"
+MATRIX_USER_ID_VAR = "FACTORY_BOARD_MATRIX_USER_ID"
+MATRIX_TOKEN_FILE_VAR = "FACTORY_BOARD_MATRIX_TOKEN_FILE"
+MATRIX_VARS = (MATRIX_URL_VAR, MATRIX_USER_ID_VAR, MATRIX_TOKEN_FILE_VAR)
+# A Matrix user ID: `@<localpart>:<server name>`. The server name may carry a port.
+_MATRIX_USER_ID = re.compile(r"@(?P<localpart>[a-z0-9._=/+-]+):(?P<server>[A-Za-z0-9.:\[\]-]+)")
+_HTTP_URL = re.compile(r"https?://[^\s/?#]+(/[^\s?#]*)?")
+
+
+@dataclass(frozen=True)
+class MatrixSettings:
+    """How the board reaches Synapse as its bot (factory_board/matrix.py).
+
+    The token is the bot's application-service token: every request sends it as the bearer
+    with `user_id` set to `user_id`, and there is no login. It is read once, from a file.
+    """
+
+    url: str
+    user_id: str
+    token: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if not _HTTP_URL.fullmatch(self.url):
+            raise ConfigError(f"{MATRIX_URL_VAR} is not an http(s) URL")
+        if not _MATRIX_USER_ID.fullmatch(self.user_id):
+            raise ConfigError(f"{MATRIX_USER_ID_VAR} is not a Matrix user ID")
+        if not self.token:
+            raise ConfigError(f"{MATRIX_TOKEN_FILE_VAR} holds an empty token")
+
+    @property
+    def server_name(self) -> str:
+        """The bot's server, the part of its user ID after the first colon."""
+        return self.user_id.partition(":")[2]
+
+    def user_on_server(self, localpart: str) -> str:
+        """The Matrix ID of `localpart` on the bot's server."""
+        return f"@{localpart}:{self.server_name}"
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> MatrixSettings | None:
+        """All three settings, or None when none is set. A partial set is refused."""
+        values = {name: env.get(name, "").strip() for name in MATRIX_VARS}
+        missing = [name for name, value in values.items() if not value]
+        if len(missing) == len(MATRIX_VARS):
+            return None
+        if missing:
+            raise ConfigError(
+                f"{', '.join(missing)} not set: the Matrix settings are all three or none"
+            )
+        path = Path(values[MATRIX_TOKEN_FILE_VAR])
+        try:
+            token = path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            raise ConfigError(f"{MATRIX_TOKEN_FILE_VAR} could not be read") from None
+        if not token:
+            raise ConfigError(f"{MATRIX_TOKEN_FILE_VAR} holds an empty token")
+        return cls(
+            url=values[MATRIX_URL_VAR].rstrip("/"),
+            user_id=values[MATRIX_USER_ID_VAR],
+            token=token,
+        )
+
 
 @dataclass(frozen=True)
 class ServerSettings:
@@ -118,6 +180,9 @@ class ServerSettings:
     # The stage an alert-born item goes to: `assess`, or `incident` once that stage runs
     # (homelab#3696). The default changes nothing the hook did before.
     alert_stage: str = StageKind.ASSESS.value
+    # How the board acts as its Matrix bot (homelab#4066). None while the three
+    # FACTORY_BOARD_MATRIX_* settings are unset: the board then has no Matrix client.
+    matrix: MatrixSettings | None = None
 
     def __post_init__(self) -> None:
         if not _IDENTITY_NAME.fullmatch(self.operator):
@@ -206,4 +271,13 @@ class ServerSettings:
             alertmanager_token_sha256=optional("FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256"),
             session_key=optional("FACTORY_BOARD_SESSION_KEY"),
             alert_stage=optional("FACTORY_BOARD_ALERT_STAGE") or StageKind.ASSESS.value,
+            matrix=MatrixSettings.from_env(env),
         )
+
+    def matrix_operator(self) -> str | None:
+        """The operator's Matrix ID, which the bot invites: Synapse takes a user's localpart
+        from the Pocket ID username, so it is the operator's on the bot's server. None
+        without the Matrix settings."""
+        if self.matrix is None:
+            return None
+        return self.matrix.user_on_server(self.operator)
