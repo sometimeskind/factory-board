@@ -65,10 +65,14 @@ _SESSION = "session"
 _LOGIN = "login"
 
 SCOPES = "openid profile groups"
-# Asymmetric only: never `none`, never an HMAC algorithm keyed with something public.
-ALGORITHMS = frozenset(
-    {"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"}
-)
+# Asymmetric only: never `none`, never an HMAC algorithm keyed with something public. Each with
+# the JWK key type it verifies with (RFC 7518 3.1, RFC 8037 3.1).
+KEY_TYPES = {
+    **dict.fromkeys(("RS256", "RS384", "RS512", "PS256", "PS384", "PS512"), "RSA"),
+    **dict.fromkeys(("ES256", "ES384", "ES512"), "EC"),
+    "EdDSA": "OKP",
+}
+ALGORITHMS = frozenset(KEY_TYPES)
 LEEWAY_SECONDS = 30
 HTTP_TIMEOUT_SECONDS = 10.0
 
@@ -278,6 +282,9 @@ class PocketId:
         key = await self._key(kid, refresh=False) or await self._key(kid, refresh=True)
         if key is None:
             raise SignInError(401, "the ID token's key is not in Pocket ID's key set")
+        # PyJWT raises TypeError, not one of its own errors, for a key of another type.
+        if key.key_type != KEY_TYPES[algorithm]:
+            raise SignInError(401, "the ID token's algorithm does not fit its key's type")
         try:
             claims: dict[str, Any] = jwt.decode(
                 id_token,

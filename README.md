@@ -232,8 +232,8 @@ before anything else: before a redirect to Pocket ID and before a cookie is read
    cleared, whatever comes of the callback.
 3. The code is exchanged at Pocket ID's token endpoint with the client secret (HTTP Basic) and
    the PKCE verifier. The ID token is checked: its signature against Pocket ID's key set
-   (asymmetric algorithms only), its issuer, its audience (the board's client), its expiry and
-   its nonce. A token that fails is refused (401).
+   (asymmetric algorithms only, each with a key of its own type), its issuer, its audience
+   (the board's client), its expiry and its nonce. A token that fails is refused (401).
 4. The user must be in `FACTORY_BOARD_OPERATOR_GROUP`, the group the MCP's operator tier
    checks, and have a usable `preferred_username`. Anyone else gets 403, no cookie and no
    board data.
