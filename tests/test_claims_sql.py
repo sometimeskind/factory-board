@@ -683,7 +683,45 @@ def test_a_work_item_under_the_same_hash_is_claimed(
     assert owner.execute("SELECT input_hash FROM items").fetchall() == [("h1",)]
 
 
-@pytest.mark.parametrize("stage_name", ["work", "review", "deploy-check", "retro", "health"])
+def test_a_plan_item_assessed_under_another_hash_closes_as_stale(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    # homelab#4046: the issue changed after assess wrote the plan.
+    insert_stage_row(owner, ITEM, assignee="plan", input_hash="h1")
+    with pytest.raises(errors.CheckViolation, match="a plan item that carries a hash is claimed"):
+        claim(app_url, ITEM, "20260101-plan-01")
+    assert claim(app_url, ITEM, "20260101-plan-01", current_hash="h2") == "stale"
+    row = owner.execute(
+        "SELECT claimed_by, resolution, result, closed_at IS NOT NULL, input_hash "
+        "FROM items WHERE id = %s",
+        (ITEM,),
+    ).fetchone()
+    assert row == (None, "superseded", {"cause": "stale", "input_hash": "h2"}, True, "h1")
+    assert owner.execute("SELECT count(*) FROM claims").fetchone() == (0,)
+
+
+def test_a_plan_item_under_the_same_hash_is_claimed(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    insert_stage_row(owner, ITEM, assignee="plan", input_hash="h1")
+    assert claim(app_url, ITEM, "20260101-plan-01", current_hash="h1") == "claimed"
+    assert state(owner, ITEM)[0] == "run:20260101-plan-01"
+    # The hash stays the one it was assessed under.
+    assert owner.execute("SELECT input_hash FROM items").fetchall() == [("h1",)]
+
+
+def test_a_plan_item_is_about_an_issue(owner: psycopg.Connection) -> None:
+    for subject in (
+        {"subject_type": "pr", "subject_ref": "202"},
+        {"subject_type": "finding", "subject_ref": "widget-press-hot", "subject_repo": None},
+    ):
+        with pytest.raises(errors.CheckViolation, match="items_plan_on_issue"):
+            insert_stage_row(owner, ITEM, assignee="plan", **subject)
+
+
+@pytest.mark.parametrize(
+    "stage_name", ["work", "plan", "review", "deploy-check", "retro", "health"]
+)
 def test_an_item_that_carries_no_hash_takes_none(
     app_url: str, owner: psycopg.Connection, stage_name: str
 ) -> None:
@@ -715,6 +753,7 @@ def test_the_queue_is_ranked_and_the_oldest_goes_first_within_a_rank(
         ("ssssssss", "review", 4, False),
         ("tttttttt", "work", 6, True),
         ("uuuuuuuu", "assess", 7, False),
+        ("vvvvvvvv", "plan", 8, False),
     ]
     for number, (item_id, stage_name, days, urgent) in enumerate(rows, start=401):
         insert_stage_row(
@@ -733,9 +772,11 @@ def test_the_queue_is_ranked_and_the_oldest_goes_first_within_a_rank(
         ("rrrrrrrr", 5),
         ("uuuuuuuu", 6),
         ("kkkkkkkk", 6),
-        ("mmmmmmmm", 7),
-        ("hhhhhhhh", 7),
-        ("jjjjjjjj", 8),
+        # A plan item comes after assess (homelab#4046).
+        ("vvvvvvvv", 7),
+        ("mmmmmmmm", 8),
+        ("hhhhhhhh", 8),
+        ("jjjjjjjj", 9),
     ]
     for caller in (*EVERY_TIER, RECONCILER):
         with as_tier(app_url, caller) as conn:

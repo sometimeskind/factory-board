@@ -584,8 +584,10 @@ async def test_a_run_s_close_with_nothing_pending_writes_nothing(
 # ---- the reasons ----
 
 
-# The reasons the reconciler may write: all but the board's own `bug-seen` (homelab#3987).
-WRITTEN_REASONS = [reason.value for reason in AssessReason if reason is not AssessReason.BUG_SEEN]
+# The reasons the reconciler may write: all but the board's own `bug-seen` (homelab#3987) and
+# `planned` (homelab#4046).
+BOARD_S_REASONS = (AssessReason.BUG_SEEN, AssessReason.PLANNED)
+WRITTEN_REASONS = [reason.value for reason in AssessReason if reason not in BOARD_S_REASONS]
 
 
 @pytest.mark.parametrize("reason", WRITTEN_REASONS)
@@ -599,7 +601,17 @@ async def test_the_reconciler_writes_every_reason(board: Board, reason: str) -> 
     assert written["item"]["reasons"] == [reason]
 
 
-async def test_the_reasons_are_these_eleven(board: Board) -> None:
+async def test_the_reconciler_does_not_write_the_board_s_planned(board: Board) -> None:
+    with pytest.raises(ToolError, match="the reason planned is the board's"):
+        await board.call(
+            AS_RECONCILER,
+            "write_stage_item",
+            item={"kind": "assess", "issue": TICKET},
+            reasons=["planned"],
+        )
+
+
+async def test_the_reasons_are_these_twelve(board: Board) -> None:
     assert [reason.value for reason in AssessReason] == [
         "new",
         "changed",
@@ -612,6 +624,7 @@ async def test_the_reasons_are_these_eleven(board: Board) -> None:
         "orphaned",
         "sub-issue-closed",
         "bug-seen",
+        "planned",
     ]
     # The sweep's reason merges into an open item like any other, and the ten the reconciler
     # may write fit one write.

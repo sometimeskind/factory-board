@@ -27,7 +27,7 @@ BASE = {"kind": "work", "outcome": "gave-up", "summary": "CI can't be read"}
 
 
 def test_every_stage_s_result_takes_the_list_and_none_needs_it() -> None:
-    assert len(STAGE_RESULTS) == 5
+    assert len(STAGE_RESULTS) == 6
     for stage, model in STAGE_RESULTS.items():
         field = model.model_fields["friction"]
         assert not field.is_required() and field.default == (), stage
