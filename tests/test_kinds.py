@@ -367,6 +367,7 @@ PLANNING: dict[str, object] = {
     "repos": ["example/repo", "example/other"],
     "note": "The press and its feeder change together.",
 }
+NO_REPOS: list[str] = []
 
 
 def test_a_plan_item_names_its_issue_and_what_assess_handed_it() -> None:
@@ -383,7 +384,7 @@ def test_a_plan_item_names_its_issue_and_what_assess_handed_it() -> None:
     "planning",
     [
         PLANNING | {"why": "too-big"},
-        PLANNING | {"repos": []},
+        PLANNING | {"repos": NO_REPOS},
         PLANNING | {"repos": ["example/repo", "example/repo"]},
         PLANNING | {"repos": ["example"]},
         PLANNING | {"repos": [f"example/repo-{n}" for n in range(11)]},
