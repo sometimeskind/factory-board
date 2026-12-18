@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import http.server
 import json
 import threading
@@ -22,7 +23,8 @@ import httpx
 import jwt
 import pytest
 from cryptography.fernet import Fernet
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastmcp import FastMCP
 from key_value.aio.stores.memory import MemoryStore
 
@@ -66,6 +68,12 @@ NOT_PRIVATE: list[list[tuple[str, str]]] = [
 # Made once: an RSA key takes a while to generate.
 PUBLISHED_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+# An allowed asymmetric algorithm's key, of another type than the published one.
+EC_KEY = ec.generate_private_key(ec.SECP256R1())
+# The published key's public text, as anyone can read it from the key set.
+PUBLISHED_PEM = PUBLISHED_KEY.public_key().public_bytes(
+    serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+)
 
 
 def b64(data: bytes) -> str:
@@ -80,6 +88,51 @@ def s256(verifier: str) -> str:
     return b64(hashlib.sha256(verifier.encode()).digest())
 
 
+# --- Forged ID tokens -------------------------------------------------------------------
+# Each takes the claims the stub would sign and returns a token the board must refuse.
+
+
+def compact(
+    header: dict[str, Any], payload: dict[str, Any], signature: Callable[[bytes], bytes]
+) -> str:
+    """A JWS in compact form, put together by hand: PyJWT's encoder refuses some of these."""
+    signing_input = ".".join(b64(json.dumps(part).encode()) for part in (header, payload))
+    return f"{signing_input}.{b64(signature(signing_input.encode()))}"
+
+
+def hs256_keyed_with_the_public_key(payload: dict[str, Any]) -> str:
+    """Algorithm confusion: an HMAC whose secret is the published public key's text."""
+    header: dict[str, Any] = {"alg": "HS256", "typ": "JWT", "kid": KID}
+    return compact(
+        header, payload, lambda data: hmac.new(PUBLISHED_PEM, data, hashlib.sha256).digest()
+    )
+
+
+def unsigned(payload: dict[str, Any]) -> str:
+    """Header alg `none`, and no signature."""
+    header: dict[str, Any] = {"alg": "none", "typ": "JWT", "kid": KID}
+    return compact(header, payload, lambda _: b"")
+
+
+def es256_naming_the_rsa_key(payload: dict[str, Any]) -> str:
+    """An allowed algorithm (ES256), signed with an EC key, whose kid names the published
+    RSA key."""
+    return jwt.encode(payload, EC_KEY, algorithm="ES256", headers={"kid": KID})
+
+
+def with_junk_in(segment: int) -> Callable[[dict[str, Any]], str]:
+    """A token signed with the published key whose `segment` (0 the header, 1 the payload, 2
+    the signature) then carries characters outside the Base64URL alphabet."""
+
+    def forge(payload: dict[str, Any]) -> str:
+        token = jwt.encode(payload, PUBLISHED_KEY, algorithm="RS256", headers={"kid": KID})
+        parts = token.split(".")
+        parts[segment] = f"{parts[segment][:8]}!!!!{parts[segment][8:]}"
+        return ".".join(parts)
+
+    return forge
+
+
 @dataclass
 class PocketId:
     """A stub Pocket ID: discovery, a key set of one RSA key, and a token endpoint that
@@ -91,6 +144,8 @@ class PocketId:
     challenge: str = ""
     # The key the ID token is signed with, when it is not the published one.
     signing_key: rsa.RSAPrivateKey | None = None
+    # Builds the ID token from its claims, in place of signing them with a key.
+    forge: Callable[[dict[str, Any]], str] | None = None
     token_requests: list[dict[str, list[str]]] = field(default_factory=list[dict[str, list[str]]])
     discovery_reads: int = 0
 
@@ -130,6 +185,8 @@ class PocketId:
         }
         claims = defaults | self.claims
         payload = {name: value for name, value in claims.items() if value is not None}
+        if self.forge is not None:
+            return self.forge(payload)
         key = self.signing_key or PUBLISHED_KEY
         return jwt.encode(payload, key, algorithm="RS256", headers={"kid": KID})
 
@@ -494,6 +551,30 @@ async def test_an_id_token_signed_with_an_unpublished_key_is_refused(
     async with served(settings, Clock()) as client:
         response = await sign_in(client, pocket_id)
     assert response.status_code == 401, response.text
+    assert SESSION_COOKIE not in set_cookies(response)
+
+
+@pytest.mark.parametrize(
+    "forge",
+    [
+        pytest.param(hs256_keyed_with_the_public_key, id="hs256-keyed-with-the-public-key"),
+        pytest.param(unsigned, id="alg-none"),
+        pytest.param(es256_naming_the_rsa_key, id="es256-naming-the-rsa-key"),
+        pytest.param(with_junk_in(0), id="junk-in-the-header"),
+        pytest.param(with_junk_in(1), id="junk-in-the-payload"),
+        pytest.param(with_junk_in(2), id="junk-in-the-signature"),
+    ],
+)
+async def test_a_forged_or_malformed_id_token_is_refused(
+    settings: ServerSettings, pocket_id: PocketId, forge: Callable[[dict[str, Any]], str]
+) -> None:
+    pocket_id.forge = forge
+    async with served(settings, Clock()) as client:
+        response = await sign_in(client, pocket_id)
+    # The code was exchanged: it is the ID token's check that refuses the sign-in.
+    assert len(pocket_id.token_requests) == 1
+    assert response.status_code == 401, response.text
+    assert_secured(response)
     assert SESSION_COOKIE not in set_cookies(response)
 
 
