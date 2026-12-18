@@ -55,6 +55,7 @@ QUEUE_STAGES = (
     "review",
     "deploy-check",
     "assess",
+    "plan",
     "work",
     "retro",
 )

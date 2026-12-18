@@ -94,7 +94,8 @@ async def test_the_queue_is_ranked_then_oldest(store: Store) -> None:
         Claimable(reviewed, 4),
         Claimable(assess, 6),
         Claimable(later, 6),
-        Claimable(work, 7),
+        # After a plan item, which comes after assess (homelab#4046).
+        Claimable(work, 8),
     ]
     for caller in (DISPATCHER, OPERATOR, SESSION, RECONCILER):
         assert await store.list_claimable(caller) == expected

@@ -191,6 +191,17 @@ RUN_SEATS = {
         "tbilisi",
         "yerevan",
     ],
+    "plan": [
+        "lusaka",
+        "harare",
+        "maputo",
+        "kampala",
+        "kigali",
+        "gaborone",
+        "windhoek",
+        "maseru",
+        "mbabane",
+    ],
 }
 
 # The seats free_seat hands out: none is a run's, so the two never meet.

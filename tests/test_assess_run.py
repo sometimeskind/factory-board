@@ -78,6 +78,12 @@ SESSION_ITEM: dict[str, Any] = {
     "prompt": "Plan the widget press move.",
 }
 PR_ASSESS: dict[str, Any] = {"kind": "assess", "pr": {"repo": REPO, "number": 202}}
+# What an assess close hands the plan stage (homelab#4046).
+PLANNING: dict[str, Any] = {
+    "why": "repositories",
+    "repos": [REPO, "example/other"],
+    "note": "The press and its feeder change together.",
+}
 FILES = ["press/config.yaml", "docs/press.md"]
 
 
@@ -140,6 +146,20 @@ def test_an_assess_result_fits_its_outcome() -> None:
     assert AssessResult.model_validate(dropped | {"done_when": []}).not_planned == "abcdefgh"
 
 
+def test_a_plan_close_names_the_plan_or_the_operator_s_session() -> None:
+    # homelab#4046: with `plan`, no item for the operator is needed; the board writes the
+    # issue's plan item from it.
+    planned = NONE | {"outcome": "plan", "plan": PLANNING}
+    parsed = AssessResult.model_validate(planned)
+    assert parsed.plan is not None and parsed.plan.repos == (REPO, "example/other")
+    assert parsed.model_dump(mode="json") == planned
+    # A plan through the operator's session item still fits, and its result has no `plan`.
+    session = NONE | {"outcome": "plan", "items": ["abcdefgh"]}
+    assert "plan" not in AssessResult.model_validate(session).model_dump(mode="json")
+    # Both at once fit too.
+    assert AssessResult.model_validate(planned | {"items": ["abcdefgh"]}).plan is not None
+
+
 def test_an_assess_result_says_how_each_done_when_item_is_verified() -> None:
     result = NONE | {"outcome": "work", "work": "abcdefgh", "done_when": [PROBED, TESTED]}
     parsed = AssessResult.model_validate(result)
@@ -160,7 +180,10 @@ def test_an_assess_result_says_how_each_done_when_item_is_verified() -> None:
         (NONE | {"rubric": [*RUBRIC[:3], RUBRIC[0]]}, "every check once"),
         (NONE | {"rubric": [*RUBRIC[:3], RUBRIC[3] | {"outcome": "fail"}]}, "needs a `note`"),
         (NONE | {"outcome": "operator"}, "operator needs `items`"),
-        (NONE | {"outcome": "plan"}, "plan needs `items`"),
+        (NONE | {"outcome": "plan"}, r"plan needs `plan` \(the board writes .*\) or `items`"),
+        (NONE | {"plan": PLANNING}, "`plan` is for the outcome plan only"),
+        (NONE | {"outcome": "operator", "items": ["abcdefgh"], "plan": PLANNING}, "plan only"),
+        (NONE | {"outcome": "plan", "plan": PLANNING | {"why": "big"}}, "why"),
         (NONE | {"items": ["abcdefgh"]}, "none writes nothing"),
         (NONE | {"outcome": "operator", "items": ["abcdefgh", "abcdefgh"]}, "named twice"),
         (NONE | {"outcome": "wait"}, "wait needs `wait`"),
@@ -260,7 +283,7 @@ async def test_the_work_item_tool_is_an_assess_run_s_on_an_issue(board: Board) -
     reviewer = as_run("20260101-review-01", review_id, "review")
     for tool, arguments, whose in (
         ("write_work_item", {"repo": REPO, "files": FILES}, "an assess or an incident run's"),
-        ("my_issue_items", {}, "an assess run's"),
+        ("my_issue_items", {}, "an assess or a plan run's"),
     ):
         with pytest.raises(ToolError, match=f"{tool} is {whose} tool, not a review run's"):
             await board.call(reviewer, tool, **arguments)
@@ -340,7 +363,7 @@ async def test_an_assess_run_writes_decision_and_session_items_only(board: Board
     for refused, message in (
         (result("operator", theirs), "not an item this run wrote for the operator"),
         (result("operator", "abcdefgh"), "no item"),
-        (result("plan", decision), "plan needs a session item"),
+        (result("plan", decision), "plan needs `plan`, or a session item"),
         (result("operator", loose), "operator needs an item that holds the issue"),
     ):
         with pytest.raises(ToolError, match=message):

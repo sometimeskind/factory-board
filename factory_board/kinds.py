@@ -64,6 +64,9 @@ class StageKind(StrEnum):
     # A page, owned by one item and worked by runs one after another (homelab#3696). The
     # Alertmanager hook writes it in place of an `assess` item when the board is set to.
     INCIDENT = "incident"
+    # An issue too large for one repository's few PRs, to be cut into chunks (homelab#4046,
+    # chunk 1 of homelab#4039). The board writes it from an assess close that names `plan`.
+    PLAN = "plan"
 
 
 # The stages an alert-born item may go to: the hook writes the one the board's setting names
@@ -141,6 +144,8 @@ class AssessReason(StrEnum):
     # The board: a stage's close reported a bug outside its task, on an item about the entry
     # (homelab#3987). The board's alone to write.
     BUG_SEEN = "bug-seen"
+    # The board: the issue's `plan` item closed as planned (homelab#4046).
+    PLANNED = "planned"
 
 
 class ContinuationCause(StrEnum):
@@ -231,7 +236,8 @@ class AssessOutcome(StrEnum):
     WAIT = "wait"
     # Every done-when item is met: the run closed the issue with the evidence per item.
     CLOSE = "close"
-    # Too large for one PR per repo and no plan: the run wrote a `session` item.
+    # Too large for one PR per repo and no plan: the close names `plan` (the board writes the
+    # issue's `plan` item), or the run wrote a `session` item.
     PLAN = "plan"
     # Open items already cover the issue: nothing was written.
     NONE = "none"
@@ -246,6 +252,27 @@ class WorkOutcome(StrEnum):
     GAVE_UP = "gave-up"
     # A choice the issue does not make: the run wrote a `decision` item.
     FORK = "fork"
+
+
+class PlanWhy(StrEnum):
+    """Why an assess run hands its issue to the plan stage rather than to work: the work
+    gate fails on the repository count or the size alone (homelab#4046)."""
+
+    # The fix spans more than one repository.
+    REPOSITORIES = "repositories"
+    # The fix is more than three PRs in one repository.
+    SIZE = "size"
+    # The issue is cut into chunks already, and the next ones are to be filed.
+    MORE_CHUNKS = "more-chunks"
+
+
+class PlanOutcome(StrEnum):
+    """How a plan run ended."""
+
+    # The issue is cut into chunks: assess is woken on it with the reason `planned`.
+    PLANNED = "planned"
+    # A choice the plan needs is the operator's: the run wrote a `decision` item.
+    OPERATOR = "operator"
 
 
 class IncidentOutcome(StrEnum):
@@ -1133,6 +1160,41 @@ class Incident(_Model):
         return Subject(type=SubjectType.ALERT, ref=self.alert.ref)
 
 
+# How many repositories a plan names.
+MAX_PLAN_REPOS = 10
+
+
+class Planning(_Model):
+    """What an assess close hands the plan stage (`AssessResult.plan`): why the issue is
+    planned rather than worked, the repositories the fix reaches, and what to look at."""
+
+    why: PlanWhy
+    repos: tuple[Repo, ...] = Field(min_length=1, max_length=MAX_PLAN_REPOS)
+    # What the plan run should know, in a line.
+    note: Prose | None = None
+
+    @model_validator(mode="after")
+    def _repos_differ(self) -> Self:
+        if len(set(self.repos)) != len(self.repos):
+            raise ValueError("a repository is named twice")
+        return self
+
+
+class Plan(Planning):
+    """An issue's `plan` item (homelab#4046). The board writes it, in the close's transaction,
+    from an assess close of the outcome `plan` that names `plan`
+    (migrations/0031_plan_kind.sql), with the assess item's staleness hash: a claim under
+    another hash closes it as stale. It is no member of StageItem: the reconciler writes none.
+    Its close as planned wakes assess on the issue with the reason `planned`."""
+
+    kind: Literal["plan"] = "plan"
+    issue: Ticket
+
+    @property
+    def subject(self) -> Subject:
+        return Subject(repo=self.issue.repo, type=SubjectType.ISSUE, ref=self.issue.number)
+
+
 StageItem = Annotated[
     Assess | Review | Merge | DeployCheck | Work,
     Field(discriminator="kind"),
@@ -1581,7 +1643,7 @@ class AssessResult(_Model):
     """An assess run's close: what it decided for the issue, where each done-when item
     stands, and the rubric. What follows is on the board already (the `work` item, the
     operator's items) or is written by the board from this close (the dated `assess` item
-    of a `wait`)."""
+    of a `wait`, the `plan` item of a `plan` that names `plan`)."""
 
     kind: Literal["assess"] = "assess"
     outcome: AssessOutcome
@@ -1599,7 +1661,8 @@ class AssessResult(_Model):
     )
     # For `work` only: the `work` item the run wrote.
     work: ItemRef | None = None
-    # The operator's items the run wrote. Needed for `operator` and `plan`.
+    # The operator's items the run wrote. Needed for `operator`, and for a `plan` without
+    # `plan`.
     items: tuple[ItemRef, ...] = Field(default=(), max_length=10)
     # For `wait` only: the board writes the issue's next `assess` item from it.
     wait: Wait | None = None
@@ -1608,6 +1671,9 @@ class AssessResult(_Model):
     # For a `close` as not planned only: the `decision` item on the issue that the operator
     # answered NOT_PLANNED (homelab#3643). The done-when items then needn't be met.
     not_planned: ItemRef | None = None
+    # For `plan` only: the board writes the issue's `plan` item from it (homelab#4046). Left out
+    # of the result when None, so a close without it reads as before.
+    plan: Planning | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _fields_fit_the_outcome(self) -> Self:
@@ -1634,8 +1700,15 @@ class AssessResult(_Model):
             failed = [c.check.value for c in self.rubric if c.outcome is CheckOutcome.FAIL]
             if failed:
                 raise ValueError(f"work needs a rubric with no failed check: {', '.join(failed)}")
-        if outcome in (AssessOutcome.OPERATOR, AssessOutcome.PLAN) and not self.items:
-            raise ValueError(f"{outcome.value} needs `items`: the items written for the operator")
+        if self.plan is not None and outcome is not AssessOutcome.PLAN:
+            raise ValueError("`plan` is for the outcome plan only")
+        if outcome is AssessOutcome.OPERATOR and not self.items:
+            raise ValueError("operator needs `items`: the items written for the operator")
+        if outcome is AssessOutcome.PLAN and self.plan is None and not self.items:
+            raise ValueError(
+                "plan needs `plan` (the board writes the issue's plan item from it) or `items`: "
+                "the session item written for the operator"
+            )
         if outcome is AssessOutcome.NONE and self.items:
             raise ValueError("none writes nothing: leave `items` out")
         if outcome is AssessOutcome.WAIT and DoneWhenState.CANNOT_JUDGE not in states:
@@ -1717,10 +1790,39 @@ class IncidentResult(_Model):
     friction: Frictions
 
 
+class PlanResult(_Model):
+    """A plan run's close (homelab#4046): the issue is planned, or a choice the plan needs is
+    the operator's. A close as planned wakes assess on the issue with the reason `planned`
+    (migrations/0031_plan_kind.sql)."""
+
+    kind: Literal["plan"] = "plan"
+    # `planned` or `operator`: no other stage's result has either, so a close that leaves
+    # `kind` out still fits one model only.
+    outcome: PlanOutcome
+    # What was planned, or why not, in a line.
+    summary: Prose
+    # What the run did not have and would have used.
+    wanted: Wanted
+    # What in the code or the tooling cost the run.
+    friction: Frictions
+    # For `operator` only: the decision item the run wrote for the operator.
+    decision: ItemRef | None = None
+
+    @model_validator(mode="after")
+    def _a_decision_for_the_operator(self) -> Self:
+        if self.outcome is PlanOutcome.OPERATOR and self.decision is None:
+            raise ValueError("operator needs `decision`: the decision item written for it")
+        if self.outcome is not PlanOutcome.OPERATOR and self.decision is not None:
+            raise ValueError("`decision` is for the outcome operator only")
+        return self
+
+
 # Not discriminated by `kind`: a run's close may leave `kind` out. Each model forbids a
 # field it does not know and needs one the others lack, so one fits at most. close_my_item
 # then holds the result to the run's own stage.
-StageResult = DeployCheckResult | ReviewResult | AssessResult | WorkResult | IncidentResult
+StageResult = (
+    DeployCheckResult | ReviewResult | AssessResult | WorkResult | IncidentResult | PlanResult
+)
 
 # A stage's result model. A stage that is not here has no run's close yet.
 STAGE_RESULTS: dict[str, type[StageResult]] = {
@@ -1729,6 +1831,7 @@ STAGE_RESULTS: dict[str, type[StageResult]] = {
     StageKind.ASSESS.value: AssessResult,
     StageKind.WORK.value: WorkResult,
     StageKind.INCIDENT.value: IncidentResult,
+    StageKind.PLAN.value: PlanResult,
 }
 
 # The operator kinds a stage's run may write. A stage that is not here writes none. An
@@ -1744,6 +1847,8 @@ RUN_CREATES: dict[str, frozenset[str]] = {
     # An incident run reads log lines and alert state, which are not its author's either:
     # the same rule as assess (homelab#3696).
     StageKind.INCIDENT.value: frozenset({OperatorKind.DECISION.value, OperatorKind.SESSION.value}),
+    # A plan run reads issue text too: a decision, for a choice the plan needs (homelab#4046).
+    StageKind.PLAN.value: frozenset({OperatorKind.DECISION.value}),
 }
 
 # The stages whose runs write an issue's `work` item (write_work_item), the one stage item a

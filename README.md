@@ -18,7 +18,7 @@ overview page is a placeholder ([The overview page](#the-overview-page), homelab
 An item is one row of `items` (`migrations/0001_items.sql`):
 
 - **Who and what.** `assignee` is `operator`, a stage (`assess`, `work`, `review`,
-  `deploy-check`, `retro`, `health`, `digest`, `incident`) or `merge`. The subject is an `issue` or a `pr`
+  `deploy-check`, `retro`, `health`, `digest`, `incident`, `plan`) or `merge`. The subject is an `issue` or a `pr`
   (a repo and a number), or an `alert` or a `finding` (a repo optional), or nothing for an item
   that has only a `key`. `kind` fixes the typed `fields`, checked by one model per kind
   (`kinds.py`).
@@ -271,7 +271,7 @@ hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `get_item`, `list_pipeline_items`, `list_assessments` |
-| Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `write_work_item` |
+| Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `write_work_item`; a plan run also `my_issue_items` |
 | Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)) |
 | History gate | `factory_history` ([The factory's history](#the-factorys-history)) |
 
@@ -482,7 +482,7 @@ check the caller; no tier may write the claim columns or the counters.
   item of a stage that nobody holds, whose `not_before` has come and that waits on no open
   item, without `merge` items. The order is the `claimable` view's rank (1 anything urgent
   and any `incident` item, then `health`, `digest`, `review`, `deploy-check`, `assess`,
-  `work`, `retro`), then the
+  `plan`, `work`, `retro`), then the
   oldest. `last_claims` are the two claims made last, for the dispatcher's alternation rule.
   `running` are the claims that have not ended, oldest first, each with its seat and the
   seat's type.
@@ -505,7 +505,7 @@ check the caller; no tier may write the claim columns or the counters.
   counts the expiry). A seat that is taken is refused like an item that is held. A claim
   made before the migration has neither a seat nor a type.
 - `claim` takes the issue's current staleness hash for an `assess` item (it is stamped as
-  `input_hash`) and for a `work` item that carries one: when they differ, the item closes as
+  `input_hash`) and for a `work` or a `plan` item that carries one: when they differ, the item closes as
   superseded (`{"cause": "stale"}`), the answer's status is `stale`, and nothing is claimed.
 - `release` gives a claim back with a reason (`start-failed`, `infra-window`, `usage-limit`,
   `stopped`, `not-live`, `result-refused`, `usage-limit-repeat`). The item returns to the queue at once and
@@ -560,7 +560,7 @@ run holds.
 - `close_my_item` closes it as done, with the stage's result fields as the item's `result`.
   It is the run's last act. The fields are a model per stage (`STAGE_RESULTS` in
   `factory_board/kinds.py`); a stage without one can't close yet. `deploy-check`,
-  `review`, `assess`, `work` and `incident` have one. A deploy-check's:
+  `review`, `assess`, `work`, `incident` and `plan` have one. A deploy-check's:
 
   | Field | Holds |
   |---|---|
@@ -591,7 +591,8 @@ run holds.
   | `done_when` | A row per done-when item of the issue: `item`, `state` (`met`, `unmet`, `cannot-judge`), `evidence`, a pointer, and how the item is verified: `kind` (`ci`, `probe` or `operator`; optional until the assess role writes it, homelab#3638) and `probe`, which the kind `probe` needs and no other kind takes ([Probes](#probes)). A `wait` has a row that can't be judged; a `close` has every row met, and at least one, unless it names `not_planned` |
   | `rubric` | Every check once (`verifiable`, `one-behaviour`, `prs-alone`, `located`), each with an `outcome` and a `note`, which a `fail` needs. `work` has no failed check |
   | `work` | For `work` only: the `work` item the run wrote with `write_work_item` |
-  | `items` | The operator's items the run wrote. `operator` and `plan` need one that holds the issue (its ticket is the issue, `holds` true); a `plan` has a `session` item among them; `none` has no item |
+  | `items` | The operator's items the run wrote. `operator` and `plan` need one that holds the issue (its ticket is the issue, `holds` true); a `plan` has a `session` item among them, unless it names `plan`; `none` has no item |
+  | `plan` | For `plan` only, on an assess item about an issue (homelab#4046): `why` (`repositories`, `size` or `more-chunks`: the work gate failed on the repository count or the size alone), `repos` (1 to 10, each once) and an optional `note`. The board writes the issue's `plan` item from it, in the close's transaction (`migrations/0031_plan_kind.sql`), and the close then needs no item of the operator's. Left out of the result when not given |
   | `wait` | For `wait` only: `not_before` (ahead, at most 90 days) and `note`. The board writes the issue's next `assess` item from it, in the close's transaction (`migrations/0016_assess_run.sql`): reason `dated`, the note in its fields. When a wake waited on the held item, the item that wake wrote takes the reason and the note and stays due now |
   | `comment` | For `close` only: the ID of the comment the issue was closed with |
   | `not_planned` | For `close` only, when the issue was closed as not planned (homelab#3643): the `decision` item on the issue that offered `Close as not planned` and that the operator answered with it. The board checks it is the last such item on the issue to close, so a later answer to the same question takes it back |
@@ -617,6 +618,14 @@ run holds.
   | `summary` | What was found and done, in a line |
   | `severity` | The severity the run set: `P0`, `P1`, `P2` or `P3` (homelab#3711's labels). Needed, so a close that leaves `kind` out fits this stage's result only |
 
+  A plan run's, for an issue's `plan` item ([The plan stage](#the-plan-stage)).
+
+  | Field | Holds |
+  |---|---|
+  | `outcome` | `planned` (the issue is cut into chunks: the board wakes assess on it with the reason `planned`) or `operator` (a choice the plan needs is the operator's) |
+  | `summary` | What was planned, or why not, in a line |
+  | `decision` | For `operator` only: the `decision` item the run wrote. The board checks that this run wrote it |
+
 - `release_my_item` gives the item back with a reason the stage may give (`RUN_RELEASES`).
   A `deploy-check` whose change is not live yet releases with `not-live` and a `not_before`,
   at most a day ahead. The other reasons are the dispatcher's. A release ends the run too.
@@ -626,7 +635,8 @@ run holds.
   or a `session`: it reads issue text, so it writes no item whose command the operator
   would run, and proposes a step for the operator's hands inside a `decision`. A `work`
   run writes a `decision`, for a fork, under the same rule, and an `incident` run a
-  `decision` or a `session`, since it reads log lines and alert state. The item
+  `decision` or a `session`, since it reads log lines and alert state. A `plan` run writes
+  a `decision`, for a choice the plan needs. The item
   is the run's (`created_by`, `created_run`) and the operator holds it. It is urgent
   exactly when the item the run holds is urgent (homelab#3556), read from that item at the
   write, so a bump during the run counts; an open item returned in place of a new one keeps
@@ -642,7 +652,8 @@ run holds.
   (`migrations/0030_incident_fold_and_run_writes.sql`).
 - An assess run has two more tools. `my_issue_items` reads every item about its issue,
   open and closed, each with the operator's replies: the items whose subject is the issue,
-  and the operator's PR and keyed items that name it as their ticket; the newest 50.
+  and the operator's PR and keyed items that name it as their ticket; the newest 50. A `plan`
+  run has `my_issue_items` too, for the issue it plans.
   `write_work_item(repo, files, evidence, pull_requests, done_when)` writes the issue's `work` item
   (`IssueWork`: its PRs, one to three, in one repo), with the `input_hash` of the run's own item, so a claim under
   another hash closes it as stale. `done_when` holds the close's done-when rows without
@@ -695,6 +706,7 @@ written urgent and an open one becomes urgent. No wake makes an urgent item ordi
 | The last open `deploy-check` that names an issue closed | `deploy-checks-closed` | For each issue in its `issues`, however it closed, also when it was written closed. Urgent when this check, or another that names the issue and closed after the issue's last `assess` run started, closed `unhealthy`. A wake that is not urgent, from a close other than `stuck`, is skipped while an open operator item holds the issue (homelab#3499), unless its `assess` item waits on an open decision of its own failed runs, which a merge doesn't start: the close of the last such item wakes assess with `operator-items-closed` instead. An urgent or `stuck` wake is written whatever the operator has open |
 | A `deploy-check` that names no issue closed `unhealthy` | `deploy-checks-closed` | On its PR, urgent: assess files the issue. Healthy, stuck or closed for a fact, it wakes nothing |
 | A stage's item closed as done with a `bug-seen` entry in its result's `friction` | `bug-seen` | One new `assess` item per entry, about the entry and not about an issue (below). Assess files the issue or closes `none` |
+| An issue's `plan` item closed as done with the outcome `planned` | `planned` | On its issue, urgent when the plan item was (`migrations/0031_plan_kind.sql`). A close as `operator` wakes nothing: its `decision` holds the issue, and that item's close wakes assess. A stale or another close wakes nothing either ([The plan stage](#the-plan-stage)) |
 
 - **The `assess` item about a bug seen in passing** (`migrations/0027_bug_seen_wake.sql`,
   homelab#3987). When an item of any stage (not the operator's) closes as `done` and its
@@ -750,7 +762,9 @@ hash covers the issue's text and not the board's items, so nothing else would no
   (an open issue with no open item of any kind, found by the reconciler's sweep) and
   `sub-issue-closed` (a sub-issue of a parent issue closed, written on the parent) from the
   reconciler, the board's two, `bug-seen` (the board's too, on an item about a bug seen in
-  passing), and `alert` from the Alertmanager hook.
+  passing), `planned` (the board's, when an issue's `plan` item closes as planned; the
+  reconciler's `write_stage_item` refuses it), and
+  `alert` from the Alertmanager hook.
 
 ### The Alertmanager hook
 
@@ -858,6 +872,32 @@ pauses it either.
   issue ([A run's tools](#a-runs-tools)), which the fix-forward limit does not count. It
   closes with the incident result: `resolved`, `handed-off` or `none`, a `summary` and the
   `severity` it set.
+
+### The plan stage
+
+An issue that fails the work gate only on its repository count or its size goes to a planning
+run instead of a `session` item for the operator (homelab#4046, chunk 1 of homelab#4039;
+`migrations/0031_plan_kind.sql`).
+
+- **The item** is written by the board, never by a run or the reconciler: an assess run
+  closes with the outcome `plan` and names `plan` (`why`, `repos`, `note`; [A run's
+  tools](#a-runs-tools)), and the board writes the issue's `plan` item in that transaction,
+  as a `wait` writes the dated `assess` item. It is about the issue (`items_plan_on_issue`
+  holds every `plan` item to an issue), held by nobody, due now, written by `process:board`,
+  urgent when the assess item was, and its fields are `{"kind": "plan", "issue": {"repo",
+  "number"}, "why", "repos", "note"}` (`Plan` in `factory_board/kinds.py`). One is open per
+  issue: while one is open, a second such close writes nothing. A close whose `plan` is not
+  an object writes nothing and does not fail.
+- **The hash.** The item carries the `input_hash` the assess item was claimed under. `claim`
+  takes the issue's current hash for it, as for a `work` item: when they differ the item
+  closes as superseded (`{"cause": "stale"}`), so a plan never starts on an issue that
+  changed after assess.
+- **The queue** ranks a `plan` item after the `assess` items and before `work`.
+- **A run** on it reads the items about its issue with `my_issue_items`, may write a
+  `decision` for the operator, and closes as `planned`, which wakes assess on the issue with
+  the reason `planned`, or as `operator` with its decision, which wakes nothing until the
+  operator closes that item. No run inserts a `plan` item: the insert policy
+  `items_insert_no_run_stage_item` is unchanged.
 
 ### Leads on a page
 

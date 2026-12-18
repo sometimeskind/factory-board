@@ -23,6 +23,9 @@ from factory_board.kinds import (
     Manual,
     MusicTool,
     OperatorKind,
+    Plan,
+    Planning,
+    PlanResult,
     PrApprove,
     PrMerge,
     Session,
@@ -90,6 +93,7 @@ def test_the_exported_names() -> None:
         "digest",
         "merge",
         "incident",
+        "plan",
     )
     assert kinds.KINDS == kinds.OPERATOR_KINDS + kinds.STAGE_KINDS
     assert kinds.ALERT_STAGES == ("assess", "incident")
@@ -354,6 +358,92 @@ def test_an_incident_run_s_item_that_does_not_hold_the_page_is_keyed_by_it(
 )
 def test_any_other_such_item_is_refused(key: str | None, page: str | None, kind: str) -> None:
     assert kinds.incident_item_key_refusal(key, page, kind) is not None
+
+
+# --- Plan: an issue too large for one repository's few PRs (homelab#4046) -----------------
+
+PLANNING: dict[str, object] = {
+    "why": "repositories",
+    "repos": ["example/repo", "example/other"],
+    "note": "The press and its feeder change together.",
+}
+NO_REPOS: list[str] = []
+
+
+def test_a_plan_item_names_its_issue_and_what_assess_handed_it() -> None:
+    parsed = Plan.model_validate({"issue": TICKET} | PLANNING)
+    assert parsed.subject.label == "issue example/repo#101"
+    assert parsed.model_dump(mode="json") == {"kind": "plan", "issue": TICKET} | PLANNING
+    for why in ("repositories", "size", "more-chunks"):
+        assert Planning.model_validate(PLANNING | {"why": why}).why == why
+    # The note may be left out.
+    assert Planning.model_validate({"why": "size", "repos": ["example/repo"]}).note is None
+
+
+@pytest.mark.parametrize(
+    "planning",
+    [
+        PLANNING | {"why": "too-big"},
+        PLANNING | {"repos": NO_REPOS},
+        PLANNING | {"repos": ["example/repo", "example/repo"]},
+        PLANNING | {"repos": ["example"]},
+        PLANNING | {"repos": [f"example/repo-{n}" for n in range(11)]},
+        PLANNING | {"note": "two\nlines"},
+        PLANNING | {"issue": TICKET},
+        {key: value for key, value in PLANNING.items() if key != "why"},
+    ],
+)
+def test_a_bad_plan_is_refused(planning: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        Planning.model_validate(planning)
+
+
+def test_the_reconciler_s_stage_items_have_no_plan() -> None:
+    with pytest.raises(ValidationError):
+        parse_stage_item({"kind": "plan", "issue": TICKET} | PLANNING)
+
+
+PLAN_CLOSE: dict[str, object] = {
+    "kind": "plan",
+    "outcome": "planned",
+    "summary": "Filed a chunk per repository.",
+}
+
+
+@pytest.mark.parametrize(
+    "close",
+    [PLAN_CLOSE, PLAN_CLOSE | {"outcome": "operator", "decision": "abcdefgh"}],
+    ids=["planned", "operator"],
+)
+def test_a_plan_close_fits_the_plan_result_and_no_other(close: dict[str, object]) -> None:
+    parsed = kinds.STAGE_RESULTS["plan"].model_validate(close)
+    assert isinstance(parsed, PlanResult)
+    assert (parsed.wanted, parsed.friction) == ((), ())
+    # A close that leaves `kind` out fits the plan result and no other stage's.
+    bare = {key: value for key, value in close.items() if key != "kind"}
+    fits = [stage for stage, model in kinds.STAGE_RESULTS.items() if _fits(model, bare)]
+    assert fits == ["plan"]
+
+
+@pytest.mark.parametrize(
+    ("close", "message"),
+    [
+        (PLAN_CLOSE | {"outcome": "operator"}, "operator needs `decision`"),
+        (PLAN_CLOSE | {"decision": "abcdefgh"}, "for the outcome operator only"),
+        (PLAN_CLOSE | {"outcome": "work"}, "outcome"),
+        (PLAN_CLOSE | {"summary": "two\nlines"}, "summary"),
+        (PLAN_CLOSE | {"kind": "assess"}, "kind"),
+        (PLAN_CLOSE | {"plan": PLANNING}, "plan"),
+    ],
+)
+def test_a_bad_plan_close_is_refused(close: dict[str, object], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        PlanResult.model_validate(close)
+
+
+def test_a_plan_run_writes_a_decision_for_the_operator() -> None:
+    assert kinds.RUN_CREATES["plan"] == {"decision"}
+    assert "plan" not in kinds.WORK_WRITERS
 
 
 # --- Assess: a bug seen in passing (homelab#3987) ----------------------------------------
