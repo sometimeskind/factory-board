@@ -584,10 +584,15 @@ async def test_a_run_s_close_with_nothing_pending_writes_nothing(
 # ---- the reasons ----
 
 
-# The reasons the reconciler may write: all but the board's own `bug-seen` (homelab#3987) and
-# `planned` (homelab#4046).
+# The reasons the reconciler may write alone: all but the board's own `bug-seen`
+# (homelab#3987) and `planned` (homelab#4046), and `waited-fact` (homelab#4115), which goes
+# with the item's `woken_by` (test_wait_facts.py).
 BOARD_S_REASONS = (AssessReason.BUG_SEEN, AssessReason.PLANNED)
-WRITTEN_REASONS = [reason.value for reason in AssessReason if reason not in BOARD_S_REASONS]
+WRITTEN_REASONS = [
+    reason.value
+    for reason in AssessReason
+    if reason not in BOARD_S_REASONS and reason is not AssessReason.WAITED_FACT
+]
 
 
 @pytest.mark.parametrize("reason", WRITTEN_REASONS)
@@ -611,7 +616,7 @@ async def test_the_reconciler_does_not_write_the_board_s_planned(board: Board) -
         )
 
 
-async def test_the_reasons_are_these_twelve(board: Board) -> None:
+async def test_the_reasons_are_these_thirteen(board: Board) -> None:
     assert [reason.value for reason in AssessReason] == [
         "new",
         "changed",
@@ -625,6 +630,7 @@ async def test_the_reasons_are_these_twelve(board: Board) -> None:
         "sub-issue-closed",
         "bug-seen",
         "planned",
+        "waited-fact",
     ]
     # The sweep's reason merges into an open item like any other, and the ten the reconciler
     # may write fit one write.

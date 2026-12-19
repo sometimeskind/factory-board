@@ -1034,17 +1034,25 @@ class Store:
             return [_item(row) for row in await cur.fetchall()]
 
     async def merge_assess_trigger(
-        self, caller: Caller, item_id: str, not_before: datetime | None, reasons: tuple[str, ...]
+        self,
+        caller: Caller,
+        item_id: str,
+        not_before: datetime | None,
+        reasons: tuple[str, ...],
+        *,
+        woken_by: tuple[dict[str, Any], ...] = (),
     ) -> Item:
         """Merge a new trigger into an open `assess` item: the earlier date wins, and no
-        date is the earliest; the reasons it does not have yet are appended.
+        date is the earliest; the reasons it does not have yet are appended, and so are the
+        facts in `woken_by` it does not have yet (the reason `waited-fact`, homelab#4115).
 
         The reconciler only. An item a run holds is returned as it is: a trigger while a
         run is on the issue does nothing.
         """
         async with self._as(caller) as conn:
             await conn.execute(
-                "SELECT merge_assess_trigger(%s, %s, %s)", (item_id, not_before, list(reasons))
+                "SELECT merge_assess_trigger(%s, %s, %s, %s)",
+                (item_id, not_before, list(reasons), Jsonb(list(woken_by))),
             )
             item = await self._fetch(conn, item_id)
         if item is None:

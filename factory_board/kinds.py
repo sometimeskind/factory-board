@@ -146,6 +146,8 @@ class AssessReason(StrEnum):
     BUG_SEEN = "bug-seen"
     # The board: the issue's `plan` item closed as planned (homelab#4046).
     PLANNED = "planned"
+    # A fact a dated item waits on came true (homelab#4115): the item's `woken_by` names it.
+    WAITED_FACT = "waited-fact"
 
 
 class ContinuationCause(StrEnum):
@@ -1052,6 +1054,63 @@ class BugSeen(_Model):
     why: Why
 
 
+class IssueClosedFact(_Model):
+    """The issue is closed. GitHub shows it: the reconciler wakes the wait."""
+
+    fact: Literal["issue-closed"]
+    repo: Repo
+    number: Number
+
+
+class PrMergedFact(_Model):
+    """The PR is merged. GitHub shows it: the reconciler wakes the wait."""
+
+    fact: Literal["pr-merged"]
+    repo: Repo
+    number: Number
+
+
+class PrLiveFact(_Model):
+    """The PR's change is live and healthy: the last open `deploy-check` of the PR closed
+    `healthy`. The board sees it."""
+
+    fact: Literal["pr-live"]
+    repo: Repo
+    number: Number
+
+
+class ItemClosedFact(_Model):
+    """The board's item closed, however it closed. The board sees it."""
+
+    fact: Literal["item-closed"]
+    id: ItemRef
+
+
+# A fact a wait waits for (homelab#4115).
+WaitFact = Annotated[
+    IssueClosedFact | PrMergedFact | PrLiveFact | ItemClosedFact, Field(discriminator="fact")
+]
+
+# The facts the board sees itself; the other two are on GitHub, for the reconciler.
+BOARD_WAIT_FACTS: frozenset[str] = frozenset({"item-closed", "pr-live"})
+
+# How many facts one wait names.
+MAX_WAIT_FACTS = 10
+
+
+def _facts_differ(facts: tuple[WaitFact, ...]) -> tuple[WaitFact, ...]:
+    if len(set(facts)) != len(facts):
+        raise ValueError("a fact is named twice")
+    return facts
+
+
+WaitFacts = Annotated[
+    tuple[WaitFact, ...],
+    Field(min_length=1, max_length=MAX_WAIT_FACTS),
+    AfterValidator(_facts_differ),
+]
+
+
 class Assess(_Model):
     """An issue to assess, a PR, an alert group or a bug seen in passing: the board writes
     one on a PR whose deploy check found the change unhealthy when the PR references no
@@ -1069,6 +1128,12 @@ class Assess(_Model):
     bug_seen: BugSeen | None = Field(default=None, exclude_if=lambda value: value is None)
     # On a dated item: what to check once the date is reached.
     note: Prose | None = None
+    # On a dated item: the facts its wait named (`Wait.on`), which wake it before its date.
+    # The board's to write, from the close (homelab#4115). Left out when None.
+    waits_on: WaitFacts | None = Field(default=None, exclude_if=lambda value: value is None)
+    # On a woken item: the facts that woke it, each once (the reason `waited-fact`). Left out
+    # when None.
+    woken_by: WaitFacts | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _one_subject(self) -> Self:
@@ -1079,6 +1144,9 @@ class Assess(_Model):
                 "an assess item is about an issue, a PR, an alert or a bug seen in passing: "
                 "set exactly one of issue, pr and alert, or bug_seen alone"
             )
+        waits = self.waits_on is not None or self.woken_by is not None
+        if waits and self.issue is None and self.pr is None:
+            raise ValueError("`waits_on` and `woken_by` are for an item on an issue or a PR")
         return self
 
     @property
@@ -1627,10 +1695,14 @@ class RubricChecked(_Model):
 
 
 class Wait(_Model):
-    """When to assess the issue again, and what to check then."""
+    """When to assess the issue again, and what to check then. `on` names the facts the
+    issue waits for (homelab#4115): the board keeps them on the dated item as `waits_on`,
+    and a fact that comes true wakes it before `not_before`, which stays the fallback."""
 
     not_before: AwareDatetime
     note: Prose
+    # Left out of the result when None, so a wait without it reads as before.
+    on: WaitFacts | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 # The option of an assess run's "should it be done" decision item that lets a later run
