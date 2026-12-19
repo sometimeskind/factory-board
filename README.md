@@ -186,7 +186,9 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 - Every session holds the same token, so a session's ID is asserted, not proven.
 - The dispatcher's token is the tick's. Beside claiming, it reports what only the tick knows:
   `report_status` each pass and `report_run` for each run it collects
-  ([What the tick reports](#what-the-tick-reports)).
+  ([What the tick reports](#what-the-tick-reports)). It also reads each stage's result
+  schema for the run kits it builds (`result_schemas`,
+  [What a run's result may hold](#what-a-runs-result-may-hold)).
 - The history gate's token is the board gate's, which serves the factory's history to assess
   runs: it has `factory_history` and no other tool
   ([The factory's history](#the-factorys-history)).
@@ -271,7 +273,7 @@ hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 | Session | `create_item`, `list_items`, `get_item`, `update_pr_head` |
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
-| Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `get_item`, `list_pipeline_items`, `list_assessments` |
+| Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `result_schemas`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `write_work_item`; a plan run also `my_issue_items` |
 | Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)) |
 | History gate | `factory_history` ([The factory's history](#the-factorys-history)) |
@@ -427,6 +429,29 @@ hold counts and names only: no text from a run's stream.
   and seat. The one tool that reads the records is the history gate's `factory_history`
   ([The factory's history](#the-factorys-history)). Runs before the migration are not
   backfilled.
+
+### What a run's result may hold
+
+A run writes its result to a file, and the factory checks the file against its stage's JSON
+Schema before it submits it (homelab#4116). `result_schemas(stage)` serves that schema, built
+from the running board's models at request time (`result_schema` in `factory_board/kinds.py`),
+in the shape the factory's committed copies have (`factory/results/<stage>.json`, written by
+its `refresh.py`). It is the dispatcher's, read-only.
+
+- With `stage` it answers that stage's object; without, every stage's under `stages`. The
+  stages are each one with a result model (`STAGE_RESULTS`), an operator kind its run may
+  write (`RUN_CREATES`) or a reason it may release with (`RUN_RELEASES`). Any other stage is
+  refused.
+- `close` is the stage's result model's schema (null when it has none). `creates` holds the
+  schema of each operator kind its run may write, by kind. `work` is assess's alone: the
+  issue's `work` item as an assess close carries it, `IssueWork` without `kind`, `issue`,
+  `follows` and `done_when`, which the board and the runner fill. `releases` holds each
+  reason its run may release with, and whether it needs `not_before` (only `not-live`).
+  `format` says how the result file holds them.
+- `board` names this repository, the commit the image was built from and Pydantic's version.
+  The commit is the image's `FACTORY_BOARD_REVISION`, which the Dockerfile sets from its
+  build argument of the same name; an image built without it reports `null`.
+  `tests/results/` holds the factory's copies the tests compare the schemas with.
 
 ### The factory's history
 
@@ -1015,6 +1040,7 @@ wake assess.
 | `FACTORY_BOARD_HISTORY_GATE_TOKEN_SHA256` | The SHA-256 of the history gate's token. Unset, that token is off and nothing reads the factory's history |
 | `FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256` | The SHA-256 of Alertmanager's token, for the hook only. Unset, the hook refuses every request. The seven hashes must differ, and none may be the hash of an empty token |
 | `FACTORY_BOARD_ALERT_STAGE` | The stage an alert-born item goes to: `assess` (the default) or `incident` ([The incident stage](#the-incident-stage)). Anything else is refused at start-up |
+| `FACTORY_BOARD_REVISION` | The full commit SHA the image was built from, which `result_schemas` reports. The Dockerfile sets it from the build argument `FACTORY_BOARD_REVISION`; empty or unset, the board reports none. Anything but 40 lower-case hex characters is refused at start-up |
 | `FACTORY_BOARD_SESSION_KEY` | The HMAC key of the overview page's cookies, at least 32 characters. Unset, every page path is 404 ([The overview page](#the-overview-page)) |
 | `FACTORY_BOARD_MATRIX_URL` | Synapse's base URL, `http` or `https` ([Matrix](#matrix)) |
 | `FACTORY_BOARD_MATRIX_USER_ID` | The bot's Matrix ID, `@factory:<server>` |

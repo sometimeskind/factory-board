@@ -19,8 +19,9 @@ import json
 import re
 import unicodedata
 from enum import StrEnum
-from typing import Annotated, Literal, Self, get_args
+from typing import Annotated, Any, Literal, Self, cast, get_args
 
+import pydantic
 from pydantic import (
     AfterValidator,
     AwareDatetime,
@@ -1884,6 +1885,109 @@ MAX_WAIT_DAYS = 90
 RUN_RELEASES: dict[str, frozenset[ReleaseReason]] = {
     StageKind.DEPLOY_CHECK.value: frozenset({ReleaseReason.NOT_LIVE}),
 }
+
+
+# --- What a run's result may hold (homelab#4117) ------------------------------------------
+# The factory checks a run's result file against each stage's JSON Schema before it submits
+# it. The dispatcher reads that schema from the running board (`result_schemas`), built here
+# from the same models at request time, in the shape the factory's `factory/results/refresh.py`
+# wrote its committed copy in.
+
+# The operator kinds' models, by kind.
+OPERATOR_MODELS: dict[str, type[_OperatorItem]] = {
+    OperatorKind.PR_APPROVE.value: PrApprove,
+    OperatorKind.PR_MERGE.value: PrMerge,
+    OperatorKind.TERRAFORM_APPLY.value: TerraformApply,
+    OperatorKind.KUBECTL.value: Kubectl,
+    OperatorKind.MUSIC_TOOL.value: MusicTool,
+    OperatorKind.DECISION.value: Decision,
+    OperatorKind.SESSION.value: Session,
+    OperatorKind.MANUAL.value: Manual,
+}
+
+# The stages a run's result has a schema for: each that has a close, a kind to create or a
+# reason to release with.
+RESULT_STAGES: tuple[str, ...] = tuple(sorted({*STAGE_RESULTS, *RUN_CREATES, *RUN_RELEASES}))
+
+# The stage whose close may carry the issue's `work` item, which the runner writes with
+# write_work_item before the close.
+RESULT_WORK_STAGE = StageKind.ASSESS.value
+# The fields of IssueWork a run does not write: the board sets `kind` and `issue`, a run's
+# `work` item follows nothing, and the runner gives it the close's done-when rows.
+RESULT_WORK_OMITS: tuple[str, ...] = ("kind", "issue", "follows", "done_when")
+
+RESULT_BOARD_REPO = "sometimeskind/factory-board"
+RESULT_FORMAT = (
+    'result.json is {"close": <close>} or {"release": {"reason": ..., "not_before": ...}}, '
+    'with an optional "create": [{"item": <one of creates>, "key": ..., "as": <close field>}] '
+    'and, where work is not null, on a close an optional "work": <work>, whose item'
+    "'s ID becomes the close's `work`"
+)
+
+
+def _referenced(schema: object, names: set[str]) -> None:
+    """Add to `names` every local $defs name `schema` references, outside $defs itself."""
+    if isinstance(schema, dict):
+        for key, value in cast("dict[str, object]", schema).items():
+            if key == "$ref" and isinstance(value, str) and value.startswith("#/$defs/"):
+                names.add(value.removeprefix("#/$defs/"))
+            elif key != "$defs":
+                _referenced(value, names)
+    elif isinstance(schema, list):
+        for value in cast("list[object]", schema):
+            _referenced(value, names)
+
+
+def _work_schema() -> dict[str, Any]:
+    """IssueWork's schema without the fields a run does not write, and the $defs only those
+    fields needed."""
+    schema = IssueWork.model_json_schema()
+    properties: dict[str, Any] = schema["properties"]
+    for name in RESULT_WORK_OMITS:
+        properties.pop(name, None)
+    schema["required"] = [name for name in schema.get("required", ()) if name in properties]
+    defs: dict[str, Any] = schema.pop("$defs", {})
+    kept: set[str] = set()
+    _referenced(schema, kept)
+    # A kept definition may reference others.
+    while True:
+        more: set[str] = set()
+        for name in kept:
+            _referenced(defs[name], more)
+        if more <= kept:
+            break
+        kept |= more
+    if kept:
+        schema["$defs"] = {name: defs[name] for name in sorted(kept)}
+    return schema
+
+
+def result_schema(stage: str, commit: str | None) -> dict[str, Any]:
+    """What a `stage` run's result may hold, as JSON Schema: `close` (the stage's result
+    model, or None when it has none yet), `creates` (each operator kind it may write),
+    `work` (the issue's work item, for assess only), `releases` (each reason it may release
+    with, and whether it needs `not_before`), `format`, and `board`: this repository, the
+    commit the running board was built from (None when not known) and Pydantic's version.
+
+    Raises KeyError for a stage that is not one of RESULT_STAGES."""
+    if stage not in RESULT_STAGES:
+        raise KeyError(stage)
+    result = STAGE_RESULTS.get(stage)
+    return {
+        "board": {"repo": RESULT_BOARD_REPO, "commit": commit, "pydantic": pydantic.VERSION},
+        "stage": stage,
+        "close": None if result is None else result.model_json_schema(),
+        "creates": {
+            kind: OPERATOR_MODELS[kind].model_json_schema()
+            for kind in sorted(RUN_CREATES.get(stage, frozenset()))
+        },
+        "work": _work_schema() if stage == RESULT_WORK_STAGE else None,
+        "releases": {
+            reason.value: {"not_before": reason is ReleaseReason.NOT_LIVE}
+            for reason in sorted(RUN_RELEASES.get(stage, frozenset()))
+        },
+        "format": RESULT_FORMAT,
+    }
 
 
 # --- What the tick sends (homelab#3672) ---------------------------------------------------
