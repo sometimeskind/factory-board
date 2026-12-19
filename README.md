@@ -955,7 +955,10 @@ wake assess.
 
 - `done`, `answer` and `defer` work on an item a person holds. `reply` closes such an item
   as replied; on an item someone else holds it attaches the reply and leaves it open.
-  `reject` and `bump` work on any open item.
+  `reject` and `bump` work on any open item. `bump` makes the item urgent and, when its
+  `not_before` is still ahead, sets it to now in the same update: a deferred item, a
+  stage's included, is due at once, and the status says until when it was deferred. An
+  item with no `not_before`, or one already past, keeps it (homelab#4112).
 - `create_item` and `create_keyed_item` take `after`, and `create_item` takes `holds`
   ([Waiting](#waiting)). An item shows `after` and `waiting_on` when it has any, and `holds`
   when it is false. `done` and `answer` are refused on a waiting item. `reject`, and a

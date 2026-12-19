@@ -440,7 +440,8 @@ async def test_bump_leaves_the_time_of_an_item_not_deferred_ahead(
     board: Board, store: Store, deferred: timedelta | None
 ) -> None:
     when = None if deferred is None else datetime.now(UTC).replace(microsecond=0) + deferred
-    item = (await store.create_item(RECONCILER, replace(stage("assess", 104), not_before=when))).item
+    new = replace(stage("assess", 104), not_before=when)
+    item = (await store.create_item(RECONCILER, new)).item
 
     bumped = await board.call(AS_OPERATOR, "bump", item_id=item.id)
     assert bumped["status"] == "urgent"

@@ -849,12 +849,16 @@ def build_server(
         return await call("reject", OPERATOR, run)
 
     async def bump(item_id: ItemId) -> dict[str, Any]:
-        """Make any open item urgent: it is taken first."""
+        """Make any open item urgent: it is taken first. An item deferred to a time still ahead
+        is woken too: it is due now, and the status says until when it was deferred."""
 
         async def run(identity: Identity) -> dict[str, Any]:
-            item = await store.set_urgent(identity.caller, item_id, True)
+            item, woke_from = await store.bump(identity.caller, item_id)
             record("bump", item, identity)
-            return {"status": "urgent", "confirmation": _confirmation(item)}
+            status = "urgent"
+            if woke_from is not None:
+                status += f"; woken, it was deferred until {woke_from.astimezone(UTC).isoformat()}"
+            return {"status": status, "confirmation": _confirmation(item)}
 
         return await call("bump", OPERATOR, run)
 
