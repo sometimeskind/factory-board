@@ -801,6 +801,34 @@ async def test_set_not_before_and_urgent(store: Store) -> None:
         await store.set_urgent(OPERATOR, "zzzzzzzz", True)
 
 
+async def test_bump_makes_urgent_and_wakes_only_an_item_deferred_ahead(store: Store) -> None:
+    """homelab#4112: a bump brings a future not_before to now in the same update."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    ahead, past = now + timedelta(days=2), now - timedelta(hours=1)
+    asleep, due, plain = [
+        (await store.create_item(RECONCILER, replace(stage("assess", n), not_before=when))).item
+        for n, when in ((101, ahead), (102, past), (103, None))
+    ]
+
+    woken, woke_from = await store.bump(OPERATOR, asleep.id)
+    assert woke_from == ahead
+    assert woken.urgent
+    assert woken.not_before is not None and woken.not_before <= datetime.now(UTC)
+    assert woken == replace(asleep, urgent=True, not_before=woken.not_before)
+    for item in (due, plain):
+        assert await store.bump(OPERATOR, item.id) == (replace(item, urgent=True), None)
+    claimable = {entry.item.id for entry in await store.list_claimable(OPERATOR)}
+    assert claimable == {asleep.id, due.id, plain.id}
+
+    # Bumped again, it is not deferred any more: nothing to wake.
+    assert (await store.bump(OPERATOR, asleep.id))[1] is None
+    with pytest.raises(ItemNotFound):
+        await store.bump(OPERATOR, "zzzzzzzz")
+    await store.close_item(OPERATOR, plain.id, Resolution.REJECTED, {"reason": "no"})
+    with pytest.raises(ItemClosed):
+        await store.bump(OPERATOR, plain.id)
+
+
 @pytest.mark.parametrize("caller", [SESSION, RUN, RECONCILER], ids=lambda c: c.identity)
 async def test_no_other_tier_defers_or_bumps(store: Store, caller: Caller) -> None:
     """Not the operator's item, and not even the caller's own."""
@@ -809,6 +837,8 @@ async def test_no_other_tier_defers_or_bumps(store: Store, caller: Caller) -> No
     for item in (theirs, own):
         with pytest.raises(NotPermitted):
             await store.set_urgent(caller, item.id, True)
+        with pytest.raises(NotPermitted):
+            await store.bump(caller, item.id)
         with pytest.raises(NotPermitted):
             await store.set_not_before(caller, item.id, datetime.now(UTC))
         assert await store.get_item(OPERATOR, item.id) == item

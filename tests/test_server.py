@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -26,6 +27,7 @@ from helpers import (
     SHA_A,
     SHA_B,
     seat_of,
+    stage,
 )
 from prometheus_client import REGISTRY
 
@@ -415,6 +417,35 @@ async def test_reject_and_bump_work_on_an_item_the_operator_does_not_hold(board:
     assert (await board.call(AS_NIGHTLY, "list_own_items"))["items"] == []
     # The finding can be written again after the reject.
     assert await board.keyed() != unheld
+
+
+async def test_bump_wakes_a_stage_item_deferred_ahead(board: Board, store: Store) -> None:
+    """homelab#4112: an item nobody holds, asleep until a date, is due once bumped."""
+    until = datetime.now(UTC).replace(microsecond=0) + timedelta(days=2)
+    asleep = (
+        await store.create_item(RECONCILER, replace(stage("assess", 104), not_before=until))
+    ).item
+    assert await store.list_claimable(DISPATCHER) == []
+
+    bumped = await board.call(AS_OPERATOR, "bump", item_id=asleep.id)
+    assert bumped["status"] == f"urgent; woken, it was deferred until {until.isoformat()}"
+    item = await board.call(AS_OPERATOR, "get_item", item_id=asleep.id)
+    assert item["urgent"] is True
+    assert datetime.fromisoformat(item["deferred_until"]) <= datetime.now(UTC)
+    assert [entry.item.id for entry in await store.list_claimable(DISPATCHER)] == [asleep.id]
+
+
+@pytest.mark.parametrize("deferred", [None, timedelta(hours=-1)], ids=["not-deferred", "past"])
+async def test_bump_leaves_the_time_of_an_item_not_deferred_ahead(
+    board: Board, store: Store, deferred: timedelta | None
+) -> None:
+    when = None if deferred is None else datetime.now(UTC).replace(microsecond=0) + deferred
+    new = replace(stage("assess", 104), not_before=when)
+    item = (await store.create_item(RECONCILER, new)).item
+
+    bumped = await board.call(AS_OPERATOR, "bump", item_id=item.id)
+    assert bumped["status"] == "urgent"
+    assert await store.get_item(OPERATOR, item.id) == replace(item, urgent=True)
 
 
 async def test_defer_hides_a_held_item_until_a_time_ahead(board: Board) -> None:

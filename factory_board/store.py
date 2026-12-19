@@ -1169,6 +1169,29 @@ class Store:
                 conn, item_id, sql.SQL("urgent = %(urgent)s"), {"urgent": urgent}
             )
 
+    async def bump(self, caller: Caller, item_id: str) -> tuple[Item, datetime | None]:
+        """Make an open item urgent and, when its `not_before` is still ahead, due now, in one
+        update. Returns the item and the `not_before` it was woken from: None when it was not
+        deferred ahead. The operator tier only."""
+        async with self._as(caller) as conn:
+            # The lock keeps a defer from landing between this read and the update.
+            cur = await conn.execute(
+                "SELECT CASE WHEN not_before > now() THEN not_before END FROM items "
+                "WHERE id = %s AND closed_at IS NULL FOR UPDATE",
+                (item_id,),
+            )
+            row = await cur.fetchone()
+            item = await self._update_open(
+                conn,
+                item_id,
+                sql.SQL(
+                    "urgent = true, "
+                    "not_before = CASE WHEN not_before > now() THEN now() ELSE not_before END"
+                ),
+                {},
+            )
+            return item, None if row is None else row[0]
+
     async def set_head_sha(self, caller: Caller, item_id: str, pr: Subject, head_sha: str) -> Item:
         """Move the head SHA of an open pr-approve or pr-merge item, whoever holds it.
 
