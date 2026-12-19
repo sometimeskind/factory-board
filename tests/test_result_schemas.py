@@ -104,7 +104,8 @@ def test_only_a_deploy_check_releases_and_needs_a_time() -> None:
 
 
 def test_every_stage_with_a_close_creates_or_releases_has_a_schema() -> None:
-    assert RESULT_STAGES == tuple(sorted({*STAGE_RESULTS, *RUN_CREATES, *RUN_RELEASES}))
+    named = {*STAGE_RESULTS, *RUN_CREATES, *RUN_RELEASES}
+    assert tuple(sorted(named)) == RESULT_STAGES
     assert set(RESULT_STAGES) == {"assess", "deploy-check", "incident", "plan", "review", "work"}
     for stage in RESULT_STAGES:
         built = result_schema(stage, SHA_A)
