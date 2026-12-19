@@ -27,6 +27,7 @@ from starlette.responses import PlainTextResponse
 from factory_board import metrics
 from factory_board.auth import Identity
 from factory_board.kinds import (
+    BOARD_WAIT_FACTS,
     CLOSES_ON_CAUSES,
     CLOSES_ON_KINDS,
     FAILED_RUN_RELEASES,
@@ -1088,7 +1089,13 @@ def build_server(
         live inside another PR's change (a satellite's image in homelab's digest PR):
         `carried_by` then names that PR's deploy-check, which a run closed as done with the
         same outcome. The record wakes assess as that run's close would: urgent when
-        unhealthy, and even on an issue the operator holds when stuck."""
+        unhealthy, and even on an issue the operator holds when stuck.
+
+        A dated assess item names in `waits_on` the facts its wait waits for. When an
+        `issue-closed` or a `pr-merged` one comes true, wake it with the reason `waited-fact`
+        and the fact in the item's `woken_by`: the item is due now and keeps each fact once.
+        The two go together, `item-closed` and `pr-live` are the board's to wake, and
+        `waits_on` is the board's to write."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             if not_before is not None and not_before.tzinfo is None:
@@ -1105,6 +1112,15 @@ def build_server(
                 )
             if AssessReason.PLANNED in reasons:
                 raise ToolError("the reason planned is the board's, on the close of a plan item")
+            woken_by = item.woken_by if isinstance(item, Assess) else None
+            if isinstance(item, Assess) and item.waits_on is not None:
+                raise ToolError("waits_on is the board's, from an assess run's wait")
+            if (AssessReason.WAITED_FACT in reasons) != (woken_by is not None):
+                raise ToolError(
+                    "the reason waited-fact goes with woken_by: the facts that came true on GitHub"
+                )
+            if woken_by is not None and any(fact.fact in BOARD_WAIT_FACTS for fact in woken_by):
+                raise ToolError("item-closed and pr-live are the board's to wake")
             if closed_as is not None and not isinstance(item, DeployCheck):
                 raise ToolError("closed_as is for a deploy-check item")
             if after and not isinstance(item, DeployCheck):
@@ -1144,7 +1160,11 @@ def build_server(
             )
             if created.existing and isinstance(item, Assess):
                 merged = await store.merge_assess_trigger(
-                    identity.caller, created.item.id, not_before, names
+                    identity.caller,
+                    created.item.id,
+                    not_before,
+                    names,
+                    woken_by=tuple(fact.model_dump(mode="json") for fact in woken_by or ()),
                 )
                 if merged != created.item:
                     record("merge", merged, identity)
