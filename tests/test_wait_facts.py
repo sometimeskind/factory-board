@@ -21,6 +21,7 @@ from test_carried_deploy_check import carrier
 from test_kinds import ALERT
 from test_run_tools import DEPLOY_CHECK, UNHEALTHY, running
 from test_server import (
+    AHEAD,
     AS_DISPATCHER,
     AS_OPERATOR,
     AS_RECONCILER,
@@ -373,3 +374,48 @@ async def test_a_wake_on_a_held_item_waits_and_goes_to_the_next_item(board: Boar
     assert item["id"] != held
     assert (item["reasons"], item["deferred_until"]) == (["waited-fact"], None)
     assert item["fields"]["woken_by"] == [closed(mine)]
+
+
+# ---- a wake is not the operator acting on the woken issue ----
+
+
+def acts(conn: Any) -> list[tuple[str, str]]:
+    """The issues `operator_acts` says the operator acted on."""
+    return conn.execute(
+        "SELECT subject_repo, subject_ref FROM operator_acts ORDER BY subject_ref::int"
+    ).fetchall()
+
+
+@pytest.mark.parametrize("verb", ["done", "reject"])
+async def test_the_operator_s_close_that_wakes_a_wait_is_no_act_on_the_woken_issue(
+    board: Board, conn: Any, verb: str
+) -> None:
+    mine = await board.create(ELSEWHERE)
+    dated = await dated_on(board, closed(mine))
+    assert acts(conn) == []
+    arguments = {"reason": "not needed"} if verb == "reject" else {}
+    await board.call(AS_OPERATOR, verb, item_id=mine, **arguments)
+    await assert_woken(board, dated, closed(mine))
+    # The close is the operator's act on its own issue (901), not on issue 101 it woke, so
+    # 101's fix-forward count does not start again.
+    assert acts(conn) == [(REPO, "901")]
+    # The operator's own verb on the woken item is an act on its issue.
+    await board.call(AS_OPERATOR, "defer", item_id=dated, until=AHEAD)
+    assert acts(conn) == [(REPO, "101"), (REPO, "901")]
+
+
+async def test_the_operator_s_close_that_wakes_a_held_item_is_no_act_on_its_issue(
+    board: Board, conn: Any
+) -> None:
+    mine = await board.create(ELSEWHERE)
+    dated = await dated_on(board, closed(mine))
+    run, held = await assessing(board, 2)
+    assert held == dated
+    await board.call(AS_OPERATOR, "done", item_id=mine)
+    assert (await board.call(run, "my_item"))["pending_reasons"] == ["waited-fact"]
+    assert acts(conn) == [(REPO, "901")]
+    # The run's close hands the wake on; that is no act of the operator's either.
+    await board.call(run, "close_my_item", result=NONE)
+    (item,) = await issue_101(board)
+    assert item["fields"]["woken_by"] == [closed(mine)]
+    assert acts(conn) == [(REPO, "901")]
