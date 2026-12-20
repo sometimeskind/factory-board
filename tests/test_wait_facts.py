@@ -1,6 +1,6 @@
 """What a wait waits for (homelab#4115): an assess run's `wait.on`, the `waits_on` the board
 keeps on the dated item, the reconciler's wake of it with `waited-fact` and `woken_by`, and
-the board's own wake on `item-closed` and `pr-live` (migrations/0033_wait_facts_wake.sql).
+the board's own wake on `item-closed` and `pr-live` (migrations/0034_wait_facts_wake.sql).
 
 The board, the items and the helpers are test_server.py's, test_assess_run.py's,
 test_run_tools.py's and test_carried_deploy_check.py's. Every repo, number and item here is

@@ -1303,11 +1303,11 @@ def test_the_board_s_functions_are_the_owner_s_and_one_is_called_by_a_tier(
     mine = "board_owner=X/board_owner"
     wake_arguments = "repo text, subject_type text, ref text, reasons text[], urgent boolean"
     assert rows == [
-        # 0033: whether a PR's change is live and healthy, for a wait on `pr-live`.
+        # 0034: whether a PR's change is live and healthy, for a wait on `pr-live`.
         ("board_pr_live", "repo text, pr text", False, path, "board_owner", f"{{{mine}}}"),
         # One only: the three-argument one of 0009, which could not be urgent, is gone.
         ("board_wake_assess", wake_arguments, False, path, "board_owner", f"{{{mine}}}"),
-        # 0033: the wake of the waits on a fact the board sees, and the facts it appends.
+        # 0034: the wake of the waits on a fact the board sees, and the facts it appends.
         ("board_wake_waits", "fact jsonb", False, path, "board_owner", f"{{{mine}}}"),
         (
             "board_woken_fields",
@@ -1325,7 +1325,7 @@ def test_the_board_s_functions_are_the_owner_s_and_one_is_called_by_a_tier(
         # It only moves the row's own reasons and urgency, for whoever unclaims the item.
         ("items_take_pending_reasons", "", False, path, "board_owner", None),
         ("items_wake_assess", "", True, path, "board_owner", f"{{{mine}}}"),
-        # 0033: a close wakes the waits on its `item-closed`, and on its PR's `pr-live`.
+        # 0034: a close wakes the waits on its `item-closed`, and on its PR's `pr-live`.
         ("items_wake_waits", "", True, path, "board_owner", f"{{{mine}}}"),
         # 0016: the dated item of an assess run's wait.
         ("items_write_dated_assess", "", True, path, "board_owner", f"{{{mine}}}"),

@@ -89,6 +89,20 @@ RECONCILER_PASS = Gauge(
 )
 # 1 while the operator's pause stands: the dispatcher then starts only health and digest.
 PAUSED = Gauge("factory_board_paused", "Whether the factory is paused (1) or not (0)")
+# The reconciler's issue snapshot (homelab#4122): one series at 1 per open issue in it, by
+# its state, and none for an issue it does not hold. Read it with the snapshot's age: a
+# repo's series say what is open only while its snapshot is fresh.
+ISSUE_STATE = Gauge(
+    "factory_board_issue_state",
+    "1 for each open issue in the reconciler's snapshot, by its state",
+    ["repo", "issue", "state"],
+)
+# No series for a repo the reconciler has never reported.
+ISSUE_SNAPSHOT_AGE = Gauge(
+    "factory_board_issue_snapshot_age_seconds",
+    "How long before the last refresh each repo's issue snapshot was received",
+    ["repo"],
+)
 LAST_REFRESH = Gauge(
     "factory_board_metrics_refresh_timestamp_seconds",
     "When the item gauges were last read from the database",
@@ -133,4 +147,10 @@ def show(stats: Stats) -> None:
     FIX_FORWARD_ISSUES.set(stats.at_fix_forward_limit)
     RECONCILER_PASS.set(stats.reconciler_pass or 0)
     PAUSED.set(1 if stats.paused else 0)
+    ISSUE_STATE.clear()
+    ISSUE_SNAPSHOT_AGE.clear()
+    for row in stats.issue_states:
+        ISSUE_STATE.labels(row.repo, row.issue, row.state).set(1)
+    for row in stats.snapshot_ages:
+        ISSUE_SNAPSHOT_AGE.labels(row.repo).set(row.age_seconds)
     LAST_REFRESH.set_to_current_time()
