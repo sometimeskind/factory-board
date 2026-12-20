@@ -7,6 +7,7 @@ import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import chain, repeat
+from typing import Any
 
 import psycopg
 import pytest
@@ -28,7 +29,9 @@ from helpers import (
     stage,
 )
 from psycopg import errors
+from psycopg.types.json import Jsonb
 
+from factory_board import metrics
 from factory_board.store import (
     ID_ALPHABET,
     Caller,
@@ -781,6 +784,75 @@ async def test_the_stats_count_per_issue_the_operators_items_that_hold(store: St
     await store.close_item(OPERATOR, first.id, Resolution.DONE)
     await store.close_item(OPERATOR, later.id, Resolution.DONE)
     assert per_issue(await store.stats(RECONCILER)) == {(REPO, "101"): 1}
+
+
+def done_when_row(state: str, kind: str | None = None) -> dict[str, Any]:
+    """A done-when row of an assess close, as close_my_item stores it."""
+    return {"item": "1", "kind": kind, "probe": None, "state": state, "evidence": "the CI run"}
+
+
+async def assessed(
+    store: Store,
+    conn: psycopg.Connection,
+    subject: Subject,
+    outcome: str,
+    rows: list[dict[str, Any]],
+    *,
+    days_ago: int = 0,
+) -> None:
+    """An assess item on the issue, closed `days_ago` days ago with these done-when rows."""
+    new = NewItem(assignee="assess", kind="assess", subject=subject)
+    item = (await store.create_item(RECONCILER, new)).item
+    conn.execute(
+        "UPDATE items SET closed_at = now() - make_interval(days => %s), resolution = 'done', "
+        "result = %s WHERE id = %s",
+        (days_ago, Jsonb({"kind": "assess", "outcome": outcome, "done_when": rows}), item.id),
+    )
+
+
+async def test_the_stats_count_each_issue_s_last_assess_close_by_done_when_state(
+    store: Store, conn: psycopg.Connection
+) -> None:
+    other = "example/other"
+    # Only the last close of an issue counts: 101's earlier one says nothing.
+    await assessed(store, conn, issue(101), "work", [done_when_row("unmet", "ci")], days_ago=3)
+    met = [done_when_row("met", "ci"), done_when_row("met", "ci"), done_when_row("met", "probe")]
+    await assessed(store, conn, issue(101), "close", [*met, done_when_row("met")])
+    # Counts by state, a row without a kind under an empty one.
+    rows = [done_when_row("met"), done_when_row("unmet"), done_when_row("unmet")]
+    await assessed(store, conn, issue(102), "operator", rows)
+    # A close older than the window, and one with no rows, have no series.
+    await assessed(store, conn, issue(103), "close", [done_when_row("met", "ci")], days_ago=8)
+    await assessed(store, conn, issue(104), "none", [])
+    await assessed(store, conn, issue(105, other), "close", [done_when_row("met", "ci")])
+    # An open assess item is no close.
+    await store.create_item(RECONCILER, stage("assess", 106))
+
+    def done_when(stats: Stats) -> dict[tuple[str, str, str, str, str], int]:
+        return {(d.repo, d.issue, d.outcome, d.state, d.kind): d.count for d in stats.done_when}
+
+    expected = {
+        (REPO, "101", "close", "met", "ci"): 2,
+        (REPO, "101", "close", "met", "probe"): 1,
+        (REPO, "101", "close", "met", ""): 1,
+        (REPO, "102", "operator", "met", ""): 1,
+        (REPO, "102", "operator", "unmet", ""): 2,
+        (other, "105", "close", "met", "ci"): 1,
+    }
+    assert done_when(await store.stats(RECONCILER)) == expected
+
+    def series() -> dict[tuple[str, ...], float]:
+        (family,) = metrics.ISSUE_DONE_WHEN.collect()
+        names = ("repo", "issue", "outcome", "state", "kind")
+        return {tuple(s.labels[n] for n in names): s.value for s in family.samples}
+
+    metrics.show(await store.stats(RECONCILER))
+    assert series() == expected
+
+    # The gauge is rewritten on each reading: 102's new last close has no rows.
+    await assessed(store, conn, issue(102), "none", [])
+    metrics.show(await store.stats(RECONCILER))
+    assert series() == {key: count for key, count in expected.items() if key[1] != "102"}
 
 
 # Deferring and bumping are the operator's
