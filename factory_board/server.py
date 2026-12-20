@@ -69,6 +69,8 @@ from factory_board.kinds import (
     RunRecord,
     Seat,
     SeatType,
+    SnapshotIssues,
+    SnapshotRepos,
     StageItem,
     StageKind,
     StageResult,
@@ -80,6 +82,7 @@ from factory_board.kinds import (
     closes_on_refusal,
     incident_item_key_refusal,
     parse_operator_item,
+    snapshot_refusal,
 )
 from factory_board.kinds import Subject as KindSubject
 from factory_board.store import (
@@ -95,6 +98,7 @@ from factory_board.store import (
     Item,
     NewItem,
     NewRunRecord,
+    NewSnapshotIssue,
     Pause,
     Reply,
     Resolution,
@@ -144,9 +148,11 @@ assess item about each entry (reason bug-seen), whose fields name `bug_seen` and
 or alert, under a key of its own. The dispatcher reads the queue of the stages' items, claims
 one for each run it starts and releases a claim when a run is interrupted; it also reports the
 tick's status each pass and writes the record of each run it collects onto the run's claim.
-The history gate reads the factory's history (factory_history: claims with their runs'
-records, and closed items) for an assess run that holds a live claim, and has no other tool. A
-tool outside the caller's tier is refused.
+The reconciler reports each open issue of the factory's repos with the state it computed
+(report_issues), for the overview page and a gauge per issue. The history gate reads the
+factory's history (factory_history: claims with their runs' records, and closed items) for an
+assess run that holds a live claim, and has no other tool. A tool outside the caller's tier is
+refused.
 
 A stage's run signs in with the token its claim returned, and has four tools. my_item reads
 the item the run holds. close_my_item closes it with the stage's result fields: that is the
@@ -1306,6 +1312,58 @@ def build_server(
 
         return await call("record_lead", RECONCILER, run)
 
+    async def report_issues(
+        repos: Annotated[
+            SnapshotRepos,
+            Field(description="the repos whose snapshot this replaces, each once: at most 20"),
+        ],
+        issues: Annotated[
+            SnapshotIssues,
+            Field(description="every open issue of those repos, each in a repo named in repos"),
+        ],
+    ) -> dict[str, Any]:
+        """Report the open issues of the factory's repos with the state you computed for
+        each: it replaces the snapshot of the repos named, whose issues are all those listed
+        for them (none for a repo with no open issue). The board keeps the latest only, and
+        answers with when it received it. Each issue: its repo and number, its title, when
+        it was opened, its state (parked, operator, blocked, review, someone-else, queue, or
+        pipeline while a stage's item is open on it), the state's reason as a short phrase,
+        its labels and its parent's number in the same repo when it has one. Typed and
+        bounded: an unknown field, a string outside its pattern or bound (a title of at most
+        256 characters on one line, with no control or format character and no space at
+        either end), or a value past its bound is refused, and nothing is stored."""
+
+        async def run(identity: Identity) -> dict[str, Any]:
+            refusal = snapshot_refusal(repos, issues)
+            if refusal is not None:
+                raise ToolError(refusal)
+            received = await store.report_issues(
+                identity.caller,
+                repos,
+                [
+                    NewSnapshotIssue(
+                        repo=issue.repo,
+                        number=issue.number,
+                        title=issue.title,
+                        created_at=issue.created_at,
+                        state=issue.state.value,
+                        reason=issue.reason,
+                        labels=issue.labels,
+                        parent=issue.parent,
+                    )
+                    for issue in issues
+                ],
+            )
+            log.info(
+                "[BOARD] verb=report_issues repos=%d issues=%d actor=%s",
+                len(repos),
+                len(issues),
+                identity.caller.identity,
+            )
+            return {"status": "stored", "received_at": _iso(received)}
+
+        return await call("report_issues", RECONCILER, run)
+
     async def heartbeat() -> dict[str, Any]:
         """Record that a pass over GitHub finished without an error. Call it once, at the
         end of each pass: the board exports the time, and an alert on its age says the
@@ -2164,6 +2222,7 @@ def build_server(
         (write_operator_item, write),
         (close_for_fact, final),
         (record_lead, write),
+        (report_issues, write),
         (heartbeat, write),
         (list_claimable, write),
         (claim, write),
