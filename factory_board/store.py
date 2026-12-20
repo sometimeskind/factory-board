@@ -155,6 +155,10 @@ class InvalidItem(StoreError):
     """The database refused a value: a bad ID, assignee, kind, identity or the like."""
 
 
+class NotDeferred(StoreError):
+    """The item is not deferred to a time ahead, so there is nothing to wake."""
+
+
 class ItemWaiting(StoreError):
     """The item waits on an open item, and so can't be closed as done or answered."""
 
@@ -1311,6 +1315,27 @@ class Store:
                 {},
             )
             return item, None if row is None else row[0]
+
+    async def wake(self, caller: Caller, item_id: str) -> tuple[Item, datetime]:
+        """Make an open item whose `not_before` is still ahead due now, and leave `urgent` as
+        it is. Returns the item and the `not_before` it was woken from. NotDeferred when the
+        item has no `not_before`, or one already past. The operator tier only (homelab#4199).
+        """
+        async with self._as(caller) as conn:
+            # The lock keeps a defer from landing between this read and the update.
+            cur = await conn.execute(
+                "SELECT not_before, not_before > now() FROM items "
+                "WHERE id = %s AND closed_at IS NULL FOR UPDATE",
+                (item_id,),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                raise await self._refusal(conn, item_id)
+            until, ahead = row
+            if until is None or not ahead:
+                raise NotDeferred(f"item {item_id} is not deferred to a time ahead")
+            item = await self._update_open(conn, item_id, sql.SQL("not_before = now()"), {})
+            return item, until
 
     async def set_head_sha(self, caller: Caller, item_id: str, pr: Subject, head_sha: str) -> Item:
         """Move the head SHA of an open pr-approve or pr-merge item, whoever holds it.

@@ -126,8 +126,9 @@ sessions and by the nightly check.
 
 The tier belongs to the token. The operator lists items and uses the verbs: done (the
 command was run), answer (a decision), reply (free text), defer (hide until a date), reject
-("not doing this", with a reason), bump (make it urgent) and run (the tool gateway runs a
-kubectl item's command on the cluster, once). A session creates items for the
+("not doing this", with a reason), bump (make it urgent, and due now when deferred), wake
+(make an item deferred ahead due now, and leave it as urgent as it was) and run (the tool
+gateway runs a kubectl item's command on the cluster, once). A session creates items for the
 operator and reads them. The nightly creates keyed items, reads the replies on its own and
 closes its own. The reconciler writes the items that follow from what GitHub shows, for the
 pipeline's stages and for the operator, and closes them when the fact goes away. An item a
@@ -635,7 +636,7 @@ def build_server(
         if item.assignee != "operator" or not _held_by_a_person(item):
             raise ToolError(
                 f"{verb} works on an item you hold; {item_id} is held by "
-                f"{item.claimed_by or 'nobody'}. Reply, reject and bump work on any item"
+                f"{item.claimed_by or 'nobody'}. Reply, reject, bump and wake work on any item"
             )
         return item
 
@@ -874,6 +875,21 @@ def build_server(
             return {"status": status, "confirmation": _confirmation(item)}
 
         return await call("bump", OPERATOR, run)
+
+    async def wake(item_id: ItemId) -> dict[str, Any]:
+        """Bring any open item deferred to a time still ahead forward to now, and leave its
+        urgency as it is: unlike bump, it does not make the item urgent. The status says until
+        when it was deferred. Refused on an item not deferred ahead, and on a closed one."""
+
+        async def run(identity: Identity) -> dict[str, Any]:
+            item, woke_from = await store.wake(identity.caller, item_id)
+            record("wake", item, identity)
+            return {
+                "status": f"woken; it was deferred until {woke_from.astimezone(UTC).isoformat()}",
+                "confirmation": _confirmation(item),
+            }
+
+        return await call("wake", OPERATOR, run)
 
     # ---- a session ----
 
@@ -2281,6 +2297,7 @@ def build_server(
         (reject, final),
         (defer, write),
         (bump, write),
+        (wake, write),
         (create_item, write),
         (update_pr_head, write),
         (create_keyed_item, write),
