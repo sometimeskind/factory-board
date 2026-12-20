@@ -481,6 +481,23 @@ class SnapshotAge:
 
 
 @dataclass(frozen=True)
+class DoneWhenCount:
+    """The done-when rows of an issue's last assess close, of one state and kind, with the
+    close's outcome. `kind` is empty on a row that has none."""
+
+    repo: str
+    issue: str
+    outcome: str
+    state: str
+    kind: str
+    count: int
+
+
+# How long after its last assess close an issue's done-when rows stay in the stats.
+DONE_WHEN_DAYS = 7
+
+
+@dataclass(frozen=True)
 class Stats:
     open: tuple[OpenCount, ...]
     closed: tuple[ClosedCount, ...]
@@ -500,6 +517,9 @@ class Stats:
     snapshot_ages: tuple[SnapshotAge, ...] = ()
     # The tick's last status (migrations/0025), or None before its first report.
     tick: TickSnapshot | None = None
+    # Each issue's last assess close of the last DONE_WHEN_DAYS days, its done-when rows
+    # counted by state and kind (homelab#3783).
+    done_when: tuple[DoneWhenCount, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1975,6 +1995,36 @@ class Store:
                 "SELECT snapshot, pass_at, gate, gate_since, received_at FROM tick_status"
             )
             tick = await status.fetchone()
+            # Each issue's last assess close, as last_assessments picks it, when it closed in
+            # the window: its done-when rows counted by state and kind (homelab#3783). The
+            # window is the same before or after the pick: an issue whose last close is
+            # older has no close in it. A result with no rows, or none, gives no row here.
+            cur = await conn.execute(
+                """
+                SELECT last.subject_repo, last.subject_ref,
+                       COALESCE(last.result ->> 'outcome', ''),
+                       entry.value ->> 'state', COALESCE(entry.value ->> 'kind', ''),
+                       count(*)
+                FROM (
+                    SELECT DISTINCT ON (subject_repo, subject_ref)
+                           subject_repo, subject_ref, result
+                    FROM items
+                    WHERE kind = 'assess' AND closed_at IS NOT NULL
+                      AND subject_type = 'issue'
+                      AND closed_at >= now() - make_interval(days => %s)
+                    ORDER BY subject_repo, subject_ref, closed_at DESC, id
+                ) AS last
+                CROSS JOIN LATERAL jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(last.result -> 'done_when') = 'array'
+                         THEN last.result -> 'done_when' END
+                ) AS entry (value)
+                WHERE jsonb_typeof(entry.value) = 'object'
+                  AND entry.value ->> 'state' IS NOT NULL
+                GROUP BY 1, 2, 3, 4, 5
+                """,
+                (DONE_WHEN_DAYS,),
+            )
+            done_when = [DoneWhenCount(*row) for row in await cur.fetchall()]
         return Stats(
             tuple(open_items),
             tuple(closed_items),
@@ -1987,6 +2037,7 @@ class Store:
             tuple(issue_states),
             tuple(ages),
             None if tick is None else TickSnapshot(**tick),
+            tuple(done_when),
         )
 
     async def list_replies(self, caller: Caller, item_id: str) -> list[Reply]:
