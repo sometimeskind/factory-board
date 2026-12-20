@@ -856,8 +856,11 @@ never the gateway's port. On the MCP's port the path is 404.
   `alerts`) gets 400; everything else gets 2xx, since Alertmanager retries anything else.
 - **Firing.** The group's key is `alert:` and the first 16 hex characters of the SHA-256 of
   `groupKey`. With no open item under it, the hook writes an `assess` item about the alert
-  (subject type `alert`, the 16 characters as its reference), urgent, due five minutes after
-  the notification, with the reason `alert` and held by nobody; or, when the board is set to
+  (subject type `alert`, the 16 characters as its reference), due five minutes after
+  the notification, with the reason `alert` and held by nobody, and urgent when the group's
+  `severity` is `critical` or its alerts share none (factory-board#71: a `warning` that
+  Alertmanager pushes was pushed once already, and an urgent item would page the operator
+  again, as critical); or, when the board is set to
   (`FACTORY_BOARD_ALERT_STAGE=incident`), an `incident` item the same way, with no reason
   ([The incident stage](#the-incident-stage)). Its fields name the group
   only: `{"kind": "assess", "issue": null, "pr": null, "alert": {"group_key": …, "labels":
@@ -898,8 +901,8 @@ pauses it either.
   default, so the hook writes the `assess` item it always has, or `incident`. The homelab's
   side of the stage flips it once its runs are ready to take a page.
 - **The item** is about the alert group: subject type `alert` with no repo, the group's 16
-  hex characters as its reference, keyed `alert:<ref>` and urgent, as the hook writes an
-  `assess` item. Its fields are `{"kind": "incident", "alert": {"group_key": …, "labels":
+  hex characters as its reference, keyed `alert:<ref>`, and urgent for a `critical` page as
+  the hook writes an `assess` item; it ranks first in `claimable` either way. Its fields are `{"kind": "incident", "alert": {"group_key": …, "labels":
   {…}}}`, the group as an `assess` item names it and nothing else. In the database
   `items_incident_on_alert` holds every `incident` item to that subject and key
   (`migrations/0028_incident_kind.sql`), and the `claimable` view ranks it first.

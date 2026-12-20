@@ -191,6 +191,34 @@ async def test_a_firing_group_writes_one_urgent_assess_item(store: Store) -> Non
     assert await store.list_claimable(DISPATCHER) == []
 
 
+@pytest.mark.parametrize(
+    ("severity", "urgent"),
+    [("critical", True), ("warning", False), ("info", False), (None, True)],
+)
+async def test_the_item_is_urgent_for_a_critical_page_only(
+    store: Store, severity: str | None, urgent: bool
+) -> None:
+    """factory-board#71: a warning was pushed once already; its item must not page again."""
+    labels = {k: v for k, v in LABELS.items() if k != "severity"}
+    if severity is not None:
+        labels["severity"] = severity
+    assert await notify(store, commonLabels=labels, alerts=[{"labels": labels}]) == "written"
+    [item] = await alert_items(store)
+    assert item.urgent is urgent
+
+
+async def test_with_the_setting_at_incident_a_warning_writes_a_non_urgent_incident_item(
+    store: Store,
+) -> None:
+    labels = LABELS | {"severity": "warning"}
+    assert (
+        await notify(store, stage="incident", commonLabels=labels, alerts=[{"labels": labels}])
+        == "written"
+    )
+    [item] = await alert_items(store, "incident")
+    assert not item.urgent
+
+
 async def test_a_second_firing_notification_writes_nothing(store: Store) -> None:
     assert await notify(store) == "written"
     [first] = await alert_items(store)
