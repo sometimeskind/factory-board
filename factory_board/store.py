@@ -24,9 +24,9 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
@@ -464,6 +464,23 @@ class ClaimCount:
 
 
 @dataclass(frozen=True)
+class IssueStateRow:
+    """An issue in the reconciler's snapshot and its state, for the gauge."""
+
+    repo: str
+    issue: str
+    state: str
+
+
+@dataclass(frozen=True)
+class SnapshotAge:
+    """How long ago a repo's issue snapshot was received, in seconds."""
+
+    repo: str
+    age_seconds: float
+
+
+@dataclass(frozen=True)
 class Stats:
     open: tuple[OpenCount, ...]
     closed: tuple[ClosedCount, ...]
@@ -477,6 +494,10 @@ class Stats:
     reconciler_pass: float | None
     # Whether the factory is paused.
     paused: bool
+    # Each issue in the reconciler's snapshot with its state, and each repo's snapshot age
+    # (migrations/0033_issue_snapshot.sql).
+    issue_states: tuple[IssueStateRow, ...] = ()
+    snapshot_ages: tuple[SnapshotAge, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -598,6 +619,75 @@ class History:
     claims_more: bool
     items: tuple[Item, ...]
     items_more: bool
+
+
+@dataclass(frozen=True)
+class NewSnapshotIssue:
+    """An open issue as the reconciler reports it (migrations/0033_issue_snapshot.sql): its
+    state is the reconciler's, and `parent` is its parent issue's number in the same repo."""
+
+    repo: str
+    number: int
+    title: str
+    created_at: datetime
+    state: str
+    reason: str
+    labels: tuple[str, ...] = ()
+    parent: int | None = None
+
+
+@dataclass(frozen=True)
+class SnapshotIssue(NewSnapshotIssue):
+    """An issue in the snapshot as the page reads it, with its parent's open sub-issues
+    under it, oldest first."""
+
+    sub_issues: tuple[SnapshotIssue, ...] = ()
+
+
+@dataclass(frozen=True)
+class SnapshotRepo:
+    """A repo the snapshot covers, and when the board received its issues."""
+
+    repo: str
+    received_at: datetime
+
+
+@dataclass(frozen=True)
+class IssueSnapshot:
+    """The reconciler's issue snapshot: the repos it covers, each with when it was received,
+    and their open issues, oldest first, each parent's sub-issues under it."""
+
+    repos: tuple[SnapshotRepo, ...]
+    issues: tuple[SnapshotIssue, ...]
+
+
+def _nest(issues: list[SnapshotIssue]) -> tuple[SnapshotIssue, ...]:
+    """`issues`, oldest first, with each one's open sub-issues under it, oldest first too.
+    An issue whose parent is not in the snapshot (closed, or in another repo) stands alone,
+    and so does each of a loop of parents, which GitHub does not allow, so none is lost."""
+    present = {(issue.repo, issue.number) for issue in issues}
+    children: dict[tuple[str, int], list[SnapshotIssue]] = {}
+    roots: list[SnapshotIssue] = []
+    for issue in issues:
+        parent = (issue.repo, issue.parent) if issue.parent is not None else None
+        if parent is not None and parent in present:
+            children.setdefault(parent, []).append(issue)
+        else:
+            roots.append(issue)
+    placed: set[tuple[str, int]] = set()
+
+    def under(issue: SnapshotIssue) -> SnapshotIssue:
+        key = (issue.repo, issue.number)
+        placed.add(key)
+        subs: list[SnapshotIssue] = []
+        for child in children.get(key, []):
+            if (child.repo, child.number) not in placed:
+                subs.append(under(child))
+        return replace(issue, sub_issues=tuple(subs))
+
+    tree = [under(issue) for issue in roots]
+    tree += [under(issue) for issue in issues if (issue.repo, issue.number) not in placed]
+    return tuple(sorted(tree, key=lambda issue: (issue.created_at, issue.repo, issue.number)))
 
 
 def _about(table: str) -> sql.Composed:
@@ -1034,17 +1124,25 @@ class Store:
             return [_item(row) for row in await cur.fetchall()]
 
     async def merge_assess_trigger(
-        self, caller: Caller, item_id: str, not_before: datetime | None, reasons: tuple[str, ...]
+        self,
+        caller: Caller,
+        item_id: str,
+        not_before: datetime | None,
+        reasons: tuple[str, ...],
+        *,
+        woken_by: tuple[dict[str, Any], ...] = (),
     ) -> Item:
         """Merge a new trigger into an open `assess` item: the earlier date wins, and no
-        date is the earliest; the reasons it does not have yet are appended.
+        date is the earliest; the reasons it does not have yet are appended, and so are the
+        facts in `woken_by` it does not have yet (the reason `waited-fact`, homelab#4115).
 
         The reconciler only. An item a run holds is returned as it is: a trigger while a
         run is on the issue does nothing.
         """
         async with self._as(caller) as conn:
             await conn.execute(
-                "SELECT merge_assess_trigger(%s, %s, %s)", (item_id, not_before, list(reasons))
+                "SELECT merge_assess_trigger(%s, %s, %s, %s)",
+                (item_id, not_before, list(reasons), Jsonb(list(woken_by))),
             )
             item = await self._fetch(conn, item_id)
         if item is None:
@@ -1613,6 +1711,78 @@ class Store:
             )
             return [_recorded_run(row) for row in await cur.fetchall()]
 
+    # ---- the issue snapshot (migrations/0033_issue_snapshot.sql) ----
+
+    async def report_issues(
+        self, caller: Caller, repos: Sequence[str], issues: Sequence[NewSnapshotIssue]
+    ) -> datetime:
+        """Replace the snapshot of `repos` with `issues`: each repo's issues go, and these
+        take their place, in one transaction. The reconciler only. Returns when the board
+        received it, at the database's time. Raises InvalidItem for no repo, or an issue in
+        a repo that is not named."""
+        named = list(dict.fromkeys(repos))
+        if not named:
+            raise InvalidItem("a report names at least one repo")
+        stray = next((issue for issue in issues if issue.repo not in named), None)
+        if stray is not None:
+            raise InvalidItem(f"issue {stray.repo}#{stray.number} is in a repo not named")
+        async with self._as(caller) as conn:
+            await conn.execute("DELETE FROM snapshot_issues WHERE repo = ANY(%s)", (named,))
+            await conn.execute("DELETE FROM issue_snapshots WHERE repo = ANY(%s)", (named,))
+            cur = await conn.execute(
+                "INSERT INTO issue_snapshots (repo) SELECT unnest(%s::text[]) "
+                "RETURNING received_at",
+                (named,),
+            )
+            received = await cur.fetchall()
+            if issues:
+                await cur.executemany(
+                    "INSERT INTO snapshot_issues "
+                    "(repo, number, title, created_at, state, reason, labels, parent) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                    [
+                        (
+                            issue.repo,
+                            issue.number,
+                            issue.title,
+                            issue.created_at,
+                            issue.state,
+                            issue.reason,
+                            list(issue.labels),
+                            issue.parent,
+                        )
+                        for issue in issues
+                    ],
+                )
+        return received[0][0]
+
+    async def issue_snapshot(self, caller: Caller) -> IssueSnapshot:
+        """The reconciler's issue snapshot, for the page: the repos it covers with when each
+        was received, and their open issues oldest first, each parent's open sub-issues
+        under it. Empty before the first report. The operator and the process tier."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute("SELECT repo, received_at FROM issue_snapshots ORDER BY repo")
+            repos = tuple(SnapshotRepo(*row) for row in await cur.fetchall())
+            cur = await conn.execute(
+                "SELECT repo, number, title, created_at, state, reason, labels, parent "
+                "FROM snapshot_issues ORDER BY created_at, repo, number"
+            )
+            rows = await cur.fetchall()
+        issues = [
+            SnapshotIssue(
+                repo=row[0],
+                number=row[1],
+                title=row[2],
+                created_at=row[3],
+                state=row[4],
+                reason=row[5],
+                labels=tuple(row[6]),
+                parent=row[7],
+            )
+            for row in rows
+        ]
+        return IssueSnapshot(repos, _nest(issues))
+
     # ---- the factory's history (homelab#3677) ----
 
     async def factory_history(
@@ -1789,6 +1959,15 @@ class Store:
             cur = await conn.execute("SELECT EXISTS (SELECT FROM pause)")
             paused = await cur.fetchone()
             assert paused is not None
+            cur = await conn.execute("SELECT repo, number::text, state FROM snapshot_issues")
+            issue_states = [IssueStateRow(*row) for row in await cur.fetchall()]
+            # Against the clock, not the transaction's start: a report that committed after
+            # this transaction began is seen here, and its age is never below 0.
+            cur = await conn.execute(
+                "SELECT repo, GREATEST(extract(epoch FROM clock_timestamp() - received_at), 0)"
+                "::float8 FROM issue_snapshots"
+            )
+            ages = [SnapshotAge(*row) for row in await cur.fetchall()]
         return Stats(
             tuple(open_items),
             tuple(closed_items),
@@ -1798,6 +1977,8 @@ class Store:
             at_limit[0],
             None if beat is None else beat[0],
             paused[0],
+            tuple(issue_states),
+            tuple(ages),
         )
 
     async def list_replies(self, caller: Caller, item_id: str) -> list[Reply]:
