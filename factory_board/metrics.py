@@ -244,9 +244,7 @@ def show(stats: Stats) -> None:
         ISSUE_OPEN_ITEMS.labels(row.repo, row.issue).set(row.count)
     ISSUE_DONE_WHEN.clear()
     for row in stats.done_when:
-        ISSUE_DONE_WHEN.labels(row.repo, row.issue, row.outcome, row.state, row.kind).set(
-            row.count
-        )
+        ISSUE_DONE_WHEN.labels(row.repo, row.issue, row.outcome, row.state, row.kind).set(row.count)
     CLAIMABLE_ITEMS.clear()
     OLDEST_CLAIMABLE_ITEM.clear()
     CLAIMS.clear()
