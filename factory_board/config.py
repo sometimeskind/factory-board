@@ -61,6 +61,7 @@ class Settings:
 
 
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+_COMMIT = re.compile(r"[0-9a-f]{40}")
 _EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 _IDENTITY_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _HEADER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
@@ -183,10 +184,15 @@ class ServerSettings:
     # How the board acts as its Matrix bot (homelab#4066). None while the three
     # FACTORY_BOARD_MATRIX_* settings are unset: the board then has no Matrix client.
     matrix: MatrixSettings | None = None
+    # The commit the image was built from, which result_schemas reports (homelab#4117): the
+    # Dockerfile sets it from its build argument. None when the build named none.
+    revision: str | None = None
 
     def __post_init__(self) -> None:
         if not _IDENTITY_NAME.fullmatch(self.operator):
             raise ConfigError("FACTORY_BOARD_OPERATOR is not a username")
+        if self.revision is not None and not _COMMIT.fullmatch(self.revision):
+            raise ConfigError("FACTORY_BOARD_REVISION is not a full commit SHA")
         if self.alert_stage not in ALERT_STAGES:
             raise ConfigError(
                 f"FACTORY_BOARD_ALERT_STAGE is {' or '.join(ALERT_STAGES)}, not {self.alert_stage}"
@@ -272,6 +278,7 @@ class ServerSettings:
             session_key=optional("FACTORY_BOARD_SESSION_KEY"),
             alert_stage=optional("FACTORY_BOARD_ALERT_STAGE") or StageKind.ASSESS.value,
             matrix=MatrixSettings.from_env(env),
+            revision=optional("FACTORY_BOARD_REVISION"),
         )
 
     def matrix_operator(self) -> str | None:

@@ -34,6 +34,7 @@ from factory_board.kinds import (
     MAX_WAIT_DAYS,
     MAX_WORK_PULL_REQUESTS,
     NOT_PLANNED,
+    RESULT_STAGES,
     RUN_CREATES,
     RUN_RELEASES,
     RUN_TIMELINE_KINDS,
@@ -82,6 +83,7 @@ from factory_board.kinds import (
     closes_on_refusal,
     incident_item_key_refusal,
     parse_operator_item,
+    result_schema,
     snapshot_refusal,
 )
 from factory_board.kinds import Subject as KindSubject
@@ -147,7 +149,8 @@ stage's run closes its item as done with a bug-seen entry in its friction, the b
 assess item about each entry (reason bug-seen), whose fields name `bug_seen` and no issue, PR
 or alert, under a key of its own. The dispatcher reads the queue of the stages' items, claims
 one for each run it starts and releases a claim when a run is interrupted; it also reports the
-tick's status each pass and writes the record of each run it collects onto the run's claim.
+tick's status each pass, writes the record of each run it collects onto the run's claim, and
+reads each stage's result schema (result_schemas) for the run kits it builds.
 The reconciler reports each open issue of the factory's repos with the state it computed
 (report_issues), for the overview page and a gauge per issue. The history gate reads the
 factory's history (factory_history: claims with their runs' records, and closed items) for an
@@ -584,10 +587,12 @@ def build_server(
     operator: str,
     auth: Any = None,
     gateway: bool = False,
+    revision: str | None = None,
 ) -> FastMCP:
     """`operator` is the operator's username: `human:<operator>` holds a session's items.
     `gateway` says whether the tool gateway's token is configured: without it nothing would
-    take a run, and an item runs once, so `run` is refused."""
+    take a run, and an item runs once, so `run` is refused. `revision` is the commit the
+    board's image was built from, which `result_schemas` reports; None when not known."""
     mcp = FastMCP("factory-board", instructions=INSTRUCTIONS, auth=auth)
     operator_identity = f"human:{operator}"
 
@@ -1662,6 +1667,32 @@ def build_server(
 
         return await call("report_run", DISPATCHER, run)
 
+    async def result_schemas(
+        stage: Annotated[
+            str | None,
+            Field(description="one stage's, such as assess; every stage's when left out"),
+        ] = None,
+    ) -> dict[str, Any]:
+        """What a stage's run may put in its result file, as JSON Schema built from the
+        running board's models: `close` (the stage's result, null when it has none yet),
+        `creates` (each operator kind its run may write), `work` (the issue's work item an
+        assess run's close may carry, null for the other stages), `releases` (each reason
+        its run may release with, and whether it needs `not_before`), `format` (how the file
+        holds them) and `board` (this repository, the commit the board's image was built
+        from or null, and Pydantic's version). With `stage`, that stage's; without, every
+        stage's under `stages`. A stage with none of them is refused."""
+
+        async def run(identity: Identity) -> dict[str, Any]:
+            if stage is None:
+                return {"stages": {name: result_schema(name, revision) for name in RESULT_STAGES}}
+            if stage not in RESULT_STAGES:
+                raise ToolError(
+                    f"no result schema for the stage {stage!r}: one of {', '.join(RESULT_STAGES)}"
+                )
+            return result_schema(stage, revision)
+
+        return await call("result_schemas", DISPATCHER, run)
+
     # ---- the history gate ----
 
     async def factory_history(
@@ -2229,6 +2260,7 @@ def build_server(
         (release, write),
         (report_status, write),
         (report_run, write),
+        (result_schemas, read_only),
         (factory_history, read_only),
         (my_item, read_only),
         (add_timeline_entry, write),

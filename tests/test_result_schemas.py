@@ -1,0 +1,173 @@
+"""Each stage's result schema, as the dispatcher reads it from the running board (homelab#4117).
+
+tests/results/ holds the factory's committed copies, which its `factory/results/refresh.py`
+wrote from factory-board 57a5214 (sometimeskind/factory#33). The models they were built from
+have not changed since, so the board's own must match them field for field: the factory then
+checks a run's result against the running board instead of a copy.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pydantic
+import pytest
+import test_server
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
+from helpers import SHA_A
+from test_server import (
+    AS_DISPATCHER,
+    AS_GATEWAY,
+    AS_HISTORY_GATE,
+    AS_NIGHTLY,
+    AS_OPERATOR,
+    AS_RECONCILER,
+    AS_RUN,
+    AS_SESSION,
+    Board,
+)
+
+from factory_board.auth import Identity
+from factory_board.kinds import (
+    RESULT_STAGES,
+    RUN_CREATES,
+    RUN_RELEASES,
+    STAGE_RESULTS,
+    AssessResult,
+    IssueWork,
+    result_schema,
+)
+from factory_board.server import build_server
+from factory_board.store import Store
+
+board = test_server.board
+
+RESULTS = Path(__file__).parent / "results"
+# What refresh.py writes for a stage, but the board's commit and Pydantic's version.
+COMPARED = ("stage", "close", "creates", "work", "releases", "format")
+
+
+def committed(stage: str) -> dict[str, Any]:
+    return json.loads((RESULTS / f"{stage}.json").read_text())
+
+
+def compared(schema: dict[str, Any]) -> dict[str, Any]:
+    return {name: schema[name] for name in COMPARED}
+
+
+# ---- the schema, from the models ----
+
+
+@pytest.mark.parametrize("stage", ["work", "incident"])
+def test_a_stage_s_schema_is_the_factory_s_committed_copy(stage: str) -> None:
+    copy = committed(stage)
+    built = result_schema(stage, None)
+    assert compared(built) == compared(copy)
+    assert set(built) == set(copy)
+    assert built["board"] == {
+        "repo": copy["board"]["repo"],
+        "commit": None,
+        "pydantic": copy["board"]["pydantic"],
+    }
+
+
+def test_assess_s_schema_has_its_close_creates_and_work_item() -> None:
+    built = result_schema("assess", None)
+    # An assess run creates what an incident run does: a decision or a session.
+    assert built["creates"] == committed("incident")["creates"]
+    assert built["close"] == AssessResult.model_json_schema()
+    assert built["releases"] == {}
+    assert built["format"] == committed("work")["format"]
+    # The work item, as a run writes it: the board sets kind and issue, and the runner gives
+    # it the close's done-when rows; the item follows nothing.
+    work = built["work"]
+    whole = IssueWork.model_json_schema()
+    assert set(work["properties"]) == {"repo", "files", "evidence", "pull_requests"}
+    assert work["properties"] == {
+        name: whole["properties"][name] for name in ("repo", "files", "evidence", "pull_requests")
+    }
+    assert work["required"] == ["repo", "files"]
+    assert (work["title"], work["additionalProperties"]) == ("IssueWork", False)
+    # None of what is left refers to a definition, so none is kept.
+    assert "$defs" not in work
+    assert "$ref" not in json.dumps(work)
+
+
+def test_only_a_deploy_check_releases_and_needs_a_time() -> None:
+    assert result_schema("deploy-check", None)["releases"] == {"not-live": {"not_before": True}}
+    for stage in RESULT_STAGES:
+        if stage != "deploy-check":
+            assert result_schema(stage, None)["releases"] == {}
+
+
+def test_every_stage_with_a_close_creates_or_releases_has_a_schema() -> None:
+    named = {*STAGE_RESULTS, *RUN_CREATES, *RUN_RELEASES}
+    assert tuple(sorted(named)) == RESULT_STAGES
+    assert set(RESULT_STAGES) == {"assess", "deploy-check", "incident", "plan", "review", "work"}
+    for stage in RESULT_STAGES:
+        built = result_schema(stage, SHA_A)
+        assert built["stage"] == stage
+        assert built["close"] == STAGE_RESULTS[stage].model_json_schema()
+        assert set(built["creates"]) == RUN_CREATES[stage]
+        assert built["work"] is None or stage == "assess"
+        assert built["board"] == {
+            "repo": "sometimeskind/factory-board",
+            "commit": SHA_A,
+            "pydantic": pydantic.VERSION,
+        }
+
+
+@pytest.mark.parametrize("stage", ["retro", "health", "nope", ""])
+def test_a_stage_with_no_result_has_no_schema(stage: str) -> None:
+    with pytest.raises(KeyError):
+        result_schema(stage, None)
+
+
+# ---- the dispatcher's tool ----
+
+
+async def test_the_dispatcher_reads_one_stage_s_schema(board: Board) -> None:
+    for stage in RESULT_STAGES:
+        read = await board.call(AS_DISPATCHER, "result_schemas", stage=stage)
+        assert read == result_schema(stage, None)
+    work = await board.call(AS_DISPATCHER, "result_schemas", stage="work")
+    assert compared(work) == compared(committed("work"))
+
+
+async def test_the_dispatcher_reads_every_stage_s_schema(board: Board) -> None:
+    read = await board.call(AS_DISPATCHER, "result_schemas")
+    assert read == {"stages": {stage: result_schema(stage, None) for stage in RESULT_STAGES}}
+
+
+async def test_the_board_names_the_commit_its_image_was_built_from(store: Store) -> None:
+    async def dispatcher() -> Identity:
+        return AS_DISPATCHER
+
+    server = build_server(store, dispatcher, "operator", revision=SHA_A)
+    async with Client(server) as client:
+        one = (await client.call_tool("result_schemas", {"stage": "assess"})).data
+        every = (await client.call_tool("result_schemas", {})).data
+    assert one["board"]["commit"] == SHA_A
+    assert {schema["board"]["commit"] for schema in every["stages"].values()} == {SHA_A}
+
+
+@pytest.mark.parametrize("stage", ["retro", "health", "nope", "Work"])
+async def test_an_unknown_stage_is_refused(board: Board, stage: str) -> None:
+    with pytest.raises(ToolError, match="no result schema for the stage"):
+        await board.call(AS_DISPATCHER, "result_schemas", stage=stage)
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [AS_OPERATOR, AS_SESSION, AS_NIGHTLY, AS_RECONCILER, AS_RUN, AS_GATEWAY, AS_HISTORY_GATE],
+)
+async def test_a_caller_outside_the_dispatcher_s_tier_is_refused(
+    board: Board, identity: Identity
+) -> None:
+    with pytest.raises(ToolError, match="not a tool of this caller's tier"):
+        await board.call(identity, "result_schemas", stage="work")
+    with pytest.raises(ToolError, match="not a tool of this caller's tier"):
+        await board.call(identity, "result_schemas")

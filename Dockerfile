@@ -14,6 +14,10 @@ COPY migrations/ /app/migrations/
 ENV PATH=/opt/venv/bin:$PATH \
     FACTORY_BOARD_MIGRATIONS_DIR=/app/migrations
 WORKDIR /app
+# The commit the image is built from, which result_schemas reports (homelab#4117). Built
+# without the argument, it is empty and the board reports none.
+ARG FACTORY_BOARD_REVISION=""
+ENV FACTORY_BOARD_REVISION=$FACTORY_BOARD_REVISION
 
 # Non-root; the pod also sets runAsNonRoot and a read-only root filesystem.
 USER 65532:65532

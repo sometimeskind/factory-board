@@ -152,6 +152,18 @@ def test_the_alert_stage_is_assess_unless_set_to_incident() -> None:
             ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_ALERT_STAGE": wrong})
 
 
+def test_the_image_s_revision_is_read_and_a_wrong_one_refused() -> None:
+    # homelab#4117: the Dockerfile sets it from its build argument, empty when none was given.
+    assert ServerSettings.from_env(SERVER_ENV).revision is None
+    assert ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_REVISION": ""}).revision is None
+    commit = "c" * 40
+    env = SERVER_ENV | {"FACTORY_BOARD_REVISION": f" {commit} "}
+    assert ServerSettings.from_env(env).revision == commit
+    for wrong in ("main", "c" * 12, "C" * 40, "c" * 41):
+        with pytest.raises(ConfigError, match="FACTORY_BOARD_REVISION is not a full commit SHA"):
+            ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_REVISION": wrong})
+
+
 @pytest.mark.parametrize("name", sorted(SERVER_ENV))
 def test_each_server_setting_is_required(name: str) -> None:
     env = {key: value for key, value in SERVER_ENV.items() if key != name}

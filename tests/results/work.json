@@ -1,0 +1,322 @@
+{
+  "board": {
+    "commit": "57a52149cc148c3cfdd49b185383d8c02eee50b0",
+    "pydantic": "2.14.4",
+    "repo": "sometimeskind/factory-board"
+  },
+  "close": {
+    "$defs": {
+      "Capability": {
+        "description": "What a stage's role may be given and a run did not have. A fixed list, so the wants\nof many runs can be counted.",
+        "enum": [
+          "metrics",
+          "library-docs",
+          "web",
+          "run-code",
+          "render",
+          "cluster",
+          "music",
+          "other-repos",
+          "subagents",
+          "github",
+          "other"
+        ],
+        "title": "Capability",
+        "type": "string"
+      },
+      "Friction": {
+        "additionalProperties": false,
+        "description": "One thing in the code or the tooling that cost a run (homelab#3579): not a\ncapability it lacked (that is `Want`), and not the item's own task. The board stores\nit; the operator and the retro stage read the count over many runs.",
+        "properties": {
+          "cost": {
+            "$ref": "#/$defs/FrictionCost"
+          },
+          "kind": {
+            "$ref": "#/$defs/FrictionKind"
+          },
+          "where": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Where",
+            "type": "string"
+          },
+          "why": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "where",
+          "cost",
+          "why"
+        ],
+        "title": "Friction",
+        "type": "object"
+      },
+      "FrictionCost": {
+        "enum": [
+          "minutes",
+          "wrong-turn"
+        ],
+        "title": "FrictionCost",
+        "type": "string"
+      },
+      "FrictionKind": {
+        "enum": [
+          "slow",
+          "misleading",
+          "flaky",
+          "toil",
+          "bug-seen"
+        ],
+        "title": "FrictionKind",
+        "type": "string"
+      },
+      "PullRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "exclusiveMinimum": 0,
+            "maximum": 2147483647,
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo": {
+            "maxLength": 140,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$",
+            "title": "Repo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "number"
+        ],
+        "title": "PullRequest",
+        "type": "object"
+      },
+      "Want": {
+        "additionalProperties": false,
+        "description": "One capability a run did not have and would have used. It grants nothing: the\noperator reads the count over many runs and decides what a role gets.",
+        "properties": {
+          "capability": {
+            "$ref": "#/$defs/Capability"
+          },
+          "effect": {
+            "$ref": "#/$defs/WantEffect"
+          },
+          "why": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "capability",
+          "effect",
+          "why"
+        ],
+        "title": "Want",
+        "type": "object"
+      },
+      "WantEffect": {
+        "enum": [
+          "blocked",
+          "slower"
+        ],
+        "title": "WantEffect",
+        "type": "string"
+      },
+      "WorkOutcome": {
+        "description": "How a work run ended.",
+        "enum": [
+          "ready",
+          "gave-up",
+          "fork"
+        ],
+        "title": "WorkOutcome",
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "description": "A work run's close, for an issue's `work` item and for a PR's continuation item.\nThe PR is the unit of review and of deploy: what follows a `ready` close is the\nreconciler's (the `review` item) and, once the PR is live and healthy, the board's\n(the issue's next `work` item when `more`, the `assess` item otherwise).",
+    "properties": {
+      "decision": {
+        "anyOf": [
+          {
+            "pattern": "^[a-z0-9]{8}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Decision"
+      },
+      "friction": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/Friction"
+        },
+        "maxItems": 5,
+        "title": "Friction",
+        "type": "array"
+      },
+      "head_sha": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{40}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Head Sha"
+      },
+      "kind": {
+        "const": "work",
+        "default": "work",
+        "title": "Kind",
+        "type": "string"
+      },
+      "more": {
+        "default": false,
+        "title": "More",
+        "type": "boolean"
+      },
+      "note": {
+        "anyOf": [
+          {
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Note"
+      },
+      "outcome": {
+        "$ref": "#/$defs/WorkOutcome"
+      },
+      "pr": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PullRequest"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "summary": {
+        "maxLength": 500,
+        "minLength": 1,
+        "title": "Summary",
+        "type": "string"
+      },
+      "wanted": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/Want"
+        },
+        "maxItems": 5,
+        "title": "Wanted",
+        "type": "array"
+      }
+    },
+    "required": [
+      "outcome",
+      "summary"
+    ],
+    "title": "WorkResult",
+    "type": "object"
+  },
+  "creates": {
+    "decision": {
+      "$defs": {
+        "Ticket": {
+          "additionalProperties": false,
+          "description": "The issue an operator item belongs to.",
+          "properties": {
+            "number": {
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Number",
+              "type": "integer"
+            },
+            "repo": {
+              "maxLength": 140,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$",
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          "required": [
+            "repo",
+            "number"
+          ],
+          "title": "Ticket",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "decision",
+          "default": "decision",
+          "title": "Kind",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 10,
+          "minItems": 2,
+          "title": "Options",
+          "type": "array"
+        },
+        "summary": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        },
+        "ticket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ticket"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "summary",
+        "options"
+      ],
+      "title": "Decision",
+      "type": "object"
+    }
+  },
+  "format": "result.json is {\"close\": <close>} or {\"release\": {\"reason\": ..., \"not_before\": ...}}, with an optional \"create\": [{\"item\": <one of creates>, \"key\": ..., \"as\": <close field>}] and, where work is not null, on a close an optional \"work\": <work>, whose item's ID becomes the close's `work`",
+  "releases": {},
+  "stage": "work",
+  "work": null
+}
