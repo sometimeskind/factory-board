@@ -82,7 +82,7 @@ What each tier may do with a row (`migrations/0003_access.sql`):
 
 | Tier | SELECT | INSERT | UPDATE | DELETE |
 |---|---|---|---|---|
-| `board_operator` | Every item, edge and reply | Items and replies, as itself | Any open item: close, defer, bump | No |
+| `board_operator` | Every item, edge and reply | Items and replies, as itself | Any open item: close, defer, bump, wake | No |
 | `board_agent` | Every item, edge and reply | Items, as itself and in its own run | An open item it holds itself: close | No |
 | `board_process` | Every item, edge and reply | Items, as itself, never `operator_typed` | An open item it holds itself: close | No |
 
@@ -279,7 +279,7 @@ hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 
 | Tier | Tools |
 |---|---|
-| Operator | `list_items`, `get_item`, `done`, `answer`, `reply`, `defer`, `reject`, `bump`, `run`, `pause`, `resume` |
+| Operator | `list_items`, `get_item`, `done`, `answer`, `reply`, `defer`, `reject`, `bump`, `wake`, `run`, `pause`, `resume` |
 | Session | `create_item`, `list_items`, `get_item`, `update_pr_head` |
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `report_issues`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
@@ -1022,7 +1022,7 @@ pause of homelab#3475).
 
 **The operator acted.** `operator_acts` keeps, per issue, when the operator last acted on
 it: any change a `human:` caller makes to an item of the issue (done, answer, reject, a
-closing reply, defer, bump), a reply on one, and a `pr-approve` item that closes as done
+closing reply, defer, bump, wake), a reply on one, and a `pr-approve` item that closes as done
 (the reconciler closes it on the operator's approval). An item's issue is its subject, the
 `ticket` of an operator's item about something else, or a `deploy-check`'s `issues`. A
 change the board's wake of a wait makes, in the operator's close, is not one: that wake sets
@@ -1056,10 +1056,16 @@ wake assess.
 
 - `done`, `answer` and `defer` work on an item a person holds. `reply` closes such an item
   as replied; on an item someone else holds it attaches the reply and leaves it open.
-  `reject` and `bump` work on any open item. `bump` makes the item urgent and, when its
-  `not_before` is still ahead, sets it to now in the same update: a deferred item, a
+  `reject`, `bump` and `wake` work on any open item. `bump` makes the item urgent and, when
+  its `not_before` is still ahead, sets it to now in the same update: a deferred item, a
   stage's included, is due at once, and the status says until when it was deferred. An
   item with no `not_before`, or one already past, keeps it (homelab#4112).
+- `wake` brings a deferred item forward without making it urgent (homelab#4199): on an open
+  item whose `not_before` is still ahead it sets it to now and leaves `urgent` as it is, so
+  an urgent item stays urgent and one that is not stays not. The status says until when it
+  was deferred. It is refused on an item with no `not_before` or one already past, and on a
+  closed item. A wake of a stage's item does not carry urgency into what its run writes, as
+  a bump would (an assess run writes its work item urgent when its own item is).
 - `create_item` and `create_keyed_item` take `after`, and `create_item` takes `holds`
   ([Waiting](#waiting)). An item shows `after` and `waiting_on` when it has any, and `holds`
   when it is false. `done` and `answer` are refused on a waiting item. `reject`, and a
