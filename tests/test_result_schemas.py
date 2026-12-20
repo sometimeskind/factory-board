@@ -81,19 +81,26 @@ def test_assess_s_schema_has_its_close_creates_and_work_item() -> None:
     assert built["close"] == AssessResult.model_json_schema()
     assert built["releases"] == {}
     assert built["format"] == committed("work")["format"]
-    # The work item, as a run writes it: the board sets kind and issue, and the runner gives
-    # it the close's done-when rows; the item follows nothing.
-    work = built["work"]
+
+
+def test_assess_s_work_item_is_issue_work_without_what_a_run_does_not_write() -> None:
+    # As refresh.py writes it: the board sets kind and issue, the runner gives the item the
+    # close's done-when rows, and the item follows nothing. Those fields leave `properties`
+    # and `required`, and every definition of IssueWork's schema stays: refresh.py keeps them
+    # all, those only the dropped fields name too.
+    work = result_schema("assess", None)["work"]
     whole = IssueWork.model_json_schema()
-    assert set(work["properties"]) == {"repo", "files", "evidence", "pull_requests"}
-    assert work["properties"] == {
-        name: whole["properties"][name] for name in ("repo", "files", "evidence", "pull_requests")
+    kept = ("repo", "files", "evidence", "pull_requests")
+    assert work == {
+        **whole,
+        "properties": {name: whole["properties"][name] for name in kept},
+        "required": ["repo", "files"],
     }
-    assert work["required"] == ["repo", "files"]
-    assert (work["title"], work["additionalProperties"]) == ("IssueWork", False)
-    # None of what is left refers to a definition, so none is kept.
-    assert "$defs" not in work
-    assert "$ref" not in json.dumps(work)
+    assert {"Ticket", "PullRequest", "DoneWhenCheck"} <= set(work["$defs"])
+    # Those definitions are the factory's, as its committed copies have them.
+    ticket = committed("incident")["creates"]["decision"]["$defs"]["Ticket"]
+    assert work["$defs"]["Ticket"] == ticket
+    assert work["$defs"]["PullRequest"] == committed("work")["close"]["$defs"]["PullRequest"]
 
 
 def test_only_a_deploy_check_releases_and_needs_a_time() -> None:
