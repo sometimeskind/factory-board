@@ -448,6 +448,10 @@ hold counts and names only: no text from a run's stream.
   and seat. The one tool that reads the records is the history gate's `factory_history`
   ([The factory's history](#the-factorys-history)). Runs before the migration are not
   backfilled.
+- The metrics export the stored snapshot as gauges (homelab#4144), so a session that has no
+  grant on `tick_status` reads, through Prometheus, which gate holds the dispatcher, how much
+  of each usage window is spent and which seats are busy. They are listed with the other
+  metrics, further down.
 
 ### What a run's result may hold
 
@@ -1071,6 +1075,22 @@ wake assess.
     repo's snapshot was received. A repo never reported has no series. A rule that reads
     `factory_board_issue_state` reads this with it: a repo's series say what is open only
     while its snapshot is fresh.
+- The tick's status, from the same reading ([What the tick reports](#what-the-tick-reports)).
+  Before the first `report_status` none of these has a series, and a window or a seat the
+  last snapshot does not hold has none either. No run, item or tool name is a label.
+  - `factory_board_tick_status_timestamp_seconds`: the time (`at`) of the last reported
+    pass; `factory_board_tick_status_received_timestamp_seconds`: when the board received it.
+    A rule on the tick's silence reads the first against the clock.
+  - `factory_board_dispatch_decision` (by action, gate): 1 for what the dispatcher did on
+    that pass and the gate that held it, `gate` empty when none did.
+  - `factory_board_dispatch_gate_since_timestamp_seconds`: the board's `gate_since`, since
+    which pass the gate (or none) has been the same.
+  - `factory_board_usage_points` and `factory_board_usage_resets_timestamp_seconds` (by
+    window, `w5` or `w7`): each usage window's points and its reset time, as the tick read
+    them.
+  - `factory_board_seat_busy` (by seat): 1 for each seat whose run was going on that pass;
+    `factory_board_seat_last_event_age_seconds` (by seat): how long before the pass its
+    run's last event was.
 
 ## Settings
 
