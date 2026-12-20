@@ -137,12 +137,13 @@ itself writes an issue's assess item when the operator's last open item that hol
 closes, and when the last open deploy-check that names the issue closes: urgent when a
 deploy-check found the change unhealthy. An unhealthy deploy-check whose PR references no
 issue wakes an urgent assess item on the PR instead, whose fields name `pr` and no `issue`. A
-paging alert writes an urgent assess item per alert group, from Alertmanager's webhook, whose
-fields name `alert` (the group's key and its alertname, namespace and severity) and no issue or
-PR; it closes when the group resolves before a run claims it. When the board is set to, the
-hook writes an urgent incident item instead, with the same fields under the same key: the
-incident stage owns the page, and its runs work it one after another. When a factory merge
-deployed to the alert's namespace shortly before it paged, the reconciler records the merge on
+paging alert writes an assess item per alert group, urgent when its severity is critical,
+from Alertmanager's webhook, whose fields name `alert` (the group's key and its alertname,
+namespace and severity) and no issue or PR; it closes when the group resolves before a run
+claims it. When the board is set to, the hook writes an incident item instead, with the
+same fields under the same key: the incident stage owns the page, and its runs work it one
+after another. When a factory merge deployed to the alert's namespace shortly before it
+paged, the reconciler records the merge on
 that item, of either kind, as a lead (leads), for the run working the page; a page never
 pauses the factory. When a
 stage's run closes its item as done with a bug-seen entry in its friction, the board writes an

@@ -1,13 +1,15 @@
 """The Alertmanager hook: `POST /alertmanager` on a port of its own.
 
 A paging alert wakes the factory. Alertmanager's webhook (the version 4 body) brings one
-notification group at a time, and the hook writes one urgent item per group, of the stage
+notification group at a time, and the hook writes one item per group, of the stage
 the board's setting names (FACTORY_BOARD_ALERT_STAGE): `assess` by default, or `incident`
 (homelab#3696), which owns the page while runs work it one after another.
 
 - **Firing**, with no item open under the group's key (`alert:` and the first 16 hex
-  characters of the SHA-256 of `groupKey`): an item about the alert, urgent, due five minutes
-  after the notification and held by nobody; an `assess` item has the reason `alert`. Its
+  characters of the SHA-256 of `groupKey`): an item about the alert, due five minutes
+  after the notification and held by nobody; an `assess` item has the reason `alert`. It is
+  urgent when the group's `severity` is `critical` or the alerts share none, and not urgent
+  for any other severity (factory-board#71). Its
   fields name the group only: its key and, of `commonLabels`, `alertname`, `namespace` and
   `severity`. No annotation, no other label and no alert's own value: item text reaches
   claude.ai, and the run reads the rest through the Grafana gate. An item open under the key
@@ -67,6 +69,15 @@ TOKEN_NAME = "alertmanager"
 CALLER = Caller(Tier.PROCESS, ALERTMANAGER_IDENTITY)
 # A group that resolves this soon closes its item before a run is started on it.
 DUE_AFTER = timedelta(minutes=5)
+
+
+def urgent_for(group: AlertGroup) -> bool:
+    """Whether a group's item is urgent: a `critical` page, or one whose alerts share no
+    severity (factory-board#71). A `warning` that Alertmanager pushes was already pushed
+    once; an urgent item would page the operator again, as critical, from the board.
+    `incident` items rank first in `claimable` whether or not they are urgent."""
+    severity = group.labels.get("severity")
+    return severity is None or severity == "critical"
 
 
 class Notification(BaseModel):
@@ -148,7 +159,7 @@ async def take(
             key=group.key,
             fields=fields,
             not_before=datetime.now(UTC) + DUE_AFTER,
-            urgent=True,
+            urgent=urgent_for(group),
             reasons=reasons,
         ),
     )
