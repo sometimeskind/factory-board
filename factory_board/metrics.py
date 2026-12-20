@@ -57,6 +57,15 @@ ISSUE_OPEN_ITEMS = Gauge(
     "The operator's open items that hold an issue",
     ["repo", "issue"],
 )
+# Each recently assessed issue's last assess close (homelab#3783): its done-when rows, counted
+# by state and kind, under the close's outcome. No series for an issue whose last close is
+# older than store.DONE_WHEN_DAYS or has no row: a reader takes that as "no assess record".
+# `kind` is empty on a row without one, which Prometheus stores as no label.
+ISSUE_DONE_WHEN = Gauge(
+    "factory_board_issue_done_when",
+    "The done-when rows of each recently assessed issue's last assess close, by state and kind",
+    ["repo", "issue", "outcome", "state", "kind"],
+)
 # The queue the dispatcher reads: what a run may be started on now. Every stage of the order
 # has both series, at 0 when its queue is empty, so a rule never sees "no data".
 QUEUE_STAGES = (
@@ -233,6 +242,11 @@ def show(stats: Stats) -> None:
         CLOSED_ITEMS.labels(row.assignee, row.resolution).set(row.count)
     for row in stats.issues:
         ISSUE_OPEN_ITEMS.labels(row.repo, row.issue).set(row.count)
+    ISSUE_DONE_WHEN.clear()
+    for row in stats.done_when:
+        ISSUE_DONE_WHEN.labels(row.repo, row.issue, row.outcome, row.state, row.kind).set(
+            row.count
+        )
     CLAIMABLE_ITEMS.clear()
     OLDEST_CLAIMABLE_ITEM.clear()
     CLAIMS.clear()
