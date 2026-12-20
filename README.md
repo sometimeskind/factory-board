@@ -304,8 +304,9 @@ the operator's is not orphaned.
   reconciler wakes it with `write_stage_item`, the reason `waited-fact` and the fact in the
   item's `woken_by`: the item is due now, and `merge_assess_trigger` appends each fact to
   its `woken_by` once. The reason and `woken_by` go together. Refused: one without the
-  other, an `item-closed` or `pr-live` fact in `woken_by` (the board's to see), and any
-  `waits_on` (the board's to write, from the close).
+  other, an `item-closed` or `pr-live` fact in `woken_by` (the board's to see and wake,
+  [below](#what-the-board-does-by-itself)), and any `waits_on` (the board's to write, from
+  the close).
 - `write_operator_item` writes any operator kind. The reconciler holds a `pr-approve` or
   `pr-merge` item it writes; the operator holds the rest.
   With `key` the item is about a finding and not an issue (the tripwire's, on a commit),
@@ -601,7 +602,7 @@ run holds.
   | `work` | For `work` only: the `work` item the run wrote with `write_work_item` |
   | `items` | The operator's items the run wrote. `operator` and `plan` need one that holds the issue (its ticket is the issue, `holds` true); a `plan` has a `session` item among them, unless it names `plan`; `none` has no item |
   | `plan` | For `plan` only, on an assess item about an issue (homelab#4046): `why` (`repositories`, `size` or `more-chunks`: the work gate failed on the repository count or the size alone), `repos` (1 to 10, each once) and an optional `note`. The board writes the issue's `plan` item from it, in the close's transaction (`migrations/0031_plan_kind.sql`), and the close then needs no item of the operator's. Left out of the result when not given |
-  | `wait` | For `wait` only: `not_before` (ahead, at most 90 days), `note`, and optionally `on`, the facts the issue waits for (homelab#4115): 1 to 10, each once, each one of `{"fact": "issue-closed", "repo", "number"}`, `{"fact": "pr-merged", "repo", "number"}`, `{"fact": "pr-live", "repo", "number"}` and `{"fact": "item-closed", "id"}`. The board writes the issue's next `assess` item from it, in the close's transaction (`migrations/0016_assess_run.sql`): reason `dated`, the note in its fields, and the facts as `waits_on` (`migrations/0032_waits_on.sql`), which `list_pipeline_items` shows the reconciler. `not_before` stays the fallback. When a wake waited on the held item, the item that wake wrote takes the reason, the note and the facts and stays due now |
+  | `wait` | For `wait` only: `not_before` (ahead, at most 90 days), `note`, and optionally `on`, the facts the issue waits for (homelab#4115): 1 to 10, each once, each one of `{"fact": "issue-closed", "repo", "number"}`, `{"fact": "pr-merged", "repo", "number"}`, `{"fact": "pr-live", "repo", "number"}` and `{"fact": "item-closed", "id"}`. The board writes the issue's next `assess` item from it, in the close's transaction (`migrations/0016_assess_run.sql`): reason `dated`, the note in its fields, and the facts as `waits_on` (`migrations/0032_waits_on.sql`), which `list_pipeline_items` shows the reconciler. `not_before` stays the fallback. A fact that comes true wakes the item before it, with the reason `waited-fact` and the fact in `woken_by`: the reconciler wakes `issue-closed` and `pr-merged`, the board `item-closed` and `pr-live` ([What the board does by itself](#what-the-board-does-by-itself)). An `item-closed` or `pr-live` fact that is true already when the close is written wakes the item at once (`migrations/0033_wait_facts_wake.sql`): it is due now, with `["dated", "waited-fact"]` and those facts in `woken_by`. When a wake waited on the held item, the item that wake wrote takes the reason, the note and the facts and stays due now |
   | `comment` | For `close` only: the ID of the comment the issue was closed with |
   | `not_planned` | For `close` only, when the issue was closed as not planned (homelab#3643): the `decision` item on the issue that offered `Close as not planned` and that the operator answered with it. The board checks it is the last such item on the issue to close, so a later answer to the same question takes it back |
 
@@ -715,6 +716,8 @@ written urgent and an open one becomes urgent. No wake makes an urgent item ordi
 | A `deploy-check` that names no issue closed `unhealthy` | `deploy-checks-closed` | On its PR, urgent: assess files the issue. Healthy, stuck or closed for a fact, it wakes nothing |
 | A stage's item closed as done with a `bug-seen` entry in its result's `friction` | `bug-seen` | One new `assess` item per entry, about the entry and not about an issue (below). Assess files the issue or closes `none` |
 | An issue's `plan` item closed as done with the outcome `planned` | `planned` | On its issue, urgent when the plan item was (`migrations/0031_plan_kind.sql`). A close as `operator` wakes nothing: its `decision` holds the issue, and that item's close wakes assess. A stale or another close wakes nothing either ([The plan stage](#the-plan-stage)) |
+| An item closed, of any kind, however it closed and whoever closed it | `waited-fact` | Every open `assess` item whose `waits_on` holds `{"fact": "item-closed", "id": <the item>}`, with that fact appended to its `woken_by` (`migrations/0033_wait_facts_wake.sql`, homelab#4115). Never urgent |
+| The last open `deploy-check` of a PR closed as done with the outcome `healthy`: a run's close, or a record written closed with `carried_by` | `waited-fact` | Every open `assess` item whose `waits_on` holds `{"fact": "pr-live", "repo", "number"}` of that PR, with that fact appended to its `woken_by`. Closed `unhealthy`, `stuck`, for a fact or as a record such as `nothing-to-deploy`, it wakes no wait. Never urgent |
 
 - **The `assess` item about a bug seen in passing** (`migrations/0027_bug_seen_wake.sql`,
   homelab#3987). When an item of any stage (not the operator's) closes as `done` and its
@@ -735,6 +738,15 @@ written urgent and an open one becomes urgent. No wake makes an urgent item ordi
   reconciler's `write_stage_item` refuses an `assess` item about a bug seen and the reason
   `bug-seen`: they are the board's.
 
+- **A wait's facts** (`migrations/0033_wait_facts_wake.sql`, homelab#4115). The two
+  `waited-fact` rows write no new item: they wake the open `assess` items that wait on the
+  fact, on an issue or on a PR, each due now with the reason once and the fact appended to
+  `woken_by` once. An `item-closed` or `pr-live` fact that is true already when a `wait` is
+  written wakes its dated item at once (a `pr-live` one is true when no `deploy-check` of the
+  PR is open and the last that closed closed as done and `healthy`). These wakes take no
+  advisory lock (the close of an `assess` item writes the wait, and must not take one after
+  its row), so a wait written in the very moment its fact comes true, in another
+  transaction, can miss its wake: its `not_before` is the fallback.
 - **The `assess` item on a PR** (`migrations/0013_urgent_assess.sql`) has `pr`
   (`{"repo", "number"}`) in its fields and `issue` null; an issue's has `issue` and `pr`
   null. It is one per PR like any stage's item, so a second unhealthy check on the PR takes
@@ -759,6 +771,8 @@ hash covers the issue's text and not the board's items, so nothing else would no
   issue's (or the PR's) next `assess` item in that transaction, due now and with those
   reasons, urgent if `pending_urgent` was set, and clears the record. The held item's own
   urgency is not carried: its run dealt with it.
+- A `waited-fact` wake on a held item also appends its fact to the held item's `woken_by`.
+  When the item closes with `waited-fact` pending, the next item takes that `woken_by` too.
 - When the item goes back to the queue instead (its claim is released or runs out), the
   pending reasons move into its `reasons`, and a pending urgency makes it urgent.
 - An item that waits on the decision after two failed runs is held by no run, so a wake

@@ -1282,13 +1282,17 @@ def test_the_board_s_functions_are_the_owner_s_and_one_is_called_by_a_tier(
         "ORDER BY proname, 2",
         (
             [
+                "board_pr_live",
                 "board_wake_assess",
+                "board_wake_waits",
+                "board_woken_fields",
                 "item_issues",
                 "items_note_operator_act",
                 "items_carry_pending_wake",
                 "items_refuse_past_fix_forward_limit",
                 "items_take_pending_reasons",
                 "items_wake_assess",
+                "items_wake_waits",
                 "items_write_dated_assess",
                 "record_heartbeat",
                 "replies_note_operator_act",
@@ -1299,8 +1303,20 @@ def test_the_board_s_functions_are_the_owner_s_and_one_is_called_by_a_tier(
     mine = "board_owner=X/board_owner"
     wake_arguments = "repo text, subject_type text, ref text, reasons text[], urgent boolean"
     assert rows == [
+        # 0033: whether a PR's change is live and healthy, for a wait on `pr-live`.
+        ("board_pr_live", "repo text, pr text", False, path, "board_owner", f"{{{mine}}}"),
         # One only: the three-argument one of 0009, which could not be urgent, is gone.
         ("board_wake_assess", wake_arguments, False, path, "board_owner", f"{{{mine}}}"),
+        # 0033: the wake of the waits on a fact the board sees, and the facts it appends.
+        ("board_wake_waits", "fact jsonb", False, path, "board_owner", f"{{{mine}}}"),
+        (
+            "board_woken_fields",
+            "fields jsonb, facts jsonb",
+            False,
+            path,
+            "board_owner",
+            f"{{{mine}}}",
+        ),
         ("item_issues", "item items", False, path, "board_owner", f"{{{mine}}}"),
         ("items_carry_pending_wake", "", True, path, "board_owner", f"{{{mine}}}"),
         ("items_note_operator_act", "", True, path, "board_owner", f"{{{mine}}}"),
@@ -1309,6 +1325,8 @@ def test_the_board_s_functions_are_the_owner_s_and_one_is_called_by_a_tier(
         # It only moves the row's own reasons and urgency, for whoever unclaims the item.
         ("items_take_pending_reasons", "", False, path, "board_owner", None),
         ("items_wake_assess", "", True, path, "board_owner", f"{{{mine}}}"),
+        # 0033: a close wakes the waits on its `item-closed`, and on its PR's `pr-live`.
+        ("items_wake_waits", "", True, path, "board_owner", f"{{{mine}}}"),
         # 0016: the dated item of an assess run's wait.
         ("items_write_dated_assess", "", True, path, "board_owner", f"{{{mine}}}"),
         (
@@ -1335,6 +1353,10 @@ def test_no_tier_wakes_assess_itself(
         "SELECT items_note_operator_act()",
         "SELECT replies_note_operator_act()",
         "SELECT * FROM item_issues((SELECT i FROM items AS i LIMIT 1))",
+        """SELECT board_wake_waits('{"fact": "item-closed", "id": "abcdefgh"}')""",
+        "SELECT board_woken_fields('{}', '[]')",
+        "SELECT board_pr_live('example/repo', '202')",
+        "SELECT items_wake_waits()",
     ]
     for call in calls:
         with pytest.raises(errors.InsufficientPrivilege), as_tier(app_url, caller) as conn:

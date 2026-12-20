@@ -1,8 +1,10 @@
 """What a wait waits for (homelab#4115): an assess run's `wait.on`, the `waits_on` the board
-keeps on the dated item, and the reconciler's wake of it with `waited-fact` and `woken_by`.
+keeps on the dated item, the reconciler's wake of it with `waited-fact` and `woken_by`, and
+the board's own wake on `item-closed` and `pr-live` (migrations/0033_wait_facts_wake.sql).
 
-The board, the items and the helpers are test_server.py's and test_assess_run.py's. Every
-repo, number and item here is invented.
+The board, the items and the helpers are test_server.py's, test_assess_run.py's,
+test_run_tools.py's and test_carried_deploy_check.py's. Every repo, number and item here is
+invented.
 """
 
 from __future__ import annotations
@@ -14,9 +16,20 @@ import test_server
 from fastmcp.exceptions import ToolError
 from helpers import REPO
 from pydantic import ValidationError
-from test_assess_run import ahead, assessing, pipeline, waiting
+from test_assess_run import NONE, ahead, assessing, pipeline, waiting
+from test_carried_deploy_check import carrier
 from test_kinds import ALERT
-from test_server import AS_DISPATCHER, AS_RECONCILER, TICKET, Board, claimable
+from test_run_tools import DEPLOY_CHECK, UNHEALTHY, running
+from test_server import (
+    AS_DISPATCHER,
+    AS_OPERATOR,
+    AS_RECONCILER,
+    MANUAL,
+    RESULT,
+    TICKET,
+    Board,
+    claimable,
+)
 
 from factory_board.kinds import Assess, AssessResult, parse_stage_item
 
@@ -200,3 +213,163 @@ async def test_the_reconciler_s_waited_fact_names_a_github_fact(
     with pytest.raises(ToolError, match=message):
         await board.call(AS_RECONCILER, "write_stage_item", item=item, reasons=reasons)
     assert await pipeline(board) == []
+
+
+# ---- the board wakes a wait on a fact it sees ----
+
+# An operator's item on another issue, so its close wakes nothing on issue 101 itself.
+ELSEWHERE: dict[str, Any] = MANUAL | {"ticket": {"repo": REPO, "number": 901}}
+# PR 203's deploy-check, which names no issue: its close wakes no issue's assess item.
+LIVE_CHECK: dict[str, Any] = DEPLOY_CHECK | {"number": PR_LIVE["number"], "issues": []}
+
+
+def closed(item_id: str) -> dict[str, Any]:
+    return {"fact": "item-closed", "id": item_id}
+
+
+async def issue_101(board: Board) -> list[dict[str, Any]]:
+    """Issue 101's open assess items."""
+    return [
+        entry
+        for entry in await pipeline(board)
+        if entry["open"] and entry["kind"] == "assess" and entry["subject"] == f"issue {REPO}#101"
+    ]
+
+
+async def dated_on(board: Board, *facts: dict[str, Any]) -> str:
+    """Issue 101's dated assess item, written by a run's wait on `facts`; its ID."""
+    run, _ = await assessing(board)
+    await board.call(run, "close_my_item", result=waiting_on(*facts))
+    (dated,) = await issue_101(board)
+    return dated["id"]
+
+
+async def assert_woken(board: Board, dated: str, *facts: dict[str, Any]) -> None:
+    (item,) = await issue_101(board)
+    assert item["id"] == dated
+    assert (item["reasons"], item["deferred_until"]) == (["dated", "waited-fact"], None)
+    assert item["fields"]["woken_by"] == list(facts)
+    assert item["urgent"] is False
+    assert dated in await claimable(board)
+
+
+async def assert_still_dated(board: Board, dated: str) -> None:
+    (item,) = await issue_101(board)
+    assert item["id"] == dated
+    assert item["reasons"] == ["dated"]
+    assert item["deferred_until"] is not None
+    assert "woken_by" not in item["fields"]
+    assert dated not in await claimable(board)
+
+
+@pytest.mark.parametrize("verb", ["done", "reject"])
+async def test_an_item_s_close_wakes_the_wait_on_it(board: Board, verb: str) -> None:
+    mine = await board.create(ELSEWHERE)
+    dated = await dated_on(board, closed(mine), PR_MERGED)
+    arguments = {"reason": "not needed"} if verb == "reject" else {}
+    await board.call(AS_OPERATOR, verb, item_id=mine, **arguments)
+    await assert_woken(board, dated, closed(mine))
+    (item,) = await issue_101(board)
+    assert item["fields"]["waits_on"] == [closed(mine), PR_MERGED]
+    # The fields are still the model's.
+    parsed = parse_stage_item(item["fields"])
+    assert isinstance(parsed, Assess) and parsed.woken_by is not None
+
+
+async def test_another_item_s_close_wakes_nothing(board: Board) -> None:
+    mine = await board.create(ELSEWHERE)
+    other = await board.create(MANUAL | {"ticket": {"repo": REPO, "number": 902}})
+    dated = await dated_on(board, closed(mine))
+    await board.call(AS_OPERATOR, "done", item_id=other)
+    await assert_still_dated(board, dated)
+
+
+async def test_a_healthy_run_s_close_of_the_pr_s_deploy_check_wakes_its_pr_live_wait(
+    board: Board,
+) -> None:
+    dated = await dated_on(board, PR_LIVE, ISSUE_CLOSED)
+    run, _, _ = await running(board, LIVE_CHECK)
+    await board.call(run, "close_my_item", result=RESULT)
+    await assert_woken(board, dated, PR_LIVE)
+
+
+async def test_a_healthy_record_carried_by_another_pr_wakes_the_pr_live_wait(
+    board: Board,
+) -> None:
+    carried_by = await carrier(board, "healthy")
+    dated = await dated_on(board, PR_LIVE)
+    written = await board.call(
+        AS_RECONCILER,
+        "write_stage_item",
+        item=LIVE_CHECK,
+        closed_as="healthy",
+        carried_by=carried_by,
+    )
+    assert written["item"]["open"] is False
+    await assert_woken(board, dated, PR_LIVE)
+
+
+async def test_an_unhealthy_close_or_a_record_for_a_fact_wakes_no_pr_live_wait(
+    board: Board,
+) -> None:
+    dated = await dated_on(board, PR_LIVE)
+    run, _, _ = await running(board, LIVE_CHECK)
+    await board.call(run, "close_my_item", result=UNHEALTHY)
+    await assert_still_dated(board, dated)
+    await board.call(
+        AS_RECONCILER, "write_stage_item", item=LIVE_CHECK, closed_as="nothing-to-deploy"
+    )
+    await assert_still_dated(board, dated)
+    # Another PR's healthy close is not this one's.
+    other, _, _ = await running(board, LIVE_CHECK | {"number": 204}, "20260101-deploy-check-02")
+    await board.call(other, "close_my_item", result=RESULT)
+    await assert_still_dated(board, dated)
+
+
+async def test_a_wait_on_an_item_closed_already_is_woken_at_once(board: Board) -> None:
+    mine = await board.create(ELSEWHERE)
+    await board.call(AS_OPERATOR, "done", item_id=mine)
+    dated = await dated_on(board, PR_MERGED, closed(mine))
+    await assert_woken(board, dated, closed(mine))
+
+
+async def test_a_wait_on_a_pr_live_already_is_woken_at_once(board: Board) -> None:
+    run, _, _ = await running(board, LIVE_CHECK)
+    await board.call(run, "close_my_item", result=RESULT)
+    dated = await dated_on(board, PR_LIVE)
+    await assert_woken(board, dated, PR_LIVE)
+
+
+async def test_a_wait_on_a_fact_not_true_yet_stays_dated(board: Board) -> None:
+    # The item is open, and the PR's deploy-check is open.
+    mine = await board.create(ELSEWHERE)
+    await board.call(AS_RECONCILER, "write_stage_item", item=LIVE_CHECK)
+    dated = await dated_on(board, closed(mine), PR_LIVE)
+    await assert_still_dated(board, dated)
+
+
+async def test_a_wait_on_a_pr_whose_last_check_was_not_healthy_stays_dated(
+    board: Board,
+) -> None:
+    run, _, _ = await running(board, LIVE_CHECK)
+    await board.call(run, "close_my_item", result=UNHEALTHY)
+    dated = await dated_on(board, PR_LIVE)
+    await assert_still_dated(board, dated)
+
+
+async def test_a_wake_on_a_held_item_waits_and_goes_to_the_next_item(board: Board) -> None:
+    mine = await board.create(ELSEWHERE)
+    dated = await dated_on(board, closed(mine))
+    # A wake made the dated item due, and a run holds it.
+    run, held = await assessing(board, 2)
+    assert held == dated
+    await board.call(AS_OPERATOR, "done", item_id=mine)
+    shown = await board.call(run, "my_item")
+    assert shown["pending_reasons"] == ["waited-fact"]
+    assert shown["reasons"] == ["dated"]
+    # The run's close hands the wake to the issue's next assess item, with the fact.
+    await board.call(run, "close_my_item", result=NONE)
+    (item,) = await issue_101(board)
+    assert item["id"] != held
+    assert (item["reasons"], item["deferred_until"]) == (["waited-fact"], None)
+    assert item["fields"]["woken_by"] == [closed(mine)]
