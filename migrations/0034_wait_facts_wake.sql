@@ -15,6 +15,14 @@
 --     reason (0013) and the closed item's `woken_by`.
 -- It is never urgent and changes no item's urgency.
 --
+-- It is not the operator acting on the woken item's issue. The wake runs in the close's
+-- transaction, under the closer's `board.actor`, so an operator's close would otherwise write
+-- `operator_acts` (0009) for every issue whose item it wakes, and start their fix-forward
+-- count again. While it writes, the wake sets `board.waking` to `waits` for its transaction,
+-- and `items_operator_acted` skips the rows it changes. The close itself is still the
+-- operator's act on its own issue, and so is any verb of the operator's on the woken item.
+-- The server sets no `board.waking`, as it sets `board.actor`: no caller sends SQL.
+--
 -- It takes no advisory lock: an `assess` item's close writes the wait, and a lock taken there,
 -- after that item's row, could never be given to a wake that waits for the row while it holds
 -- the lock (0009). So a wait written in the very moment its item closes, in another
@@ -91,12 +99,16 @@ REVOKE ALL ON FUNCTION board_pr_live(text, text) FROM PUBLIC;
 -- ---- The wake ----
 
 -- Wake every open `assess` item whose `waits_on` holds `fact`, as above. Only the triggers
--- below call it; no tier may.
+-- below call it; no tier may. `board.waking` is `waits` while it writes, and back to what it
+-- was after: the woken rows' AFTER triggers fire at the end of the UPDATE, inside that time.
 CREATE FUNCTION board_wake_waits(fact jsonb) RETURNS void
     LANGUAGE plpgsql
     SET search_path = pg_catalog, pg_temp
 AS $$
+DECLARE
+    was text := current_setting('board.waking', true);
 BEGIN
+    PERFORM set_config('board.waking', 'waits', true);
     UPDATE public.items AS i
         SET not_before = CASE WHEN i.claimed_by IS NULL THEN NULL ELSE i.not_before END,
             reasons = CASE
@@ -113,10 +125,28 @@ BEGIN
           AND i.kind = 'assess'
           AND jsonb_typeof(i.fields -> 'waits_on') = 'array'
           AND i.fields -> 'waits_on' @> jsonb_build_array(board_wake_waits.fact);
+    PERFORM set_config('board.waking', COALESCE(was, ''), true);
 END
 $$;
 
 REVOKE ALL ON FUNCTION board_wake_waits(jsonb) FROM PUBLIC;
+
+-- As in 0009, and a row the wake of a wait changes (`board.waking` is `waits`) is not the
+-- operator's act. The WHEN of an AFTER trigger is read when the row changes, so the close
+-- that set off the wake is read before the wake and still counts.
+DROP TRIGGER items_operator_acted ON items;
+
+CREATE TRIGGER items_operator_acted
+    AFTER UPDATE ON items
+    FOR EACH ROW
+    WHEN (
+        (
+            current_setting('board.actor', true) ~ '^human:'
+            AND current_setting('board.waking', true) IS DISTINCT FROM 'waits'
+        )
+        OR (OLD.closed_at IS NULL AND NEW.kind = 'pr-approve' AND NEW.resolution = 'done')
+    )
+    EXECUTE FUNCTION items_note_operator_act();
 
 -- An item closed: the waits on `item-closed` of it wake. A `deploy-check` of a PR that closed
 -- as done and `healthy`, with no other open on the PR, is the PR going live: the waits on its

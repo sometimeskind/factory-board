@@ -786,7 +786,10 @@ written urgent and an open one becomes urgent. No wake makes an urgent item ordi
   PR is open and the last that closed closed as done and `healthy`). These wakes take no
   advisory lock (the close of an `assess` item writes the wait, and must not take one after
   its row), so a wait written in the very moment its fact comes true, in another
-  transaction, can miss its wake: its `not_before` is the fallback.
+  transaction, can miss its wake: its `not_before` is the fallback. A wake is not the
+  operator acting on the woken item's issue: when the operator's close wakes another
+  issue's item, `operator_acts` takes the closed item's issue only, and the woken issue's
+  fix-forward count goes on (`board.waking`; see **The operator acted** below).
 - **The `assess` item on a PR** (`migrations/0013_urgent_assess.sql`) has `pr`
   (`{"repo", "number"}`) in its fields and `issue` null; an issue's has `issue` and `pr`
   null. It is one per PR like any stage's item, so a second unhealthy check on the PR takes
@@ -988,8 +991,11 @@ pause of homelab#3475).
 it: any change a `human:` caller makes to an item of the issue (done, answer, reject, a
 closing reply, defer, bump), a reply on one, and a `pr-approve` item that closes as done
 (the reconciler closes it on the operator's approval). An item's issue is its subject, the
-`ticket` of an operator's item about something else, or a `deploy-check`'s `issues`. Every
-tier reads the table and none writes it.
+`ticket` of an operator's item about something else, or a `deploy-check`'s `issues`. A
+change the board's wake of a wait makes, in the operator's close, is not one: that wake sets
+`board.waking` to `waits` for its transaction while it writes, and the trigger skips the
+rows it changes (`migrations/0034_wait_facts_wake.sql`). Every tier reads the table and none
+writes it.
 
 **The fix-forward limit.** The board refuses a fourth `work` item that a run writes for an
 issue since the operator last acted on it (SQLSTATE `BRD04`; the store raises
