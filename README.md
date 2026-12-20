@@ -464,9 +464,10 @@ its `refresh.py`). It is the dispatcher's, read-only.
 - `close` is the stage's result model's schema (null when it has none). `creates` holds the
   schema of each operator kind its run may write, by kind. `work` is assess's alone: the
   issue's `work` item as an assess close carries it, `IssueWork` without `kind`, `issue`,
-  `follows` and `done_when`, which the board and the runner fill. `releases` holds each
-  reason its run may release with, and whether it needs `not_before` (only `not-live`).
-  `format` says how the result file holds them.
+  `follows` and `done_when`, which the board and the runner fill. Those leave its
+  `properties` and `required`, and every definition stays, as `refresh.py` keeps them.
+  `releases` holds each reason its run may release with, and whether it needs `not_before`
+  (only `not-live`). `format` says how the result file holds them.
 - `board` names this repository, the commit the image was built from and Pydantic's version.
   The commit is the image's `FACTORY_BOARD_REVISION`, which the Dockerfile sets from its
   build argument of the same name; an image built without it reports `null`.

@@ -19,7 +19,7 @@ import json
 import re
 import unicodedata
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self, cast, get_args
+from typing import Annotated, Any, Literal, Self, get_args
 
 import pydantic
 from pydantic import (
@@ -1997,40 +1997,15 @@ RESULT_FORMAT = (
 )
 
 
-def _referenced(schema: object, names: set[str]) -> None:
-    """Add to `names` every local $defs name `schema` references, outside $defs itself."""
-    if isinstance(schema, dict):
-        for key, value in cast("dict[str, object]", schema).items():
-            if key == "$ref" and isinstance(value, str) and value.startswith("#/$defs/"):
-                names.add(value.removeprefix("#/$defs/"))
-            elif key != "$defs":
-                _referenced(value, names)
-    elif isinstance(schema, list):
-        for value in cast("list[object]", schema):
-            _referenced(value, names)
-
-
 def _work_schema() -> dict[str, Any]:
-    """IssueWork's schema without the fields a run does not write, and the $defs only those
-    fields needed."""
+    """IssueWork's schema without the fields a run does not write, as refresh.py writes it:
+    they leave `properties` and `required`, and every definition stays, those only the
+    dropped fields name too."""
     schema = IssueWork.model_json_schema()
     properties: dict[str, Any] = schema["properties"]
     for name in RESULT_WORK_OMITS:
         properties.pop(name, None)
     schema["required"] = [name for name in schema.get("required", ()) if name in properties]
-    defs: dict[str, Any] = schema.pop("$defs", {})
-    kept: set[str] = set()
-    _referenced(schema, kept)
-    # A kept definition may reference others.
-    while True:
-        more: set[str] = set()
-        for name in kept:
-            _referenced(defs[name], more)
-        if more <= kept:
-            break
-        kept |= more
-    if kept:
-        schema["$defs"] = {name: defs[name] for name in sorted(kept)}
     return schema
 
 
