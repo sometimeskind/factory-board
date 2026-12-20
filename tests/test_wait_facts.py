@@ -21,7 +21,6 @@ from test_carried_deploy_check import carrier
 from test_kinds import ALERT
 from test_run_tools import DEPLOY_CHECK, UNHEALTHY, running
 from test_server import (
-    AHEAD,
     AS_DISPATCHER,
     AS_OPERATOR,
     AS_RECONCILER,
@@ -400,7 +399,7 @@ async def test_the_operator_s_close_that_wakes_a_wait_is_no_act_on_the_woken_iss
     # 101's fix-forward count does not start again.
     assert acts(conn) == [(REPO, "901")]
     # The operator's own verb on the woken item is an act on its issue.
-    await board.call(AS_OPERATOR, "defer", item_id=dated, until=AHEAD)
+    await board.call(AS_OPERATOR, "bump", item_id=dated)
     assert acts(conn) == [(REPO, "101"), (REPO, "901")]
 
 
