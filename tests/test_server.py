@@ -97,6 +97,7 @@ TOOLS = {
         "defer",
         "reject",
         "bump",
+        "wake",
         "run",
         "pause",
         "resume",
@@ -155,6 +156,7 @@ CALLS: dict[str, dict[str, Any]] = {
     "defer": {"item_id": "abcdefgh", "until": AHEAD},
     "reject": {"item_id": "abcdefgh", "reason": "no"},
     "bump": {"item_id": "abcdefgh"},
+    "wake": {"item_id": "abcdefgh"},
     "create_item": {"item": MANUAL},
     "update_pr_head": {"item_id": "abcdefgh", "repo": REPO, "number": 202, "head_sha": SHA_B},
     "create_keyed_item": {"key": KEY, "item": KEYED},
@@ -457,6 +459,85 @@ async def test_bump_leaves_the_time_of_an_item_not_deferred_ahead(
     bumped = await board.call(AS_OPERATOR, "bump", item_id=item.id)
     assert bumped["status"] == "urgent"
     assert await store.get_item(OPERATOR, item.id) == replace(item, urgent=True)
+
+
+async def test_wake_brings_a_deferred_stage_item_forward_and_leaves_it_not_urgent(
+    board: Board, store: Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    """homelab#4199: a wake makes a deferred item due now, without the urgency of a bump."""
+    caplog.set_level(logging.INFO, logger="factory_board.server")
+    until = datetime.now(UTC).replace(microsecond=0) + timedelta(days=2)
+    asleep = (
+        await store.create_item(RECONCILER, replace(stage("assess", 104), not_before=until))
+    ).item
+    assert await store.list_claimable(DISPATCHER) == []
+
+    woken = await board.call(AS_OPERATOR, "wake", item_id=asleep.id)
+    assert woken["status"] == f"woken; it was deferred until {until.isoformat()}"
+    item = await board.call(AS_OPERATOR, "get_item", item_id=asleep.id)
+    assert item["urgent"] is False
+    assert datetime.fromisoformat(item["deferred_until"]) <= datetime.now(UTC)
+    claimable = await store.list_claimable(DISPATCHER)
+    assert [(entry.item.id, entry.item.urgent) for entry in claimable] == [(asleep.id, False)]
+    assert [record.getMessage() for record in caplog.records] == [
+        f"[BOARD] item={asleep.id} kind=assess verb=wake actor={OPERATOR.identity}",
+    ]
+
+
+async def test_wake_keeps_a_deferred_urgent_item_urgent(board: Board, store: Store) -> None:
+    until = datetime.now(UTC).replace(microsecond=0) + timedelta(days=2)
+    new = replace(stage("work", 102), urgent=True, not_before=until)
+    asleep = (await store.create_item(RECONCILER, new)).item
+
+    await board.call(AS_OPERATOR, "wake", item_id=asleep.id)
+    item = await board.call(AS_OPERATOR, "get_item", item_id=asleep.id)
+    assert item["urgent"] is True
+    assert datetime.fromisoformat(item["deferred_until"]) <= datetime.now(UTC)
+
+
+@pytest.mark.parametrize("deferred", [None, timedelta(hours=-1)], ids=["not-deferred", "past"])
+async def test_wake_refuses_an_item_not_deferred_ahead(
+    board: Board, store: Store, deferred: timedelta | None
+) -> None:
+    when = None if deferred is None else datetime.now(UTC).replace(microsecond=0) + deferred
+    item = (
+        await store.create_item(RECONCILER, replace(stage("assess", 104), not_before=when))
+    ).item
+
+    with pytest.raises(ToolError, match="not deferred to a time ahead"):
+        await board.call(AS_OPERATOR, "wake", item_id=item.id)
+    assert await store.get_item(OPERATOR, item.id) == item
+
+
+async def test_wake_refuses_a_closed_item(board: Board, store: Store) -> None:
+    until = datetime.now(UTC).replace(microsecond=0) + timedelta(days=2)
+    asleep = (
+        await store.create_item(RECONCILER, replace(stage("assess", 104), not_before=until))
+    ).item
+    await board.call(AS_OPERATOR, "reject", item_id=asleep.id, reason="not now")
+
+    with pytest.raises(ToolError, match="is closed"):
+        await board.call(AS_OPERATOR, "wake", item_id=asleep.id)
+    with pytest.raises(ToolError, match="no item"):
+        await board.call(AS_OPERATOR, "wake", item_id="zzzzzzzz")
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [AS_SESSION, AS_NIGHTLY, AS_RECONCILER, AS_DISPATCHER, AS_GATEWAY, AS_RUN],
+    ids=["session", "nightly", "reconciler", "dispatcher", "gateway", "stage-run"],
+)
+async def test_wake_is_refused_to_every_other_tier(
+    board: Board, store: Store, identity: Identity
+) -> None:
+    until = datetime.now(UTC).replace(microsecond=0) + timedelta(days=2)
+    asleep = (
+        await store.create_item(RECONCILER, replace(stage("assess", 104), not_before=until))
+    ).item
+
+    with pytest.raises(ToolError, match="not a tool of this caller's tier"):
+        await board.call(identity, "wake", item_id=asleep.id)
+    assert await store.get_item(OPERATOR, asleep.id) == asleep
 
 
 async def test_defer_hides_a_held_item_until_a_time_ahead(board: Board) -> None:
