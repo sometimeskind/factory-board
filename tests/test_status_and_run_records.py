@@ -1,7 +1,7 @@
 """The tick's status snapshot and the runs' records (homelab#3672): only the dispatcher
 writes them and the operator reads them, the snapshot keeps `gate_since`, a claim takes one
-record, and both tools refuse what is not typed and bounded. Every name and number here is
-invented.
+record, both tools refuse what is not typed and bounded, and the metrics export the snapshot
+(homelab#4144). Every name and number here is invented.
 """
 
 from __future__ import annotations
@@ -15,8 +15,10 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from helpers import DISPATCHER, NIGHTLY, OPERATOR, RECONCILER, RUN, SESSION, as_tier, pr, stage
+from prometheus_client import REGISTRY
 from psycopg import errors
 
+from factory_board import metrics
 from factory_board.auth import Identity
 from factory_board.server import build_server
 from factory_board.store import (
@@ -36,6 +38,7 @@ AS_NIGHTLY = Identity(NIGHTLY, operator_typed=False)
 AS_RECONCILER = Identity(RECONCILER, operator_typed=False)
 AS_DISPATCHER = Identity(DISPATCHER, operator_typed=False)
 AS_RUN = Identity(RUN, operator_typed=False, run=RunToken("20260101-work-01", "abcdefgh", "work"))
+METRICS = Caller(Tier.PROCESS, "process:metrics")
 # Everyone but the dispatcher, through the tools and through the store.
 REFUSED = [AS_OPERATOR, AS_SESSION, AS_NIGHTLY, AS_RECONCILER, AS_RUN]
 REFUSED_CALLERS = [OPERATOR, SESSION, RUN, NIGHTLY, RECONCILER]
@@ -288,6 +291,94 @@ def test_the_board_stamps_gate_since_and_received_at_whatever_is_written(
         )
     with pytest.raises(errors.UniqueViolation):
         owner.execute("INSERT INTO tick_status (pass_at, snapshot) VALUES (now(), '{}')")
+
+
+# ---- the metrics (homelab#4144) ----
+
+TICK_GAUGES = (
+    "factory_board_tick_status_timestamp_seconds",
+    "factory_board_tick_status_received_timestamp_seconds",
+    "factory_board_dispatch_decision",
+    "factory_board_dispatch_gate_since_timestamp_seconds",
+    "factory_board_usage_points",
+    "factory_board_usage_resets_timestamp_seconds",
+    "factory_board_seat_busy",
+    "factory_board_seat_last_event_age_seconds",
+)
+# The labels the tick's gauges may carry: no run, item or tool name.
+TICK_LABELS = {"action", "gate", "window", "seat"}
+
+Series = dict[tuple[tuple[str, str], ...], float]
+
+
+def series(name: str) -> Series:
+    """Each series of a gauge as the registry exports it, by its labels."""
+    found: Series = {}
+    for family in REGISTRY.collect():
+        for sample in family.samples:
+            if sample.name == name:
+                found[tuple(sorted(sample.labels.items()))] = sample.value
+    return found
+
+
+async def test_the_tick_gauges_are_absent_before_any_snapshot(store: Store) -> None:
+    metrics.show(await store.stats(METRICS))
+    for name in TICK_GAUGES:
+        assert series(name) == {}, name
+
+
+async def test_the_tick_gauges_reflect_the_stored_snapshot(board: Board, store: Store) -> None:
+    reset = PASS + timedelta(hours=3)
+    two_seats = status(
+        PASS,
+        usage={"w5": {"points": 41.5, "resets_at": reset.isoformat()}, "w7": {"points": 12}},
+        seats=[
+            seat(turns=14, tool_calls={"Bash": 6, "Read": 3}, last_event_age_seconds=30),
+            seat(seat="seoul", run="20260101-review-02"),
+        ],
+    )
+    await board.call(AS_DISPATCHER, "report_status", status=two_seats)
+    metrics.show(await store.stats(METRICS))
+
+    assert series("factory_board_tick_status_timestamp_seconds") == {(): PASS.timestamp()}
+    (received,) = series("factory_board_tick_status_received_timestamp_seconds").values()
+    assert abs(received - datetime.now(UTC).timestamp()) < 60
+    assert series("factory_board_dispatch_decision") == {
+        (("action", "held"), ("gate", "usage-share")): 1,
+    }
+    assert series("factory_board_dispatch_gate_since_timestamp_seconds") == {(): PASS.timestamp()}
+    assert series("factory_board_usage_points") == {
+        (("window", "w5"),): 41.5,
+        (("window", "w7"),): 12,
+    }
+    # The weekly window was read with no reset time: no series for it.
+    assert series("factory_board_usage_resets_timestamp_seconds") == {
+        (("window", "w5"),): reset.timestamp(),
+    }
+    assert series("factory_board_seat_busy") == {
+        (("seat", "seoul"),): 1,
+        (("seat", "tokyo"),): 1,
+    }
+    # Seoul's last event has no age in the snapshot: no series for it.
+    assert series("factory_board_seat_last_event_age_seconds") == {(("seat", "tokyo"),): 30}
+    for name in TICK_GAUGES:
+        for labels in series(name):
+            assert {label for label, _ in labels} <= TICK_LABELS, name
+
+    # A pass no gate held, with no usage and no seat, replaces all of it.
+    later = PASS + timedelta(minutes=5)
+    await board.call(AS_DISPATCHER, "report_status", status=status(later, None))
+    metrics.show(await store.stats(METRICS))
+    assert series("factory_board_tick_status_timestamp_seconds") == {(): later.timestamp()}
+    assert series("factory_board_dispatch_decision") == {(("action", "started"), ("gate", "")): 1}
+    assert series("factory_board_dispatch_gate_since_timestamp_seconds") == {(): later.timestamp()}
+    for name in (
+        "factory_board_usage_points",
+        "factory_board_usage_resets_timestamp_seconds",
+        "factory_board_seat_busy",
+        "factory_board_seat_last_event_age_seconds",
+    ):
+        assert series(name) == {}, name
 
 
 # ---- report_run ----
