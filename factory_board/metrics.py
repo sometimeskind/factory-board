@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
-from prometheus_client import Counter, Gauge
+import json
+import logging
+from collections.abc import Iterable
 
-from factory_board.store import Stats
+from prometheus_client import REGISTRY, Counter, Gauge
+from prometheus_client.core import GaugeMetricFamily
+from prometheus_client.metrics_core import Metric
+from prometheus_client.registry import Collector
+from pydantic import ValidationError
+
+from factory_board.kinds import TickStatus
+from factory_board.store import Stats, TickSnapshot
+
+log = logging.getLogger(__name__)
 
 # A static token that matched, on a request that did not come through the private route;
 # on the Alertmanager hook, a request with no token or a wrong one (`alertmanager`); and,
@@ -108,6 +119,96 @@ LAST_REFRESH = Gauge(
     "When the item gauges were last read from the database",
 )
 
+
+class TickGauges(Collector):
+    """The tick's last status (`report_status`, migrations/0025) as gauges (homelab#4144):
+    what a session reads to see why nothing starts. Every one is absent, not 0, before the
+    first report, and a window or a seat the snapshot does not hold has no series. No run,
+    item or tool name goes into a label."""
+
+    def __init__(self) -> None:
+        self._families: tuple[Metric, ...] = ()
+
+    def show(self, tick: TickSnapshot | None) -> None:
+        self._families = () if tick is None else _tick_families(tick)
+
+    def collect(self) -> Iterable[Metric]:
+        return self._families
+
+    def describe(self) -> Iterable[Metric]:
+        # Nothing fixed: what `collect` gives follows the stored snapshot.
+        return ()
+
+
+def _tick_families(tick: TickSnapshot) -> tuple[Metric, ...]:
+    """The gauges of one stored snapshot. Its three stamps are the table's own columns; the
+    rest is read from the snapshot, which the server checked as a `TickStatus` when it was
+    reported. A snapshot that does not read as one leaves only the stamps."""
+    at = GaugeMetricFamily(
+        "factory_board_tick_status_timestamp_seconds",
+        "The time of the tick's last reported pass",
+        value=tick.pass_at.timestamp(),
+    )
+    received = GaugeMetricFamily(
+        "factory_board_tick_status_received_timestamp_seconds",
+        "When the board received the tick's last status",
+        value=tick.received_at.timestamp(),
+    )
+    gate_since = GaugeMetricFamily(
+        "factory_board_dispatch_gate_since_timestamp_seconds",
+        "Since which pass the gate that holds the dispatcher, or none, has been the same",
+        value=tick.gate_since.timestamp(),
+    )
+    try:
+        status = TickStatus.model_validate_json(json.dumps(tick.snapshot))
+    except ValidationError:
+        log.warning("the stored tick status is not a TickStatus: only its stamps are exported")
+        return (at, received, gate_since)
+    decision = GaugeMetricFamily(
+        "factory_board_dispatch_decision",
+        "1 for what the dispatcher did on the last pass, and the gate that held it (empty "
+        "when none did)",
+        labels=["action", "gate"],
+    )
+    decision.add_metric([status.decision.action, status.decision.gate or ""], 1)
+    points = GaugeMetricFamily(
+        "factory_board_usage_points",
+        "The usage window's points, as the tick read them on its last pass",
+        labels=["window"],
+    )
+    resets = GaugeMetricFamily(
+        "factory_board_usage_resets_timestamp_seconds",
+        "When the usage window resets, as the tick read it on its last pass",
+        labels=["window"],
+    )
+    usage = status.usage
+    if usage is not None:
+        for name, window in (("w5", usage.w5), ("w7", usage.w7)):
+            if window is None:
+                continue
+            points.add_metric([name], window.points)
+            if window.resets_at is not None:
+                resets.add_metric([name], window.resets_at.timestamp())
+    busy = GaugeMetricFamily(
+        "factory_board_seat_busy",
+        "1 for each seat whose run was going on the tick's last pass",
+        labels=["seat"],
+    )
+    event_age = GaugeMetricFamily(
+        "factory_board_seat_last_event_age_seconds",
+        "How long before the tick's last pass the seat's run sent its last event",
+        labels=["seat"],
+    )
+    for entry in status.seats or ():
+        busy.add_metric([entry.seat], 1)
+        if entry.last_event_age_seconds is not None:
+            event_age.add_metric([entry.seat], entry.last_event_age_seconds)
+    return (at, received, gate_since, decision, points, resets, busy, event_age)
+
+
+TICK = TickGauges()
+REGISTRY.register(TICK)
+
 REFRESH_SECONDS = 30
 
 
@@ -153,4 +254,5 @@ def show(stats: Stats) -> None:
         ISSUE_STATE.labels(row.repo, row.issue, row.state).set(1)
     for row in stats.snapshot_ages:
         ISSUE_SNAPSHOT_AGE.labels(row.repo).set(row.age_seconds)
+    TICK.show(stats.tick)
     LAST_REFRESH.set_to_current_time()

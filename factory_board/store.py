@@ -498,6 +498,8 @@ class Stats:
     # (migrations/0033_issue_snapshot.sql).
     issue_states: tuple[IssueStateRow, ...] = ()
     snapshot_ages: tuple[SnapshotAge, ...] = ()
+    # The tick's last status (migrations/0025), or None before its first report.
+    tick: TickSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -1968,6 +1970,11 @@ class Store:
                 "::float8 FROM issue_snapshots"
             )
             ages = [SnapshotAge(*row) for row in await cur.fetchall()]
+            # The tick's last status, for its gauges (homelab#4144).
+            status = await conn.cursor(row_factory=dict_row).execute(
+                "SELECT snapshot, pass_at, gate, gate_since, received_at FROM tick_status"
+            )
+            tick = await status.fetchone()
         return Stats(
             tuple(open_items),
             tuple(closed_items),
@@ -1979,6 +1986,7 @@ class Store:
             paused[0],
             tuple(issue_states),
             tuple(ages),
+            None if tick is None else TickSnapshot(**tick),
         )
 
     async def list_replies(self, caller: Caller, item_id: str) -> list[Reply]:
