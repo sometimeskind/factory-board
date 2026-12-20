@@ -126,6 +126,14 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   grant on the snapshot's columns, `run_records` by an INSERT grant only, so a record is never
   changed or deleted. The operator's tier and the process tier read both; the agent tier has
   no grant on either ([What the tick reports](#what-the-tick-reports)).
+- The issue snapshot (`migrations/0033_issue_snapshot.sql`) has two tables of its own,
+  `issue_snapshots` (a row per repo, with when its snapshot was received) and
+  `snapshot_issues` (a row per open issue). The process tier writes both, by an INSERT grant
+  on the reported columns and a DELETE grant, and their policies hold the writer to
+  `process:reconciler`: a report deletes a repo's rows and inserts the new ones, no tier
+  updates a row, and none has a grant on `received_at`, which the database writes. The
+  operator's tier reads both, for the page, and the process tier, for the metrics; the agent
+  tier has no grant on either ([The issue snapshot](#the-issue-snapshot)).
 - `closed_by` (`migrations/0026_run_records_widened_and_history_gate.sql`) says who closed an
   item: a trigger writes `board.actor` into it on the close, the board's own closes (a
   cascade, a stale claim) included, and no tier has a grant on it. It is null on an item
@@ -187,6 +195,8 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 - The dispatcher's token is the tick's. Beside claiming, it reports what only the tick knows:
   `report_status` each pass and `report_run` for each run it collects
   ([What the tick reports](#what-the-tick-reports)).
+- The reconciler's token also reports the open issues of the factory's repos with the state it
+  computed for each: `report_issues` ([The issue snapshot](#the-issue-snapshot)).
 - The history gate's token is the board gate's, which serves the factory's history to assess
   runs: it has `factory_history` and no other tool
   ([The factory's history](#the-factorys-history)).
@@ -270,7 +280,7 @@ hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 | Operator | `list_items`, `get_item`, `done`, `answer`, `reply`, `defer`, `reject`, `bump`, `run`, `pause`, `resume` |
 | Session | `create_item`, `list_items`, `get_item`, `update_pr_head` |
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
-| Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
+| Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `report_issues`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `write_work_item`; a plan run also `my_issue_items` |
 | Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)) |
@@ -322,6 +332,8 @@ the operator's is not orphaned.
 - `record_lead` records a lead on an open `assess` item about an alert: a factory merge
   that deployed to the alert's namespace shortly before it paged (homelab#3697,
   [Leads on a page](#leads-on-a-page)).
+- `report_issues` replaces the issue snapshot of the repos it names: every open issue with
+  the state the reconciler computed ([The issue snapshot](#the-issue-snapshot)).
 - `heartbeat` records that a pass finished, at the database's time (`record_heartbeat`,
   for `process:reconciler` alone). The metrics export it.
 
@@ -434,6 +446,34 @@ hold counts and names only: no text from a run's stream.
   and seat. The one tool that reads the records is the history gate's `factory_history`
   ([The factory's history](#the-factorys-history)). Runs before the migration are not
   backfilled.
+
+### The issue snapshot
+
+The overview page's issues panel shows every open issue in the factory's repos, oldest first,
+with its state (homelab#3090). An issue's state has one definition, the reconciler's, and the
+board stores what the reconciler computes (homelab#4122, `migrations/0033_issue_snapshot.sql`).
+
+- **`report_issues(repos, issues)`** (the reconciler) replaces the snapshot of the repos it
+  names, each once and at most 20, with the issues it lists for them, at most 2000 in all and
+  each in a named repo; a named repo with no issue listed has no open issue. The board keeps
+  the latest only, and answers with when it received the report (`received_at`). The repos it
+  does not name keep their snapshot and their time.
+- **Each issue**: its `repo` and `number`, its `title` (at most 256 characters, one line),
+  `created_at` (when it was opened, with its UTC offset), its `state` (`parked`, `operator`,
+  `blocked`, `review`, `someone-else`, `queue`, as homelab's `scripts/backlog-queue.py` has
+  them, or `pipeline` while a stage's item is open on it), the state's `reason` (a short
+  phrase, at most 200 characters), its `labels` (at most 20, each once and of at most 50
+  characters) and its `parent`'s number in the same repo, when it has one.
+- Every field is typed and bounded: an unknown field, a state outside the list, a string past
+  its bound, with a control or format character or with a space at either end, an issue in
+  a repo not named or listed twice, and an issue that is its own parent are refused, and
+  nothing is stored. The migration's CHECKs hold the same bounds.
+- **The page's read** is the store's `issue_snapshot`: the repos with when each was received,
+  and their issues oldest first, each with its open sub-issues under it (`sub_issues`, oldest
+  first too). An issue whose parent is not in the snapshot, closed or in another repo, stands
+  alone. No tool reads it: the page renders on the server.
+- Each report logs a `[BOARD] verb=report_issues` line with the counts of repos and issues
+  and the caller, and no title.
 
 ### The factory's history
 
@@ -996,6 +1036,13 @@ wake assess.
   - `factory_board_reconciler_pass_timestamp_seconds`: the reconciler's last `heartbeat`;
     0 until the first one.
   - `factory_board_paused`: 1 while a pause stands, else 0.
+- The issue snapshot's metrics, from the same reading ([The issue snapshot](#the-issue-snapshot)):
+  - `factory_board_issue_state` (by repo, issue, state): 1 for each open issue in the
+    reconciler's snapshot, in its state; an issue not in it has no series.
+  - `factory_board_issue_snapshot_age_seconds` (by repo): how long before the reading each
+    repo's snapshot was received. A repo never reported has no series. A rule that reads
+    `factory_board_issue_state` reads this with it: a repo's series say what is open only
+    while its snapshot is fresh.
 
 ## Settings
 

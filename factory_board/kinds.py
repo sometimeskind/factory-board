@@ -2081,6 +2081,104 @@ class RunRecord(_Model):
     wanted: RecordWanted | None = None
 
 
+# --- The issue snapshot (homelab#4122) ---------------------------------------------------
+# Every open issue in the factory's repos with its state, as the reconciler computes it, for
+# the overview page and a gauge per issue. The SQL's CHECKs (migrations/0033_issue_snapshot.sql)
+# use the same names and bounds.
+
+
+class IssueState(StrEnum):
+    """An issue's state, as the reconciler defines it (homelab's scripts/backlog-queue.py)."""
+
+    PARKED = "parked"
+    # The operator's three.
+    OPERATOR = "operator"
+    BLOCKED = "blocked"
+    REVIEW = "review"
+    SOMEONE_ELSE = "someone-else"
+    QUEUE = "queue"
+    # A stage's item is open on the issue (homelab#3090).
+    PIPELINE = "pipeline"
+
+
+# An issue's title, as GitHub bounds it (256 characters), on one line.
+IssueTitle = Annotated[
+    str, StringConstraints(min_length=1, max_length=256), AfterValidator(_one_line)
+]
+# Why an issue is in its state: a short phrase.
+StateReason = Annotated[
+    str, StringConstraints(min_length=1, max_length=200), AfterValidator(_one_line)
+]
+# A label's name, as GitHub bounds it (50 characters).
+LabelName = Annotated[
+    str, StringConstraints(min_length=1, max_length=50), AfterValidator(_one_line)
+]
+MAX_ISSUE_LABELS = 20
+# How many repos one report names, and how many issues it holds in all.
+MAX_SNAPSHOT_REPOS = 20
+MAX_SNAPSHOT_ISSUES = 2000
+
+
+def _labels_differ(labels: tuple[str, ...]) -> tuple[str, ...]:
+    if len(set(labels)) != len(labels):
+        raise ValueError("a label is named twice")
+    return labels
+
+
+class ReportedIssue(_Model):
+    """One open issue in the snapshot. `parent` is the number of its parent issue, in the
+    same repo, when it has one."""
+
+    repo: Repo
+    number: Number
+    title: IssueTitle
+    created_at: AwareDatetime
+    state: IssueState
+    reason: StateReason
+    labels: Annotated[
+        tuple[LabelName, ...],
+        Field(max_length=MAX_ISSUE_LABELS),
+        AfterValidator(_labels_differ),
+    ] = ()
+    parent: Number | None = None
+
+    @model_validator(mode="after")
+    def _not_its_own_parent(self) -> Self:
+        if self.parent == self.number:
+            raise ValueError("an issue is not its own parent")
+        return self
+
+
+def _repos_differ(repos: tuple[str, ...]) -> tuple[str, ...]:
+    if len(set(repos)) != len(repos):
+        raise ValueError("a repo is named twice")
+    return repos
+
+
+# The repos a report replaces the snapshot of: each once.
+SnapshotRepos = Annotated[
+    tuple[Repo, ...],
+    Field(min_length=1, max_length=MAX_SNAPSHOT_REPOS),
+    AfterValidator(_repos_differ),
+]
+SnapshotIssues = Annotated[tuple[ReportedIssue, ...], Field(max_length=MAX_SNAPSHOT_ISSUES)]
+
+
+def snapshot_refusal(repos: tuple[str, ...], issues: tuple[ReportedIssue, ...]) -> str | None:
+    """Why a report of `issues` for `repos` is refused, or None: an issue in a repo the
+    report does not name, or an issue listed twice."""
+    named = set(repos)
+    seen: set[tuple[str, int]] = set()
+    for issue in issues:
+        if issue.repo not in named:
+            return f"issue {issue.repo}#{issue.number} is in a repo the report does not name"
+        key = (issue.repo, issue.number)
+        if key in seen:
+            return f"issue {issue.repo}#{issue.number} is listed twice"
+        seen.add(key)
+    return None
+
+
 def parse_operator_item(data: object) -> OperatorItem:
     """Validate an operator item, picking the model from its `kind`.
 

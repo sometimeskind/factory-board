@@ -110,6 +110,7 @@ TOOLS = {
         "write_operator_item",
         "close_for_fact",
         "record_lead",
+        "report_issues",
         "heartbeat",
         "pause",
     }
@@ -157,6 +158,7 @@ CALLS: dict[str, dict[str, Any]] = {
     "write_operator_item": {"item": PR_APPROVE},
     "close_for_fact": {"item_id": "abcdefgh", "cause": "merged"},
     "heartbeat": {},
+    "report_issues": {"repos": [REPO], "issues": []},
     "record_lead": {
         "item_id": "abcdefgh",
         "lead": {
