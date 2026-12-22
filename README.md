@@ -208,6 +208,8 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
   and at which stage. It is dead once the item closes or the claim is released or runs
   out. It is a plain bearer token, so any coding harness can hold one. The runs' tokens are
   accepted only on a board that has a static token configured.
+- A run's gateway token, minted with it, is no way in here: the board refuses it as an
+  unknown token ([A run's gateway token](#a-runs-gateway-token)).
 - `FACTORY_BOARD_DATABASE_URL` must be a URL (`postgresql://…`): the login proxy's store
   connects with asyncpg, which takes no conninfo string.
 
@@ -285,7 +287,7 @@ hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `report_issues`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `result_schemas`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `write_work_item`; a plan run also `my_issue_items` |
-| Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)) |
+| Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)), `whose_token` ([A run's gateway token](#a-runs-gateway-token)) |
 | History gate | `factory_history` ([The factory's history](#the-factorys-history)) |
 
 The operator and a session also have `list_pipeline_items` and `list_assessments`: the
@@ -416,6 +418,33 @@ cluster credential; the board holds none.
   and check that the actor is `process:gateway`. All three run as the owner.
 - `run`, `take` and `record-run` each log a `[BOARD]` line with the item's ID, as the
   other verbs do.
+
+### A run's gateway token
+
+A run calls the tool gateway as itself (homelab#3991, chunk 2 of homelab#3699), with a token
+of its own for that: its board token never leaves for another service.
+
+- **Minted at the claim.** `claim` answers with `gateway_token` beside `token`, once. The
+  `claims` table keeps its SHA-256 in `gateway_token_sha256`, a column no tier can read,
+  set by `set_gateway_token` in the claim's own transaction (the dispatcher only, once per
+  claim). A claim that closes a stale item mints neither.
+- **Good at the gateway only.** The board's sign-in looks a run up by its board token
+  (`run_of_token`), so a gateway token sent here is an unknown token. A hash can't be in
+  both columns of one claim.
+- **`whose_token`** (the gateway) answers for a token a caller sent it:
+
+  | The token | `status` | With |
+  |---|---|---|
+  | A run's gateway token, while its claim runs | `claimed` | `audience` `gateway`, `run`, `item`, `stage` |
+  | A run's gateway token, after the item closed or the claim was released or ran out | `ended` | The same |
+  | A run's board token, live or dead | `refused` | `audience` `board`, and nothing about the run |
+  | Anything else | `unknown` | |
+
+  "While its claim runs" is `run_of_token`'s test. The gateway serves a caller on `claimed`
+  only and asks again for every call, or after a few seconds at most, so its trust in a run
+  ends when the claim does.
+- In the database `gateway_token_run` is for the process tier and checks that the actor is
+  `process:gateway`; it runs as the owner. Neither tool logs a token.
 
 ### What the tick reports
 
@@ -571,7 +600,8 @@ check the caller; no tier may write the claim columns or the counters.
   the run's token, once; the `claims` table keeps its SHA-256, in a column no tier can read.
   `run_of_token` says whose token it is while the claim runs: the token is dead when the
   item closes, or the claim is released or runs out. The run signs in with it
-  ([A run's tools](#a-runs-tools)).
+  ([A run's tools](#a-runs-tools)). The answer also carries `gateway_token`, the run's token
+  for the tool gateway ([A run's gateway token](#a-runs-gateway-token)).
 - **A seat** (`migrations/0011_seats_and_pause.sql`) is a capital city's name, unique
   across the factory (`lisbon`, `buenos-aires`), and has a type of its own, `normal` or
   `urgent` (`seat_type`). The board checks only the spelling: up to 40 lower-case letters,

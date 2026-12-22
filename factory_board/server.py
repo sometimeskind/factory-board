@@ -1479,6 +1479,35 @@ def build_server(
 
         return await call("record_run", GATEWAY, go)
 
+    async def whose_token(
+        token: Annotated[
+            str,
+            Field(min_length=1, max_length=512, description="the bearer token a caller sent"),
+        ],
+    ) -> dict[str, Any]:
+        """Whose token a caller of the tool gateway sent. A run's gateway token answers
+        with audience "gateway", its run, item and stage, and status "claimed" while the
+        run's claim runs, "ended" from then on. A run's board token answers status
+        "refused" with audience "board": it is not the gateway's to accept. Any other token
+        answers status "unknown". Serve a caller on "claimed" only, and ask again for every
+        call or after a few seconds at most."""
+
+        async def go(identity: Identity) -> dict[str, Any]:
+            found = await store.gateway_token_run(identity.caller, token)
+            if found is None:
+                return {"status": "unknown"}
+            if found.audience != "gateway":
+                return {"status": "refused", "audience": found.audience}
+            return {
+                "status": "claimed" if found.claimed else "ended",
+                "audience": found.audience,
+                "run": found.run,
+                "item": found.item_id,
+                "stage": found.stage,
+            }
+
+        return await call("whose_token", GATEWAY, go)
+
     # ---- the pause flag ----
 
     async def pause(reason: PauseReason) -> dict[str, Any]:
@@ -1579,7 +1608,9 @@ def build_server(
     ) -> dict[str, Any]:
         """Claim a stage's item for one run, which then holds it as run:<run_id> and sits
         in `seat` until the claim ends. Answers with the run's token, once: the board keeps
-        only its hash, and the token is dead when the item closes or the claim ends. An
+        only its hash, and the token is dead when the item closes or the claim ends. With it
+        comes gateway_token, the run's token for the tool gateway and for nothing else: this
+        board refuses it, and it dies with the claim too. An
         assess item is stamped with input_hash. A work or a plan item assessed under another
         hash is closed as superseded instead, with status "stale" and no token: start nothing. A
         run ID claims once. While the factory is paused only a health or a digest item is
@@ -1607,6 +1638,7 @@ def build_server(
                 "status": "claimed",
                 "confirmation": _confirmation(claimed.item),
                 "token": claimed.token,
+                "gateway_token": claimed.gateway_token,
                 "item": view(claimed.item),
             }
 
@@ -2292,6 +2324,7 @@ def build_server(
         (run, final),
         (list_runs, write),
         (record_run, final),
+        (whose_token, read_only),
         (answer, final),
         (reply, final),
         (reject, final),

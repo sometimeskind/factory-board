@@ -379,10 +379,13 @@ class Claim:
 @dataclass(frozen=True)
 class Claimed:
     """The outcome of a claim. `token` is the run's token, returned here and stored nowhere;
-    it is None when the item was a stale `work` item, which the claim closed instead."""
+    it is None when the item was a stale `work` item, which the claim closed instead.
+    `gateway_token` is the run's token for the tool gateway (homelab#3991), minted with it
+    and None with it: the board refuses it, and the gateway refuses `token`."""
 
     item: Item
     token: str | None
+    gateway_token: str | None = None
 
     @property
     def stale(self) -> bool:
@@ -405,6 +408,19 @@ class RunToken:
     run: str
     item_id: str
     stage: str
+
+
+@dataclass(frozen=True)
+class GatewayToken:
+    """What the board tells the tool gateway about a token it was handed (homelab#3991).
+    `audience` is `gateway` for a run's gateway token, with the run, its item, its stage and
+    whether the claim still runs; `board` for a run's board token, with nothing else."""
+
+    audience: str
+    run: str | None
+    item_id: str | None
+    stage: str | None
+    claimed: bool | None
 
 
 @dataclass(frozen=True)
@@ -1480,15 +1496,21 @@ class Store:
         for any item but a `health` or a `digest` one.
         """
         token = new_run_token()
+        gateway_token = new_run_token()
         async with self._as(caller) as conn:
             cur = await conn.execute(
                 "SELECT claim_item(%s, %s, %s, %s, %s, %s, %s)",
                 (item_id, run, cap_minutes, token_sha256(token), input_hash, seat, seat_type),
             )
-            outcome = await cur.fetchone()
+            claimed = await cur.fetchone() == ("claimed",)
+            if claimed:
+                # In the claim's own transaction: no claim is ever seen without it.
+                await conn.execute(
+                    "SELECT set_gateway_token(%s, %s)", (run, token_sha256(gateway_token))
+                )
             item = await self._fetch(conn, item_id)
         assert item is not None
-        return Claimed(item, token if outcome == ("claimed",) else None)
+        return Claimed(item, token, gateway_token) if claimed else Claimed(item, None)
 
     async def release_claim(
         self,
@@ -1532,6 +1554,16 @@ class Store:
             cur = await conn.execute("SELECT * FROM run_of_token(%s)", (token_sha256(token),))
             row = await cur.fetchone()
         return None if row is None else RunToken(*row)
+
+    async def gateway_token_run(self, caller: Caller, token: str) -> GatewayToken | None:
+        """Whose token the tool gateway was handed: a run's gateway token (and whether its
+        claim still runs), a run's board token, or None for any other. The gateway only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT * FROM gateway_token_run(%s)", (token_sha256(token),)
+            )
+            row = await cur.fetchone()
+        return None if row is None else GatewayToken(*row)
 
     async def resolve_alert(self, caller: Caller, key: str) -> tuple[str, str | None]:
         """An alert group resolved: close its open `assess` or `incident` item while no run
