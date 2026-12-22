@@ -22,6 +22,7 @@ whatever the server sets.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import secrets
 from collections.abc import AsyncGenerator, Callable, Sequence
@@ -37,6 +38,8 @@ from psycopg import errors, sql
 from psycopg.rows import DictRow, dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
+
+log = logging.getLogger(__name__)
 
 # No 0, 1, i, l or o: an ID is read aloud and typed on a phone.
 ID_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
@@ -951,19 +954,29 @@ def _translate(exc: psycopg.Error) -> StoreError | None:
 
 
 class Store:
-    def __init__(self, pool: Pool, *, new_id: Callable[[], str] = new_item_id) -> None:
+    def __init__(
+        self, pool: Pool, *, new_id: Callable[[], str] = new_item_id, matrix: bool = False
+    ) -> None:
         self._pool = pool
         self._new_id = new_id
+        # Whether Matrix is configured: only then is a post for an incident room queued
+        # (migrations/0037_incident_room_posts.sql), here or by the database.
+        self._matrix = matrix
 
     @asynccontextmanager
     async def _as(self, caller: Caller) -> AsyncGenerator[Connection]:
-        """One transaction as the caller's tier, with board.actor set to their identity."""
+        """One transaction as the caller's tier, with board.actor set to their identity, and
+        board.matrix to whether Matrix is configured."""
         try:
             async with self._pool.connection() as conn, conn.transaction():
                 await conn.execute(
                     sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(caller.tier.value))
                 )
-                await conn.execute("SELECT set_config('board.actor', %s, true)", (caller.identity,))
+                await conn.execute(
+                    "SELECT set_config('board.actor', %s, true), "
+                    "set_config('board.matrix', %s, true)",
+                    (caller.identity, "on" if self._matrix else "off"),
+                )
                 yield conn
         except psycopg.Error as exc:
             translated = _translate(exc)
@@ -1016,11 +1029,15 @@ class Store:
         new: NewItem,
         *,
         close_as: tuple[Resolution, dict[str, Any]] | None = None,
+        notify: bool = False,
     ) -> Created:
         """Insert an item, or return the open item that already stands in its place.
 
         With `close_as` a new item is closed in the transaction that writes it, for a fact
         that needs a record and no work. An item that was already open is left open.
+
+        With `notify`, the Alertmanager hook's, the same transaction queues the post about the
+        notification to the group's room: a new page, or a repeat for an open item.
 
         The existing item is returned as it is, with one exception: a new head SHA on a
         PR item is written to the existing item, since that is what a second push means
@@ -1081,6 +1098,8 @@ class Store:
                             {"resolution": close_as[0].value, "result": Jsonb(close_as[1])},
                         )
                         return Created(item, existing=False)
+                    if notify:
+                        await self._queue_post(conn, new.key, "page")
                     item = await self._fetch(conn, row["id"])
                     assert item is not None
                     return Created(item, existing=False)
@@ -1097,6 +1116,8 @@ class Store:
                 ):
                     assert new.subject is not None
                     existing = await self._set_head_sha(conn, existing.id, new.subject, head_sha)
+                if notify:
+                    await self._queue_post(conn, new.key, "repeat")
                 return Created(existing, existing=True)
         raise StoreError(f"no free item ID after {_CREATE_ATTEMPTS} tries")
 
@@ -1599,6 +1620,8 @@ class Store:
         async with self._as(caller) as conn:
             cur = await conn.execute("SELECT action, item FROM alert_resolved(%s)", (key,))
             row = await cur.fetchone()
+            # Whatever was open: the group may resolve long after its item closed.
+            await self._queue_post(conn, key, "resolved")
         assert row is not None
         return row[0], row[1]
 
@@ -1654,10 +1677,24 @@ class Store:
         async with self._as(caller) as conn:
             cur = await conn.execute("SELECT alert_fold_firing(%s)", (key,))
             row = await cur.fetchone()
-        assert row is not None
+            assert row is not None
+            if row[0] is not None:
+                await self._queue_post(conn, key, "folded")
         return row[0]
 
-    # ---- the incident rooms' outbox (migrations/0036_matrix_outbox.sql) ----
+    # ---- the incident rooms' outbox (migrations/0036_matrix_outbox.sql, 0037) ----
+
+    async def _queue_post(self, conn: Connection, key: str | None, kind: str) -> None:
+        """Queue what the hook did with a notification for the group's room, in the
+        transaction that did it. A post that can't be queued is logged and left out: it never
+        costs the page its item."""
+        if not self._matrix:
+            return
+        try:
+            async with conn.transaction():
+                await conn.execute("SELECT matrix_post(%s, %s)", (key, kind))
+        except psycopg.Error:
+            log.exception("the %s post for %s could not be queued", kind, key)
 
     async def take_post(self, caller: Caller, lease_seconds: int) -> RoomPost | None:
         """The next post to try, leased, or None: none is due, or one is out already. The

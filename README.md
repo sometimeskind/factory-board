@@ -1257,7 +1257,29 @@ a delay and nothing else. With the Matrix settings unset the task is not started
   `factory_board_matrix_outbox_sent` and `factory_board_matrix_outbox_failed{reason}` (given up).
 - **To stop it**, unset the three settings. Nothing else reads the tables.
 
-Nothing queues a post yet.
+**What is posted** (`migrations/0037_incident_room_posts.sql`), each queued in the transaction of
+what it reports, and only while Matrix is configured: the store then sets `board.matrix` to `on`
+beside `board.actor`.
+
+| Post | When | Room |
+|---|---|---|
+| The page | The hook writes an alert-born item | The group's, made with this post |
+| A repeat | The group fires again while its item is open | The group's |
+| A folded firing | The group fires again, folded into an open incident | That incident's |
+| The resolve | The group resolves, however long ago its item closed; one for each time it fired | Where its last firing was posted |
+| A run's close | A claim on the page's item ends: closed, released or expired | The group's, if it has one |
+
+- The hook queues the first four with `matrix_post(key, kind)`, which takes `process:alertmanager`
+  only and reads the group from its item. A group that fires again after its item closed gets a
+  new page in the room it has.
+- A trigger on `claims` queues the last, with the run's outcome (and an incident's severity) or
+  the release's reason, and the items the run wrote, each with its kind and the issue or PR it is
+  about.
+- A post is the board's own text, and points at the evidence: the group's `alertname`,
+  `namespace` and `severity`, IDs and those names. It never holds a run's summary, a note, an
+  annotation or a reply.
+- A post that can't be queued is left out, with an error in the log (the hook) or a warning in
+  the database's (a run's close). It never costs a page its item, or a run its close.
 
 ## Development
 

@@ -23,6 +23,10 @@ the board's setting names (FACTORY_BOARD_ALERT_STAGE): `assess` by default, or `
   no run holds it; while a run does, the resolve is recorded on the item, which `my_item`
   shows as `resolved_at`, and the run finishes.
 
+With Matrix configured, each of these also queues a post to the group's incident room, in the
+same transaction (migrations/0037_incident_room_posts.sql); factory_board/rooms.py sends it.
+The hook itself never calls Matrix, and answers the same whatever Matrix does.
+
 The listener is not the MCP's: it serves this one route, on FACTORY_BOARD_HOOK_PORT (9091),
 which no gateway route reaches. Its token is a static bearer token, configured as a SHA-256
 hash like the others, and its caller is `process:alertmanager`. A missing or wrong token is
@@ -162,6 +166,7 @@ async def take(
             urgent=urgent_for(group),
             reasons=reasons,
         ),
+        notify=True,
     )
     return ("repeat" if created.existing else "written"), created.item.id
 

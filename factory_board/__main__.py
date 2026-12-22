@@ -63,7 +63,7 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
     try:
         # The HTTP client is Matrix's; without the Matrix settings nothing uses it.
         async with httpx.AsyncClient() as http, make_pool(database_url) as pool:
-            store = Store(pool)
+            store = Store(pool, matrix=settings.matrix is not None)
             auth, static = build_auth(settings, postgres_store(proxy_pool), store.run_for_token)
             mcp = build_server(
                 store,
