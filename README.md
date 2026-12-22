@@ -137,7 +137,12 @@ What each tier may do with a row (`migrations/0003_access.sql`):
 - `closed_by` (`migrations/0026_run_records_widened_and_history_gate.sql`) says who closed an
   item: a trigger writes `board.actor` into it on the close, the board's own closes (a
   cascade, a stale claim) included, and no tier has a grant on it. It is null on an item
-  closed before 0026 ([The factory's history](#the-factorys-history)).
+  closed before 0026 ([The factory's history](#the-factorys-history)). A closed item shows
+  it wherever a tool answers the item (`get_item`, `list_pipeline_items`, `list_assessments`,
+  an assess or plan run's `my_issue_items`, the answer of a run's `close_my_item`), beside `held_by`, which a
+  close leaves as it was: so the pipeline's invariant check can ask whether an item was closed
+  by whoever held it (homelab#3107). It is an identity, as `created_by`, `held_by` and a
+  reply's author are, and an open item has none.
 - Postgres refuses an `UPDATE` under these policies silently: no row changes and nothing is
   raised. The store checks the row count and raises `NotClaimHolder`, `ItemClosed` or
   `ItemNotFound`.
