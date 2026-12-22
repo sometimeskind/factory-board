@@ -1246,4 +1246,5 @@ comes from a real tracker or a real cluster; keep it that way.
 `.github/workflows/ci.yml` runs ruff, pyright and the tests against a Postgres service, then
 builds the image, creates the roles on a fresh database with `dev/roles.sql` and applies the
 image's migrations to it as `board_owner`, twice. A push to `main` also pushes
-the image to `ghcr.io/sometimeskind/factory-board` (`latest` and `sha-<short>`).
+the image to `ghcr.io/sometimeskind/factory-board` (`latest` and `sha-<short>`) and attests
+the pushed digest's provenance (`gh attestation verify`, homelab#3152).
