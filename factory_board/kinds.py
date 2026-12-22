@@ -6,14 +6,15 @@ its command from checked fields, so nothing a writer sends reaches a command lin
 checks, and their rendering says so.
 
 A stage item is one model per kind too, for the kinds the reconciler writes: `assess`,
-`review`, `merge`, `deploy-check` and a continuing `work` item. The others come with the
-steps that write them.
+`review`, `merge`, `deploy-check`, a continuing `work` item, and the day's `health` and
+`digest`. The others come with the steps that write them.
 
 Pure Python: no database, no MCP.
 """
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import re
@@ -1264,10 +1265,40 @@ class Plan(Planning):
         return Subject(repo=self.issue.repo, type=SubjectType.ISSUE, ref=self.issue.number)
 
 
+class _DailyItem(_Model):
+    """An item the reconciler writes once a day (homelab#3975): the board has no clock. It is
+    about no issue and no PR: its key names the day, `<kind>:<YYYY-MM-DD>`, and is all a run
+    needs to know."""
+
+
+class Health(_DailyItem):
+    kind: Literal["health"] = "health"
+
+
+class Digest(_DailyItem):
+    kind: Literal["digest"] = "digest"
+
+
 StageItem = Annotated[
-    Assess | Review | Merge | DeployCheck | Work,
+    Assess | Review | Merge | DeployCheck | Work | Health | Digest,
     Field(discriminator="kind"),
 ]
+
+
+def stage_key_refusal(item: StageItem, key: str | None) -> str | None:
+    """Why the item may not be written under this key, or None when it may."""
+    if not isinstance(item, Health | Digest):
+        return None if key is None else "key is for a health or a digest item"
+    kind, _, day = (key or "").partition(":")
+    try:
+        # fromisoformat also reads 20260131 and 2026-W05-6: one day has one key.
+        dated = datetime.date.fromisoformat(day).isoformat() == day
+    except ValueError:
+        dated = False
+    if kind != item.kind or not dated:
+        return f"a {item.kind} item is keyed by its day: {item.kind}:<YYYY-MM-DD>"
+    return None
+
 
 _STAGE_ITEM: TypeAdapter[StageItem] = TypeAdapter(StageItem)
 

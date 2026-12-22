@@ -50,8 +50,10 @@ from factory_board.kinds import (
     Decision,
     DeployCheck,
     DeployOutcome,
+    Digest,
     DoneWhenCheck,
     HeadSha,
+    Health,
     Identifier,
     IncidentResult,
     IssueWork,
@@ -85,6 +87,7 @@ from factory_board.kinds import (
     parse_operator_item,
     result_schema,
     snapshot_refusal,
+    stage_key_refusal,
 )
 from factory_board.kinds import Subject as KindSubject
 from factory_board.store import (
@@ -725,8 +728,8 @@ def build_server(
         ] = None,
     ) -> dict[str, Any]:
         """The pipeline's queue, oldest first: every stage's open items (assess, work, review,
-        merge, deploy-check), deferred ones included, every open pr-approve and pr-merge item,
-        and the operator's open items the caller wrote itself."""
+        merge, deploy-check, health, digest), deferred ones included, every open pr-approve
+        and pr-merge item, and the operator's open items the caller wrote itself."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             if closed_since is not None and closed_since.tzinfo is None:
@@ -1095,6 +1098,10 @@ def build_server(
             ),
         ] = None,
         after: After = [],  # noqa: B006
+        key: Annotated[
+            Identifier | None,
+            Field(description="for a health or digest item, and required: <kind>:<YYYY-MM-DD>"),
+        ] = None,
     ) -> dict[str, Any]:
         """Write an item for a stage, from a fact GitHub shows. Nobody holds it until a run
         claims it. At most one item is open per stage and subject: a second write returns the
@@ -1125,7 +1132,12 @@ def build_server(
         `issue-closed` or a `pr-merged` one comes true, wake it with the reason `waited-fact`
         and the fact in the item's `woken_by`: the item is due now and keeps each fact once.
         The two go together, `item-closed` and `pr-live` are the board's to wake, and
-        `waits_on` is the board's to write."""
+        `waits_on` is the board's to write.
+
+        The day's `health` and `digest` items are about no issue and no PR: `key` names the
+        day (`health:2026-01-31`). One item is open per key, and a second write returns it. A
+        closed one does not stand in the way, so look for the day's with list_pipeline_items
+        and closed_since first."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             if not_before is not None and not_before.tzinfo is None:
@@ -1172,14 +1184,20 @@ def build_server(
                 result = {"outcome": closed_as.value}
             if len(set(reasons)) != len(reasons):
                 raise ToolError("a reason is named twice")
-            subject = item.subject
+            refusal = stage_key_refusal(item, key)
+            if refusal is not None:
+                raise ToolError(refusal)
+            subject = None if isinstance(item, Health | Digest) else item.subject
             names = tuple(reason.value for reason in reasons)
             created = await store.create_item(
                 identity.caller,
                 NewItem(
                     assignee=item.kind,
                     kind=item.kind,
-                    subject=Subject(subject.type.value, str(subject.ref), subject.repo),
+                    subject=None
+                    if subject is None
+                    else Subject(subject.type.value, str(subject.ref), subject.repo),
+                    key=key,
                     fields=item.model_dump(mode="json"),
                     not_before=not_before,
                     urgent=urgent,
@@ -1188,6 +1206,10 @@ def build_server(
                 ),
                 close_as=None if result is None else (Resolution.DONE, result),
             )
+            if created.existing and created.item.kind != item.kind:
+                # A key is one item's, whatever its kind: the nightly names its own.
+                other = created.item
+                raise ToolError(f"key {key} is item {other.id}'s, a {other.kind} item")
             if created.existing and isinstance(item, Assess):
                 merged = await store.merge_assess_trigger(
                     identity.caller,
