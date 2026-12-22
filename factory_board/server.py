@@ -504,6 +504,8 @@ def view(
     if not item.is_open:
         out |= {
             "closed_at": _iso(item.closed_at),
+            # Who closed it, as the database stamped it; None on an item closed before 0026.
+            "closed_by": item.closed_by,
             "resolution": None if item.resolution is None else item.resolution.value,
             "result": item.result,
         }

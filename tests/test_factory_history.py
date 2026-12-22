@@ -134,6 +134,40 @@ async def test_it_returns_the_claims_and_the_closed_items_with_who_closed_them(
     assert (answer["claims_more"], answer["items_more"]) == (False, False)
 
 
+async def test_the_item_view_says_who_closed_an_item_and_who_held_it(
+    board: Board, world: World
+) -> None:
+    # homelab#3107: the invariant check reads the closer with the reconciler's token, which
+    # has no factory_history.
+    ids = world.ids
+    since = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    listed = await board.call(AS_RECONCILER, "list_pipeline_items", closed_since=since)
+    items = {entry["id"]: entry for entry in listed["items"]}
+    assert (items[ids["moved"]]["closed_by"], items[ids["moved"]]["held_by"]) == (
+        "process:reconciler",
+        None,
+    )
+    assert items[ids["check"]]["closed_by"] == "process:reconciler"
+    # An open item has no closer, and no key for one.
+    assert items[ids["review"]]["open"] and "closed_by" not in items[ids["review"]]
+    # Every reader of an item gets the same view; the operator closed the one they held.
+    for reader in (AS_OPERATOR, AS_SESSION, AS_RECONCILER, AS_DISPATCHER):
+        shown = await board.call(reader, "get_item", item_id=ids["decision"])
+        assert (shown["closed_by"], shown["held_by"]) == ("human:operator", "human:operator")
+
+
+async def test_a_run_s_close_answers_the_item_with_the_run_as_its_closer(board: Board) -> None:
+    await asking(board)
+    checker, item_id, _ = await running(board)
+    answer = await board.call(checker, "close_my_item", result=RESULT)
+    assert (answer["item"]["closed_by"], answer["item"]["held_by"]) == (
+        f"run:{RUN_ID}",
+        f"run:{RUN_ID}",
+    )
+    shown = await board.call(AS_RECONCILER, "get_item", item_id=item_id)
+    assert (shown["closed_by"], shown["held_by"]) == (f"run:{RUN_ID}", f"run:{RUN_ID}")
+
+
 async def test_a_run_s_own_close_is_the_run_s(board: Board) -> None:
     await asking(board)
     checker, item_id, _ = await running(board)
