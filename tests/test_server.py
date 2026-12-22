@@ -135,7 +135,7 @@ TOOLS = {
         "add_timeline_entry",
         "fold_page",
     },
-    "gateway": {"list_runs", "record_run"},
+    "gateway": {"list_runs", "record_run", "whose_token"},
     "history-gate": {"factory_history"},
 }
 RESULT: dict[str, Any] = {
@@ -204,6 +204,7 @@ CALLS: dict[str, dict[str, Any]] = {
     "run": {"item_id": "abcdefgh"},
     "list_runs": {},
     "record_run": {"item_id": "abcdefgh", "exit_status": 0, "output": []},
+    "whose_token": {"token": "not-a-token"},
     "factory_history": {"run": "20260101-assess-01", "since": "2026-01-01T00:00:00+00:00"},
 }
 
