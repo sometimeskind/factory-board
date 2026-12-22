@@ -318,6 +318,13 @@ the operator's is not orphaned.
   or no `closed_as`. The record wakes assess as the run's close would (below): urgent when
   `unhealthy`, on the PR when it names no issue, and whatever the operator holds when
   `stuck`.
+- **The day's items** (homelab#3975). The board has no clock, so the reconciler writes the
+  daily `health` and `digest` items with `write_stage_item` too. They are about no issue and
+  no PR, their fields hold only the kind, and `key` names the day: `health:<YYYY-MM-DD>` and
+  `digest:<YYYY-MM-DD>`. The key is required on these two and refused on every other kind.
+  One item is open per key and a second write returns it; one that closed does not stand in
+  the way, so the reconciler looks for the day's in `list_pipeline_items`, which lists them
+  open and, with `closed_since`, closed. A key another kind's open item has is refused.
 - **A wait's facts** (homelab#4115). A dated `assess` item lists in `waits_on` the facts its
   wait named. When an `issue-closed` or a `pr-merged` one is true on GitHub, the
   reconciler wakes it with `write_stage_item`, the reason `waited-fact` and the fact in the

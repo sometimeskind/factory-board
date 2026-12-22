@@ -854,6 +854,66 @@ async def test_a_stage_item_is_checked(board: Board, bad: dict[str, Any]) -> Non
     assert await pipeline(board) == []
 
 
+DAILY = [("health", "health:2026-01-31"), ("digest", "digest:2026-01-31")]
+
+
+@pytest.mark.parametrize(("kind", "key"), DAILY)
+async def test_a_daily_item_is_open_once_per_key_and_listed(
+    board: Board, kind: str, key: str
+) -> None:
+    created = await board.call(AS_RECONCILER, "write_stage_item", item={"kind": kind}, key=key)
+    item = created["item"]
+    assert (created["status"], created["confirmation"]) == ("created", kind)
+    assert (item["assignee"], item["key"], item["subject"]) == (kind, key, None)
+    assert (item["held_by"], item["fields"]) == (None, {"kind": kind})
+    again = await board.call(AS_RECONCILER, "write_stage_item", item={"kind": kind}, key=key)
+    assert (again["status"], again["item"]["id"]) == ("already open", item["id"])
+    # The next day's is another item, open beside it.
+    tomorrow = await board.call(
+        AS_RECONCILER, "write_stage_item", item={"kind": kind}, key=f"{kind}:2026-02-01"
+    )
+    assert tomorrow["status"] == "created"
+    ids = [item["id"], tomorrow["item"]["id"]]
+    assert sorted(entry["id"] for entry in await pipeline(board)) == sorted(ids)
+    # Closed, it is listed with closed_since only, under its key.
+    await board.call(AS_RECONCILER, "close_for_fact", item_id=ids[0], cause="made-up")
+    assert [entry["id"] for entry in await pipeline(board)] == ids[1:]
+    since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    listed = {entry["id"]: entry for entry in await pipeline(board, closed_since=since)}
+    assert (listed[ids[0]]["key"], listed[ids[0]]["open"]) == (key, False)
+    # Not on the operator's list.
+    assert (await board.call(AS_OPERATOR, "list_items"))["items"] == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"item": {"kind": "health"}},
+        {"item": {"kind": "health"}, "key": "digest:2026-01-31"},
+        {"item": {"kind": "health"}, "key": "health:daily"},
+        {"item": {"kind": "health"}, "key": "health:20260131"},
+        {"item": {"kind": "health"}, "key": "health:2026-02-30"},
+        {"item": {"kind": "digest"}, "key": "digest"},
+        {"item": {"kind": "digest", "note": "x"}, "key": "digest:2026-01-31"},
+        {"item": {"kind": "digest"}, "key": "digest:2026-01-31", "reasons": ["new"]},
+        {"item": {"kind": "health"}, "key": "health:2026-01-31", "closed_as": "nothing-to-deploy"},
+        {"item": REVIEW, "key": "review:2026-01-31"},
+        {"item": ASSESS, "key": "health:2026-01-31"},
+    ],
+)
+async def test_a_stage_items_key_is_checked(board: Board, bad: dict[str, Any]) -> None:
+    with pytest.raises(ToolError):
+        await board.call(AS_RECONCILER, "write_stage_item", **bad)
+    assert await pipeline(board) == []
+
+
+async def test_a_key_another_kind_holds_is_refused(board: Board) -> None:
+    key = "health:2026-01-31"
+    held = await board.call(AS_NIGHTLY, "create_keyed_item", key=key, item=KEYED)
+    with pytest.raises(ToolError, match=f"is item {held['item']['id']}'s, a manual item"):
+        await board.call(AS_RECONCILER, "write_stage_item", item={"kind": "health"}, key=key)
+
+
 # A change only the operator applies, which nothing at home shows: the deploy-check waits on
 # the operator's terraform-apply item, whose Done is the deploy fact (homelab#3312).
 APPLY: dict[str, Any] = {
