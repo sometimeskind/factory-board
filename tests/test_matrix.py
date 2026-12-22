@@ -17,7 +17,7 @@ import pytest
 from test_config import SERVER_ENV
 
 from factory_board.config import MatrixSettings, ServerSettings
-from factory_board.matrix import Matrix, MatrixClient, MatrixError, client_for
+from factory_board.matrix import KEY_FIELD, Matrix, MatrixClient, MatrixError, client_for
 
 TOKEN = "as-token-for-tests"
 BOT = "@factory:example.test"
@@ -26,6 +26,7 @@ INVITEE = "@olive:example.test"
 ROOM = "!room:example.test"
 SPACE = "!space:example.test"
 API = "/_matrix/client/v3"
+KEY = "alert:0123456789abcdef"
 # The IDs as one path segment each, their `!` and `:` percent-encoded.
 ROOM_SEGMENT = "%21room%3Aexample.test"
 SPACE_SEGMENT = "%21space%3Aexample.test"
@@ -90,7 +91,7 @@ async def test_whoami(matrix: MatrixClient, synapse: Synapse) -> None:
 
 async def test_create_room_invites_the_operator(matrix: MatrixClient, synapse: Synapse) -> None:
     synapse.body = {"room_id": ROOM}
-    assert await matrix.create_room("An incident") == ROOM
+    assert await matrix.create_room("An incident", KEY) == ROOM
     request = synapse.only()
     assert_as_bot(request)
     assert request.method == "POST"
@@ -100,12 +101,13 @@ async def test_create_room_invites_the_operator(matrix: MatrixClient, synapse: S
         "preset": "private_chat",
         "visibility": "private",
         "invite": [INVITEE],
+        "creation_content": {KEY_FIELD: KEY},
     }
 
 
 async def test_create_room_in_a_space(matrix: MatrixClient, synapse: Synapse) -> None:
     synapse.body = {"room_id": ROOM}
-    assert await matrix.create_room("An incident", space=SPACE) == ROOM
+    assert await matrix.create_room("An incident", KEY, space=SPACE) == ROOM
     request = synapse.only()
     assert_as_bot(request)
     assert request.method == "POST"
@@ -115,6 +117,7 @@ async def test_create_room_in_a_space(matrix: MatrixClient, synapse: Synapse) ->
         "preset": "private_chat",
         "visibility": "private",
         "invite": [INVITEE],
+        "creation_content": {KEY_FIELD: KEY},
         "initial_state": [
             {
                 "type": "m.space.parent",
@@ -123,6 +126,83 @@ async def test_create_room_in_a_space(matrix: MatrixClient, synapse: Synapse) ->
             }
         ],
     }
+
+
+async def test_create_space(matrix: MatrixClient, synapse: Synapse) -> None:
+    synapse.body = {"room_id": SPACE}
+    assert await matrix.create_space("Incidents", "space:incidents") == SPACE
+    request = synapse.only()
+    assert_as_bot(request)
+    assert raw_path(request) == f"{API}/createRoom"
+    assert body(request) == {
+        "name": "Incidents",
+        "preset": "private_chat",
+        "visibility": "private",
+        "invite": [INVITEE],
+        "creation_content": {KEY_FIELD: "space:incidents", "type": "m.space"},
+    }
+
+
+async def test_joined_rooms(matrix: MatrixClient, synapse: Synapse) -> None:
+    synapse.body = {"joined_rooms": [SPACE, ROOM]}
+    assert await matrix.joined_rooms() == [SPACE, ROOM]
+    request = synapse.only()
+    assert_as_bot(request)
+    assert (request.method, raw_path(request)) == ("GET", f"{API}/joined_rooms")
+
+
+@pytest.mark.parametrize(
+    ("event", "key"),
+    [
+        ({"sender": BOT, "content": {KEY_FIELD: KEY, "room_version": "12"}}, KEY),
+        ({"sender": BOT, "content": {"room_version": "12"}}, None),
+        ({"sender": BOT}, None),
+        # A room somebody else made says nothing about the board's.
+        ({"sender": "@mallory:example.test", "content": {KEY_FIELD: KEY}}, None),
+    ],
+)
+async def test_the_key_of_a_room_the_bot_made(
+    matrix: MatrixClient, synapse: Synapse, event: dict[str, Any], key: str | None
+) -> None:
+    synapse.body = event
+    assert await matrix.key_of(ROOM) == key
+    request = synapse.only()
+    assert_as_bot(request)
+    assert request.method == "GET"
+    assert raw_path(request) == f"{API}/rooms/{ROOM_SEGMENT}/state/m.room.create/"
+    assert request.url.params["format"] == "event"
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "invited"),
+    [
+        (200, {"membership": "join"}, False),
+        (200, {"membership": "invite"}, False),
+        (200, {"membership": "leave"}, True),
+        (404, {"errcode": "M_NOT_FOUND"}, True),
+    ],
+)
+async def test_the_operator_is_invited_once(
+    status: int, answer: dict[str, Any], invited: bool
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def synapse(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.method == "GET":
+            return httpx.Response(status, json=answer)
+        return httpx.Response(200, json={})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(synapse)) as http:
+        await MatrixClient(http, SETTINGS, INVITEE).ensure_invited(ROOM)
+    for request in requests:
+        assert_as_bot(request)
+    member = f"{API}/rooms/{ROOM_SEGMENT}/state/m.room.member/%40olive%3Aexample.test"
+    assert raw_path(requests[0]) == member
+    posts = [(raw_path(r), body(r)) for r in requests[1:]]
+    assert posts == (
+        [(f"{API}/rooms/{ROOM_SEGMENT}/invite", {"user_id": INVITEE})] if invited else []
+    )
 
 
 async def test_add_to_space(matrix: MatrixClient, synapse: Synapse) -> None:
@@ -165,6 +245,34 @@ async def test_a_refusal_is_an_error_without_the_token(
     with pytest.raises(MatrixError, match=r"^send: Synapse answered 403 M_FORBIDDEN$") as raised:
         await matrix.send(ROOM, "txn-1", "The page fired.")
     assert TOKEN not in str(raised.value)
+    assert (raised.value.code, raised.value.status) == ("M_FORBIDDEN", 403)
+    assert not raised.value.outage
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "code", "retry_after"),
+    [
+        (429, {"errcode": "M_LIMIT_EXCEEDED", "retry_after_ms": 2500}, "M_LIMIT_EXCEEDED", 2.5),
+        (401, {"errcode": "M_UNKNOWN_TOKEN"}, "M_UNKNOWN_TOKEN", None),
+        (502, b"<html>", "http-502", None),
+        # The code goes into a metric's label and a column: nothing but a code gets there.
+        (500, {"errcode": "no code: a line of text"}, "http-500", None),
+    ],
+)
+async def test_an_outage_says_so(
+    matrix: MatrixClient,
+    synapse: Synapse,
+    status: int,
+    answer: Any,
+    code: str,
+    retry_after: float | None,
+) -> None:
+    synapse.status = status
+    synapse.body = answer
+    with pytest.raises(MatrixError) as raised:
+        await matrix.whoami()
+    assert raised.value.outage
+    assert (raised.value.code, raised.value.retry_after) == (code, retry_after)
 
 
 @pytest.mark.parametrize(
@@ -214,7 +322,7 @@ async def test_the_board_s_client_comes_from_its_settings(tmp_path: Path) -> Non
         assert client.invitee == "@olive:example.test"
         # Callers hold the protocol, so their tests can hand them a double.
         matrix: Matrix = client
-        assert await matrix.create_room("An incident") == ROOM
+        assert await matrix.create_room("An incident", KEY) == ROOM
     request = synapse.only()
     assert_as_bot(request)
     assert raw_path(request) == f"{API}/createRoom"

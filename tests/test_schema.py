@@ -313,4 +313,7 @@ def test_the_tables_are_forced_under_row_security(owner: psycopg.Connection) -> 
 
 
 def test_item_ids_come_from_no_sequence(owner: psycopg.Connection) -> None:
-    assert owner.execute("SELECT count(*) FROM pg_sequences").fetchone() == (0,)
+    # The one sequence is the Matrix outbox's: its posts go out in the order of their IDs.
+    assert owner.execute("SELECT sequencename FROM pg_sequences").fetchall() == [
+        ("matrix_outbox_id_seq",)
+    ]

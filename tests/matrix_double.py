@@ -1,0 +1,103 @@
+"""A Synapse in memory behind the `Matrix` protocol, with what the sender relies on: a send is
+one message per transaction ID, a room creation is not repeatable, and a room the bot is not
+in answers 403. Every ID is invented."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from factory_board.matrix import MatrixError
+
+DOWN = MatrixError("Synapse could not be reached", "unreachable")
+
+
+@dataclass
+class Room:
+    name: str
+    key: str
+    space: str | None = None
+    messages: list[str] = field(default_factory=list[str])
+    children: set[str] = field(default_factory=set[str])
+
+
+class FakeMatrix:
+    def __init__(self) -> None:
+        self.rooms: dict[str, Room] = {}
+        # Every call, by name.
+        self.calls: list[str] = []
+        # Raised by a call of this name, instead of doing it ("*": by every call).
+        self.refuse: dict[str, Exception] = {}
+        # Raised by the next call of this name, after it was done: the answer was lost.
+        self.lose: dict[str, Exception] = {}
+        self._made = 0
+        self._sent: dict[tuple[str, str], str] = {}
+
+    def _call(self, name: str) -> None:
+        self.calls.append(name)
+        for refused in (name, "*"):
+            if refused in self.refuse:
+                raise self.refuse[refused]
+
+    def _done(self, name: str) -> None:
+        if name in self.lose:
+            raise self.lose.pop(name)
+
+    def _in(self, room: str) -> Room:
+        if room not in self.rooms:
+            raise MatrixError("the bot is not in the room", "M_FORBIDDEN", 403)
+        return self.rooms[room]
+
+    def incidents(self) -> list[Room]:
+        """The rooms that are no Space."""
+        return [room for room in self.rooms.values() if room.key != "space:incidents"]
+
+    def only(self) -> Room:
+        (room,) = self.incidents()
+        return room
+
+    async def whoami(self) -> str:
+        self._call("whoami")
+        return "@factory:example.test"
+
+    async def create_room(self, name: str, key: str, space: str | None = None) -> str:
+        self._call("create_room")
+        self._made += 1
+        room = f"!room{self._made}"
+        self.rooms[room] = Room(name, key, space)
+        self._done("create_room")
+        return room
+
+    async def create_space(self, name: str, key: str) -> str:
+        self._call("create_space")
+        self._made += 1
+        room = f"!space{self._made}"
+        self.rooms[room] = Room(name, key)
+        self._done("create_space")
+        return room
+
+    async def joined_rooms(self) -> list[str]:
+        self._call("joined_rooms")
+        return list(self.rooms)
+
+    async def key_of(self, room: str) -> str | None:
+        self._call("key_of")
+        return self._in(room).key
+
+    async def ensure_invited(self, room: str) -> None:
+        self._call("ensure_invited")
+        self._in(room)
+
+    async def add_to_space(self, space: str, room: str) -> str:
+        self._call("add_to_space")
+        self._in(space).children.add(room)
+        self._done("add_to_space")
+        return "$child"
+
+    async def send(self, room: str, txn_id: str, text: str) -> str:
+        self._call("send")
+        there = self._in(room)
+        if (room, txn_id) not in self._sent:
+            there.messages.append(text)
+            self._sent[room, txn_id] = f"$message{len(self._sent)}"
+        self._done("send")
+        return self._sent[room, txn_id]

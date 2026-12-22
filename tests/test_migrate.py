@@ -235,6 +235,7 @@ def test_0014_applies_on_a_database_at_0013(
         "0033_issue_snapshot",
         "0034_wait_facts_wake",
         "0035_gateway_tokens",
+        "0036_matrix_outbox",
     ]
     with as_tier(app_url, DISPATCHER) as tier:
         tier.execute(

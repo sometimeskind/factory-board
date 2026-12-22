@@ -32,12 +32,15 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
     """The MCP on the port, the metrics on a port of their own, and the Alertmanager hook on
     a third."""
     import asyncpg  # pyright: ignore[reportMissingTypeStubs]
+    import httpx
     import uvicorn
     from prometheus_client import start_http_server
 
     from factory_board import metrics
     from factory_board.auth import build_auth, identity_resolver, postgres_store
     from factory_board.hook import build_app
+    from factory_board.matrix import client_for
+    from factory_board.rooms import RoomSender
     from factory_board.server import build_server
     from factory_board.store import Caller, Store, Tier, make_pool
     from factory_board.web import add_pages
@@ -49,6 +52,8 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
         while True:
             try:
                 metrics.show(await store.stats(reader))
+                if settings.matrix is not None:
+                    metrics.show_outbox(await store.outbox_stats(reader))
             except Exception:
                 log.exception("could not read the item counts")
             await asyncio.sleep(metrics.REFRESH_SECONDS)
@@ -56,7 +61,8 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
     untyped: object = asyncpg
     proxy_pool = await untyped.create_pool(database_url, min_size=1, max_size=2)  # type: ignore[attr-defined]
     try:
-        async with make_pool(database_url) as pool:
+        # The HTTP client is Matrix's; without the Matrix settings nothing uses it.
+        async with httpx.AsyncClient() as http, make_pool(database_url) as pool:
             store = Store(pool)
             auth, static = build_auth(settings, postgres_store(proxy_pool), store.run_for_token)
             mcp = build_server(
@@ -71,7 +77,11 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
             add_pages(mcp, settings)
             # A plain socket on "::" also accepts IPv4.
             start_http_server(settings.metrics_port, addr="::")
-            refreshing = asyncio.create_task(refresh(store))
+            background = [asyncio.create_task(refresh(store))]
+            # What the hook queued goes out here, apart from it: the hook never waits on Matrix.
+            matrix = client_for(settings, http)
+            if matrix is not None:
+                background.append(asyncio.create_task(RoomSender(store, matrix).run()))
             # Its own listener, so nothing the gateway routes to the MCP's port reaches it.
             hook = uvicorn.Server(
                 uvicorn.Config(
@@ -86,7 +96,10 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
             finally:
                 hook.should_exit = True
                 await hooking
-                refreshing.cancel()
+                for task in background:
+                    task.cancel()
+                # Before the pool and the client they use are closed.
+                await asyncio.gather(*background, return_exceptions=True)
     finally:
         await proxy_pool.close()
 

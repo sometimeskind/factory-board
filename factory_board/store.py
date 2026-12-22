@@ -29,7 +29,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 
 import psycopg
@@ -701,6 +701,34 @@ class IssueSnapshot:
 
     repos: tuple[SnapshotRepo, ...]
     issues: tuple[SnapshotIssue, ...]
+
+
+@dataclass(frozen=True)
+class RoomPost:
+    """A post the Matrix sender took from the outbox, and the room it goes to
+    (migrations/0036_matrix_outbox.sql). `room_id` is None until there is one."""
+
+    id: int
+    attempt: int
+    room_key: str
+    room_name: str
+    room_id: str | None
+    txn_id: str
+    body: str
+    # The keys whose room was made again for this post.
+    remade: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class OutboxStats:
+    """The Matrix outbox in counts: the unsent posts by why their last try failed (empty for
+    none), and the ones given up by the same."""
+
+    pending: tuple[tuple[str, int], ...]
+    sent: int
+    failed: tuple[tuple[str, int], ...]
+    # When the oldest unsent post was queued, in seconds since the epoch; None with none.
+    oldest_pending: float | None
 
 
 def _nest(issues: list[SnapshotIssue]) -> tuple[SnapshotIssue, ...]:
@@ -1628,6 +1656,85 @@ class Store:
             row = await cur.fetchone()
         assert row is not None
         return row[0]
+
+    # ---- the incident rooms' outbox (migrations/0036_matrix_outbox.sql) ----
+
+    async def take_post(self, caller: Caller, lease_seconds: int) -> RoomPost | None:
+        """The next post to try, leased, or None: none is due, or one is out already. The
+        Matrix sender only, as for the four below."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT post, attempt, room_key, room_name, room_id, txn_id, body, remade "
+                "FROM matrix_take(%s)",
+                (lease_seconds,),
+            )
+            row = await cur.fetchone()
+        return None if row is None else RoomPost(*row[:-1], remade=tuple(row[-1]))
+
+    async def post_sent(self, caller: Caller, post: RoomPost) -> bool:
+        """Mark a post sent. False when its lease ran out and another try has begun."""
+        return await self._mark(caller, "SELECT matrix_sent(%s, %s)", (post.id, post.attempt))
+
+    async def post_failed(
+        self, caller: Caller, post: RoomPost, error: str, wait: float | None = None
+    ) -> bool:
+        """Mark a try failed, for a next one after a back-off, or after `wait` seconds when
+        that is longer. False as for `post_sent`."""
+        return await self._mark(
+            caller,
+            "SELECT matrix_failed(%s, %s, %s, %s)",
+            (post.id, post.attempt, error, wait),
+        )
+
+    async def room_made(self, caller: Caller, key: str, room_id: str) -> None:
+        """Record the room Synapse made for a key that has none."""
+        async with self._as(caller) as conn:
+            await conn.execute("SELECT matrix_room_made(%s, %s)", (key, room_id))
+
+    async def room_gone(self, caller: Caller, post: RoomPost, key: str, room_id: str) -> bool:
+        """Forget a room Synapse no longer serves. False when this post had the key's room
+        made again before."""
+        return await self._mark(
+            caller,
+            "SELECT matrix_room_gone(%s, %s, %s, %s)",
+            (post.id, post.attempt, key, room_id),
+        )
+
+    async def _mark(self, caller: Caller, query: LiteralString, params: tuple[Any, ...]) -> bool:
+        async with self._as(caller) as conn:
+            row = await (await conn.execute(query, params)).fetchone()
+        assert row is not None
+        return row[0]
+
+    async def rooms(self, caller: Caller) -> dict[str, str]:
+        """Each key that has a room, with the room's ID. The Matrix sender only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT key, room_id FROM matrix_rooms WHERE room_id IS NOT NULL"
+            )
+            return {row[0]: row[1] for row in await cur.fetchall()}
+
+    async def outbox_stats(self, caller: Caller) -> OutboxStats:
+        """The outbox in counts, for the metrics."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                """
+                SELECT CASE WHEN sent_at IS NOT NULL THEN 'sent'
+                            WHEN gave_up_at IS NOT NULL THEN 'failed'
+                            ELSE 'pending' END,
+                       CASE WHEN sent_at IS NULL THEN COALESCE(last_error, '') ELSE '' END,
+                       count(*), min(extract(epoch FROM created_at))::float8
+                FROM matrix_outbox
+                GROUP BY 1, 2
+                """
+            )
+            rows = await cur.fetchall()
+        return OutboxStats(
+            pending=tuple((row[1], row[2]) for row in rows if row[0] == "pending"),
+            sent=sum(row[2] for row in rows if row[0] == "sent"),
+            failed=tuple((row[1], row[2]) for row in rows if row[0] == "failed"),
+            oldest_pending=min((row[3] for row in rows if row[0] == "pending"), default=None),
+        )
 
     # ---- the gateway's runs ----
 

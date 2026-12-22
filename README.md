@@ -55,7 +55,8 @@ renders each one's command and picks its machine, except where the writer picks:
 | `factory_board/store.py` | The store: items, their edges and replies, read and written as the caller's tier |
 | `factory_board/hook.py` | The Alertmanager hook, on a port of its own ([The Alertmanager hook](#the-alertmanager-hook)) |
 | `factory_board/web.py`, `factory_board/templates/` | The overview page and its browser sign-in ([The overview page](#the-overview-page)) |
-| `factory_board/matrix.py` | A Matrix client that acts as the bot `@factory` ([Matrix](#matrix)). Nothing calls it yet |
+| `factory_board/matrix.py` | A Matrix client that acts as the bot `@factory` ([Matrix](#matrix)) |
+| `factory_board/rooms.py` | The sender of the incident rooms' outbox ([Matrix](#matrix)) |
 | `migrations/` | Numbered SQL migrations, shipped in the image ([rules](migrations/README.md)) |
 | `dev/roles.sql` | The five roles, for a throwaway database. Not a migration and not in the image |
 | `tests/` | Tests against a real Postgres |
@@ -1207,19 +1208,56 @@ service's user (homelab#4066, the first part of homelab#4063). Every request sen
 service's token as the bearer and `user_id=<the bot's ID>` in the query: there is no login
 and no device.
 
-- `create_room(name, space)`: a private room (`private_chat`) with that name that invites the
-  operator, and with an `m.space.parent` state event in its initial state when a Space is
-  given.
+- `create_room(name, key, space)`: a private room (`private_chat`) with that name that invites
+  the operator, with its key in the `m.room.create` event, and with an `m.space.parent` state
+  event in its initial state when a Space is given. `create_space(name, key)` makes a Space the
+  same way.
 - `add_to_space(space, room)`: the `m.space.child` state event on the Space.
 - `send(room, txn_id, text)`: a plain message, a `PUT` under the caller's transaction ID, so
   a retried send stays one message.
+- `joined_rooms()`, `key_of(room)` and `ensure_invited(room)`: which rooms the bot is in, the
+  key a room it made carries, and an invite for the operator where they have none.
 - `whoami()`: the user ID Synapse takes the calls for.
 
 The operator it invites is `@<FACTORY_BOARD_OPERATOR>:<the bot's server>`: Synapse takes a
 user's localpart from the Pocket ID username, so there is no setting for it. The calls sit
 behind the `Matrix` protocol, so a caller's tests can hand it a double. The caller owns the
-httpx client the calls go through. Nothing calls the client yet, and `serve` starts nothing
-for it.
+httpx client the calls go through. No call reads a message. A failure is a `MatrixError` with a
+short `code` (Synapse's error code, `http-<status>`, `timeout`, `unreachable`, `bad-answer`).
+
+**The incident rooms' outbox** (homelab#4063; `migrations/0036_matrix_outbox.sql`,
+`factory_board/rooms.py`). What the board has to say in Matrix is a row in `matrix_outbox`,
+and a task beside the server delivers it, so Matrix being down, slow or refusing costs a post
+a delay and nothing else. With the Matrix settings unset the task is not started.
+
+- **A room per alert group**, under the group's key in `matrix_rooms`, in a private Space named
+  `Incidents`, which is made with the first room. The board records a room's ID before it posts
+  in it, and never deletes a room.
+- **One post at a time.** `matrix_take` leases one row for two minutes and hands out none while
+  a lease runs, so two processes never make one room twice, and a room's posts go in the order
+  they were queued. A process that stops in a try leaves its post to the next once the lease has
+  run out.
+- **Retries.** A failed post is tried again after 30 seconds, then twice as long each time to 30
+  minutes (or as long as Synapse asks, to the same 30 minutes), and is given up a day after it
+  was queued. It holds back the later posts of its room only. When Synapse is out (no answer, a
+  5xx, 429 or 401) the pass ends, so at most one try goes out every five seconds.
+- **No second room.** Creating a room has no transaction ID, so each room carries its key: before
+  the board makes one it looks through the rooms the bot is in and the board has no record of,
+  and takes the one that has the key and that the bot itself made.
+- **No second message**, as far as Synapse can tell: it remembers an application service's
+  transaction IDs in memory, for at least half an hour. A send whose answer was lost, retried after
+  Synapse restarted, is a second message.
+- **A room Synapse no longer serves** (purged, or the bot was put out of it) is made again, once
+  per post. A room that was only refused is found again by its key, as above.
+- **In the database** no tier writes either table: the steps are functions that run as the owner
+  and take `process:matrix` only, and the process tier has no grant on a post's text.
+- **Metrics**, read from the database while Matrix is configured:
+  `factory_board_matrix_outbox_pending{reason}` (unsent posts, by why the last try failed; empty
+  before one did), `factory_board_matrix_outbox_oldest_pending_timestamp_seconds` (0 with none),
+  `factory_board_matrix_outbox_sent` and `factory_board_matrix_outbox_failed{reason}` (given up).
+- **To stop it**, unset the three settings. Nothing else reads the tables.
+
+Nothing queues a post yet.
 
 ## Development
 
