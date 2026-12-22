@@ -38,7 +38,7 @@ test *args: dev-image
     set -euo pipefail
     podman run -d --rm --name {{pg_name}} -e POSTGRES_PASSWORD=test -e POSTGRES_DB=board_test \
       -p 127.0.0.1:{{pg_port}}:5432 docker.io/library/postgres:17 >/dev/null
-    trap 'podman rm -f {{pg_name}} >/dev/null' EXIT
+    trap 'podman rm -f -v {{pg_name}} >/dev/null' EXIT
     until podman exec {{pg_name}} pg_isready -q -h 127.0.0.1; do sleep 1; done
     podman run --rm --network host \
       -e FACTORY_BOARD_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:{{pg_port}}/board_test \
@@ -51,7 +51,7 @@ migrate-check: build
     set -euo pipefail
     podman run -d --rm --name {{pg_name}}-image -e POSTGRES_PASSWORD=test -e POSTGRES_DB=board_image \
       -p 127.0.0.1:{{pg_image_port}}:5432 docker.io/library/postgres:17 >/dev/null
-    trap 'podman rm -f {{pg_name}}-image >/dev/null' EXIT
+    trap 'podman rm -f -v {{pg_name}}-image >/dev/null' EXIT
     until podman exec {{pg_name}}-image pg_isready -q -h 127.0.0.1; do sleep 1; done
     podman exec -i {{pg_name}}-image psql -q -v ON_ERROR_STOP=1 -U postgres -d board_image < dev/roles.sql
     for run in first second; do
