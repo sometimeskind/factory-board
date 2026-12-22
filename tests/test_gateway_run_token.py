@@ -85,6 +85,7 @@ async def test_the_gateway_token_dies_when_the_claim_is_released(store: Store) -
     again = await store.claim_item(
         DISPATCHER, claim.item.id, "20260101-review-02", 30, seat="seoul", seat_type="normal"
     )
+    assert again.gateway_token is not None
     assert (await store.gateway_token_run(GATEWAY, again.gateway_token)) == GatewayToken(
         "gateway", "20260101-review-02", claim.item.id, "review", True
     )

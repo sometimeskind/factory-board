@@ -1559,9 +1559,7 @@ class Store:
         """Whose token the tool gateway was handed: a run's gateway token (and whether its
         claim still runs), a run's board token, or None for any other. The gateway only."""
         async with self._as(caller) as conn:
-            cur = await conn.execute(
-                "SELECT * FROM gateway_token_run(%s)", (token_sha256(token),)
-            )
+            cur = await conn.execute("SELECT * FROM gateway_token_run(%s)", (token_sha256(token),))
             row = await cur.fetchone()
         return None if row is None else GatewayToken(*row)
 
