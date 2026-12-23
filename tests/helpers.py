@@ -49,9 +49,9 @@ SUPERSEDED_ON: dict[str, tuple[str, ...]] = {
 SUPERSEDING = [(key, cause) for key, causes in SUPERSEDED_ON.items() for cause in causes]
 # Every cause in the table under the keys it is not for, and causes that are in no row. A
 # refused close leaves the item open, so one test tries a key's whole list.
-CAUSES = sorted({cause for _, cause in SUPERSEDING} | {"ready", "applied", "stale"})
+ALL_CAUSES = sorted({cause for _, cause in SUPERSEDING} | {"ready", "applied", "stale"})
 NOT_SUPERSEDED_ON: dict[str, list[str]] = {
-    key: [cause for cause in CAUSES if cause not in causes]
+    key: [cause for cause in ALL_CAUSES if cause not in causes]
     for key, causes in SUPERSEDED_ON.items()
 }
 # Keys near the table's, which are none of them: a part missing, one too many, one malformed,
