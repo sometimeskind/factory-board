@@ -102,7 +102,8 @@ class SeatType(StrEnum):
 
 
 class TerraformModule(StrEnum):
-    """The root modules that have `plan-<module>` and `apply-<module>` recipes."""
+    """The root modules the operator applies. Homelab's have `plan-<module>` and
+    `apply-<module>` recipes; `silhouette` is the factory repo's and has its own commands."""
 
     TALOS = "talos"
     BACKBLAZE = "backblaze"
@@ -111,6 +112,7 @@ class TerraformModule(StrEnum):
     TAILSCALE = "tailscale"
     HETZNER = "hetzner"
     UPTIMEROBOT = "uptimerobot"
+    SILHOUETTE = "silhouette"
 
 
 class KubectlVerb(StrEnum):
@@ -652,11 +654,17 @@ class TerraformApply(_OperatorItem):
     expected_plan: Prose
 
     def render(self, subject: Subject) -> Rendered:
+        if self.module is TerraformModule.SILHOUETTE:
+            # Run from the root of a sometimeskind/factory checkout, whose
+            # infra/silhouette/justfile has the one recipe `tf +args`.
+            commands = ("just infra/silhouette/tf plan", "just infra/silhouette/tf apply")
+        else:
+            commands = (f"just plan-{self.module.value}", f"just apply-{self.module.value}")
         return self._rendered(
             OperatorKind.TERRAFORM_APPLY,
             subject,
             machine=Machine.WORKSTATION,
-            commands=(f"just plan-{self.module.value}", f"just apply-{self.module.value}"),
+            commands=commands,
         )
 
 

@@ -39,7 +39,7 @@ renders each one's command and picks its machine, except where the writer picks:
 |---|---|---|---|
 | `pr-approve` | repo, number, head SHA | `gh pr review <n> --repo <r> --approve` | `browser` or `workstation`, the writer's choice |
 | `pr-merge` | repo, number, head SHA | the PR's URL | `browser` |
-| `terraform-apply` | module (`talos`, `backblaze`, `desec`, `cloudflare`, `tailscale`, `hetzner`, `uptimerobot`), the PR, `expected_plan` | `just plan-<module>`, then `just apply-<module>` | `workstation` |
+| `terraform-apply` | module (`talos`, `backblaze`, `desec`, `cloudflare`, `tailscale`, `hetzner`, `uptimerobot`, `silhouette`), the PR, `expected_plan` | `just plan-<module>`, then `just apply-<module>`; for `silhouette`, `just infra/silhouette/tf plan`, then `just infra/silhouette/tf apply`, both from the root of a `sometimeskind/factory` checkout | `workstation` |
 | `kubectl` | one of four actions: `rollout restart`, `create job` from a CronJob, `delete`, `annotate` (an Argo CD refresh), each with its namespace and names, checked against Kubernetes' name patterns | a bare `kubectl …` | `phone-vm`, or `workstation` with `break_glass` and its reason |
 | `music-tool` | a tool and its arguments | the tool call | `browser` |
 | `decision` | 2 to 10 distinct options | none | none |

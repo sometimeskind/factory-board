@@ -107,6 +107,7 @@ def test_the_exported_names() -> None:
         "tailscale",
         "hetzner",
         "uptimerobot",
+        "silhouette",
     )
     assert kinds.KUBECTL_VERBS == ("rollout restart", "create job", "delete", "annotate")
 
@@ -604,8 +605,10 @@ def test_terraform_apply() -> None:
     )
 
 
-@pytest.mark.parametrize("module", kinds.TERRAFORM_MODULES)
-def test_terraform_apply_renders_every_module(module: str) -> None:
+@pytest.mark.parametrize(
+    "module", [module for module in kinds.TERRAFORM_MODULES if module != "silhouette"]
+)
+def test_terraform_apply_renders_every_homelab_module(module: str) -> None:
     parsed = parse_operator_item(
         item(
             "terraform-apply",
@@ -615,6 +618,27 @@ def test_terraform_apply_renders_every_module(module: str) -> None:
         )
     )
     assert parsed.render(ISSUE).commands == (f"just plan-{module}", f"just apply-{module}")
+
+
+def test_terraform_apply_renders_silhouettes_own_commands() -> None:
+    parsed = parse_operator_item(
+        item(
+            "terraform-apply",
+            module="silhouette",
+            pr={"repo": "example/repo", "number": 202},
+            expected_plan="Nothing destroyed.",
+        )
+    )
+    rendered = parsed.render(ISSUE)
+    assert rendered.machine is Machine.WORKSTATION
+    assert rendered.commands == (
+        "just infra/silhouette/tf plan",
+        "just infra/silhouette/tf apply",
+    )
+    assert rendered.confirmation == (
+        "terraform-apply for issue example/repo#101: "
+        "just infra/silhouette/tf plan then just infra/silhouette/tf apply"
+    )
 
 
 @pytest.mark.parametrize("module", ["widgets", "talos; true", "Talos", ""])
