@@ -917,12 +917,41 @@ CLOSES_ON_KINDS: dict[str, tuple[str, ...]] = {
     PR_APPROVED: (OperatorKind.PR_APPROVE.value,),
 }
 
-# The key of the decision the reconciler writes when a review blocks a dependency bot's PR:
-# the repo's last name part, the PR and the first 12 of the head it asks about. A moved head
-# supersedes it though the operator holds it, with this cause only (homelab#4181). The SQL's
-# supersede_block_decision tests the same (migrations/0038_supersede_block_decision.sql).
-BLOCK_DECISION_KEY = re.compile(r"dependency-block:[^:/#]+:[0-9]+:[0-9a-f]{12}")
-HEAD_MOVED = "head-moved"
+# The keys of the decisions the reconciler writes for the operator, and the causes that
+# supersede each one though the operator holds it (homelab#4181, homelab#4376). A key names
+# the repo's last name part, the PR (the issue, for orphaned-limit) and, where the question is
+# about one commit, the first 12 of the head; reverted-version's last part is the revert's PR.
+# The SQL's board_supersede_causes lists the same
+# (migrations/0039_supersede_reconciler_decisions.sql).
+SUPERSEDE_CAUSES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    (
+        re.compile(r"dependency-block:[^:/#]+:[0-9]+:[0-9a-f]{12}"),
+        ("head-moved", "approved", "merged", "closed"),
+    ),
+    (re.compile(r"continuation-limit:[^:/#]+:[0-9]+"), ("merged", "closed")),
+    (re.compile(r"fixable-limit:[^:/#]+:[0-9]+"), ("merged", "closed")),
+    (re.compile(r"closed-unmerged:[^:/#]+:[0-9]+"), ("reopened", "merged")),
+    (
+        re.compile(r"reverted-version:[^:/#]+:[0-9]+:[0-9]+"),
+        ("approved", "merged", "closed"),
+    ),
+    (
+        re.compile(r"unverified-image:[^:/#]+:[0-9]+:[0-9a-f]{12}"),
+        ("head-moved", "approved", "verified", "merged", "closed"),
+    ),
+    (re.compile(r"chain-build:[^:/#]+:[0-9]+"), ("carried",)),
+    (re.compile(r"chain-digest:[^:/#]+:[0-9]+"), ("carried",)),
+    (re.compile(r"orphaned-limit:[^:/#]+:[0-9]+"), ("closed", "assessed")),
+)
+
+
+def supersede_causes(key: str | None) -> tuple[str, ...]:
+    """The causes that supersede the reconciler's decision under this key; none for any other
+    key."""
+    for pattern, causes in SUPERSEDE_CAUSES:
+        if pattern.fullmatch(key or ""):
+            return causes
+    return ()
 
 
 def closes_on_refusal(item: OperatorItem, closes_on: ClosesOn) -> str | None:
