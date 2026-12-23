@@ -417,3 +417,100 @@ async def test_the_server_refuses_to_close_a_kind_no_fact_closes(board: Board, c
     with pytest.raises(ToolError, match="is a decision item, which no fact closes"):
         await board.close("aaaaaaaa", "merged")
     assert (await board.shown("aaaaaaaa"))["open"] is True
+
+
+# ---- a dependency block's decision, superseded when its head moves (homelab#4181) ----
+
+BLOCK: dict[str, Any] = {
+    "kind": "decision",
+    "summary": "The review blocked the widget press's bump.",
+    "options": ["Fix first: the factory fixes it", "Merge anyway: as it is", "Close: no bump"],
+}
+BLOCK_KEY = "dependency-block:repo:202:aaaaaaaaaaaa"
+NEXT_BLOCK_KEY = "dependency-block:repo:202:bbbbbbbbbbbb"
+
+
+async def reconciler_writes(
+    board: Board, key: str = BLOCK_KEY, item: dict[str, Any] = BLOCK
+) -> dict[str, Any]:
+    created = await board.call(AS_RECONCILER, "write_operator_item", item=item, key=key)
+    assert created["status"] == "created", created
+    assert created["item"]["held_by"] == OPERATOR.identity
+    return created["item"]
+
+
+@pytest.mark.parametrize("ticket", [None, TICKET], ids=["no-ticket", "ticket"])
+async def test_a_moved_head_supersedes_the_operator_s_block_decision(
+    board: Board, ticket: dict[str, Any] | None
+) -> None:
+    asked = await reconciler_writes(board, item=BLOCK | {"ticket": ticket})
+    closed = await board.close(asked["id"], "head-moved", superseded=True)
+    assert closed["status"] == "superseded"
+    shown = await board.shown(asked["id"])
+    assert (shown["resolution"], shown["result"], shown["closed_by"]) == (
+        "superseded",
+        {"cause": "head-moved"},
+        RECONCILER.identity,
+    )
+    # The new head's block writes the one open decision.
+    after = await reconciler_writes(board, NEXT_BLOCK_KEY, BLOCK | {"ticket": ticket})
+    listed = (await board.call(AS_OPERATOR, "list_items"))["items"]
+    assert [entry["id"] for entry in listed] == [after["id"]]
+
+
+@pytest.mark.parametrize("cause", ["merged", "approved", "closed", "carried"])
+async def test_no_other_cause_supersedes_a_block_decision(board: Board, cause: str) -> None:
+    asked = await reconciler_writes(board)
+    with pytest.raises(ToolError, match=f"with the cause head-moved, not {cause}"):
+        await board.close(asked["id"], cause, superseded=True)
+    assert (await board.shown(asked["id"]))["open"] is True
+
+
+async def test_a_block_decision_is_never_closed_as_done(board: Board) -> None:
+    asked = await reconciler_writes(board)
+    for cause in ("head-moved", "approved", "merged"):
+        with pytest.raises(ToolError, match="declared no closes_on: only the operator closes it"):
+            await board.close(asked["id"], cause)
+    assert (await board.shown(asked["id"]))["open"] is True
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "finding:widget-press",
+        "closed-unmerged:repo:202",
+        "dependency-block:repo:202",
+        "dependency-block:repo:202:aaaaaaaaaaa",
+        "dependency-block:repo:202:aaaaaaaaaaaa:b",
+        "dependency-block:repo:press:aaaaaaaaaaaa",
+        "a-dependency-block:repo:202:aaaaaaaaaaaa",
+    ],
+)
+async def test_a_moved_head_supersedes_no_other_decision(board: Board, key: str) -> None:
+    asked = await reconciler_writes(board, key)
+    with pytest.raises(ToolError, match="as done, never as superseded"):
+        await board.close(asked["id"], "head-moved", superseded=True)
+    assert (await board.shown(asked["id"]))["open"] is True
+
+
+async def test_a_moved_head_supersedes_no_other_kind_under_the_key(board: Board) -> None:
+    item = await reconciler_writes(board, item=SESSION_ITEM | {"ticket": None})
+    with pytest.raises(ToolError, match="as done, never as superseded"):
+        await board.close(item["id"], "head-moved", superseded=True)
+    assert (await board.shown(item["id"]))["open"] is True
+
+
+async def test_a_session_s_decision_under_the_key_stays_the_operator_s(board: Board) -> None:
+    item = await board.create(BLOCK, key=BLOCK_KEY)
+    with pytest.raises(ToolError, match="as done, never as superseded"):
+        await board.close(item["id"], "head-moved", superseded=True)
+    assert (await board.shown(item["id"]))["open"] is True
+
+
+async def test_an_answered_block_decision_keeps_its_answer(board: Board) -> None:
+    asked = await reconciler_writes(board)
+    await board.call(AS_OPERATOR, "answer", item_id=asked["id"], option=1)
+    with pytest.raises(ToolError, match="is closed"):
+        await board.close(asked["id"], "head-moved", superseded=True)
+    shown = await board.shown(asked["id"])
+    assert (shown["resolution"], shown["result"]["option"]) == ("answered", 1)

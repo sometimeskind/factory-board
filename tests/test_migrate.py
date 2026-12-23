@@ -237,6 +237,7 @@ def test_0014_applies_on_a_database_at_0013(
         "0035_gateway_tokens",
         "0036_matrix_outbox",
         "0037_incident_room_posts",
+        "0038_supersede_block_decision",
     ]
     with as_tier(app_url, DISPATCHER) as tier:
         tier.execute(
