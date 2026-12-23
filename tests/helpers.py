@@ -47,13 +47,13 @@ SUPERSEDED_ON: dict[str, tuple[str, ...]] = {
     "orphaned-limit:repo:101": ("closed", "assessed"),
 }
 SUPERSEDING = [(key, cause) for key, causes in SUPERSEDED_ON.items() for cause in causes]
-# Every cause in the table under the keys it is not for, and causes that are in no row.
-NOT_SUPERSEDING = [
-    (key, cause)
+# Every cause in the table under the keys it is not for, and causes that are in no row. A
+# refused close leaves the item open, so one test tries a key's whole list.
+CAUSES = sorted({cause for _, cause in SUPERSEDING} | {"ready", "applied", "stale"})
+NOT_SUPERSEDED_ON: dict[str, list[str]] = {
+    key: [cause for cause in CAUSES if cause not in causes]
     for key, causes in SUPERSEDED_ON.items()
-    for cause in sorted({cause for _, cause in SUPERSEDING} | {"ready", "applied", "stale"})
-    if cause not in causes
-]
+}
 # Keys near the table's, which are none of them: a part missing, one too many, one malformed,
 # or the key inside a longer one.
 NOT_SUPERSEDED_KEYS = [

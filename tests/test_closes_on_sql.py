@@ -19,7 +19,7 @@ from helpers import (
     DISPATCHER,
     NIGHTLY,
     NOT_SUPERSEDED_KEYS,
-    NOT_SUPERSEDING,
+    NOT_SUPERSEDED_ON,
     OPERATOR,
     RECONCILER,
     REPO,
@@ -303,18 +303,25 @@ def test_close_for_fact_refuses_a_decision(
 
 SUPERSEDE = "SELECT supersede_decision(%s, %s)"
 BLOCK_KEY = "dependency-block:repo:202:aaaaaaaaaaaa"
+# An ID for each of the items one test writes, in the letters an ID may hold.
+IDS = [letter * 8 for letter in "abcdefghjkmnpqrstuvwxyz"]
 
 
-def write_decision(app_url: str, **row: Any) -> None:
+def write_decision(app_url: str, item_id: str = ITEM, **row: Any) -> None:
     """The reconciler's decision, on a blocked bump's head by default, which the operator
     holds."""
     written: dict[str, Any] = {"caller": RECONCILER, "kind": "decision", "key": BLOCK_KEY}
-    write(app_url, **written | row)
+    write(app_url, item_id, **written | row)
 
 
-def supersede(app_url: str, cause: str | None = "head-moved", caller: Caller = RECONCILER) -> None:
+def supersede(
+    app_url: str,
+    cause: str | None = "head-moved",
+    caller: Caller = RECONCILER,
+    item_id: str = ITEM,
+) -> None:
     with as_tier(app_url, caller) as conn:
-        conn.execute(SUPERSEDE, (ITEM, cause))
+        conn.execute(SUPERSEDE, (item_id, cause))
 
 
 @pytest.mark.parametrize(("key", "cause"), SUPERSEDING)
@@ -328,15 +335,16 @@ def test_the_reconciler_supersedes_its_decision_a_person_holds(
     assert found.fetchone() == (OPERATOR.identity, RECONCILER.identity)
 
 
-@pytest.mark.parametrize(("key", "cause"), NOT_SUPERSEDING)
+@pytest.mark.parametrize("key", SUPERSEDED_ON)
 def test_a_cause_outside_the_key_s_row_is_refused(
-    app_url: str, owner: psycopg.Connection, key: str, cause: str
+    app_url: str, owner: psycopg.Connection, key: str
 ) -> None:
     write_decision(app_url, key=key)
-    with pytest.raises(psycopg.Error) as exc:
-        supersede(app_url, cause)
     causes = " or ".join(SUPERSEDED_ON[key])
-    assert f"superseded with the cause {causes}, not {cause}" in refused(exc)
+    for cause in NOT_SUPERSEDED_ON[key]:
+        with pytest.raises(psycopg.Error) as exc:
+            supersede(app_url, cause)
+        assert f"superseded with the cause {causes}, not {cause}" in refused(exc)
     assert state(owner) == (True, None, None)
 
 
@@ -348,19 +356,19 @@ def test_no_cause_is_refused(app_url: str, owner: psycopg.Connection) -> None:
     assert state(owner) == (True, None, None)
 
 
-@pytest.mark.parametrize("key", [None, *NOT_SUPERSEDED_KEYS])
 def test_a_decision_under_another_key_is_not_superseded(
-    app_url: str, owner: psycopg.Connection, key: str | None
+    app_url: str, owner: psycopg.Connection
 ) -> None:
-    write_decision(app_url, key=key)
-    for cause in ("head-moved", "merged", "carried"):
-        with pytest.raises(psycopg.Error) as exc:
-            supersede(app_url, cause)
-        assert "is not a decision of the reconciler's that a person holds" in refused(exc)
-    assert state(owner) == (True, None, None)
+    keys = [None, *NOT_SUPERSEDED_KEYS]
+    for item_id, key in zip(IDS[: len(keys)], keys, strict=True):
+        write_decision(app_url, item_id, key=key)
+        for cause in ("head-moved", "merged", "closed", "carried"):
+            with pytest.raises(psycopg.Error) as exc:
+                supersede(app_url, cause, item_id=item_id)
+            assert "is not a decision of the reconciler's that a person holds" in refused(exc)
+        assert state(owner, item_id) == (True, None, None)
 
 
-@pytest.mark.parametrize("key", SUPERSEDED_ON)
 @pytest.mark.parametrize(
     "row",
     [
@@ -372,13 +380,14 @@ def test_a_decision_under_another_key_is_not_superseded(
     ids=["another-kind", "a-session-s", "the-nightly-s", "held-by-a-process"],
 )
 def test_no_other_item_under_the_key_is_superseded(
-    app_url: str, owner: psycopg.Connection, key: str, row: dict[str, Any]
+    app_url: str, owner: psycopg.Connection, row: dict[str, Any]
 ) -> None:
-    write_decision(app_url, key=key, **row)
-    with pytest.raises(psycopg.Error) as exc:
-        supersede(app_url, SUPERSEDED_ON[key][0])
-    assert "is not a decision of the reconciler's that a person holds" in refused(exc)
-    assert state(owner) == (True, None, None)
+    for item_id, (key, causes) in zip(IDS[:9], SUPERSEDED_ON.items(), strict=True):
+        write_decision(app_url, item_id, key=key, **row)
+        with pytest.raises(psycopg.Error) as exc:
+            supersede(app_url, causes[0], item_id=item_id)
+        assert "is not a decision of the reconciler's that a person holds" in refused(exc)
+        assert state(owner, item_id) == (True, None, None)
 
 
 def test_an_answered_decision_is_not_superseded(app_url: str, owner: psycopg.Connection) -> None:

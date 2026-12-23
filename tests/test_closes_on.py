@@ -16,7 +16,7 @@ from helpers import (
     DISPATCHER,
     NIGHTLY,
     NOT_SUPERSEDED_KEYS,
-    NOT_SUPERSEDING,
+    NOT_SUPERSEDED_ON,
     OPERATOR,
     RECONCILER,
     REPO,
@@ -486,60 +486,58 @@ async def test_each_cause_in_the_key_s_row_supersedes_the_decision(
     )
 
 
-@pytest.mark.parametrize(("key", "cause"), NOT_SUPERSEDING)
-async def test_a_cause_outside_the_row_is_refused(board: Board, key: str, cause: str) -> None:
+@pytest.mark.parametrize("key", SUPERSEDED_ON)
+async def test_a_cause_outside_the_key_s_row_is_refused(board: Board, key: str) -> None:
     asked = await reconciler_writes(board, key)
     causes = " or ".join(SUPERSEDED_ON[key])
-    with pytest.raises(ToolError, match=f"superseded with the cause {causes}, not {cause}"):
-        await board.close(asked["id"], cause, superseded=True)
-    assert (await board.shown(asked["id"]))["open"] is True
-
-
-@pytest.mark.parametrize(("key", "cause"), SUPERSEDING)
-async def test_the_reconciler_s_decision_is_never_closed_as_done(
-    board: Board, key: str, cause: str
-) -> None:
-    asked = await reconciler_writes(board, key)
-    with pytest.raises(ToolError, match="declared no closes_on: only the operator closes it"):
-        await board.close(asked["id"], cause)
-    assert (await board.shown(asked["id"]))["open"] is True
-
-
-@pytest.mark.parametrize("key", NOT_SUPERSEDED_KEYS)
-async def test_a_decision_under_another_key_is_not_superseded(board: Board, key: str) -> None:
-    asked = await reconciler_writes(board, key)
-    for cause in ("head-moved", "merged", "carried"):
-        with pytest.raises(ToolError, match="as done, never as superseded"):
+    for cause in NOT_SUPERSEDED_ON[key]:
+        with pytest.raises(ToolError, match=f"superseded with the cause {causes}, not {cause}"):
             await board.close(asked["id"], cause, superseded=True)
     assert (await board.shown(asked["id"]))["open"] is True
 
 
-@pytest.mark.parametrize("key", SUPERSEDED_ON)
-async def test_another_kind_under_the_key_is_not_superseded(board: Board, key: str) -> None:
-    item = await reconciler_writes(board, key, SESSION_ITEM | {"ticket": None})
-    with pytest.raises(ToolError, match="as done, never as superseded"):
-        await board.close(item["id"], SUPERSEDED_ON[key][0], superseded=True)
-    assert (await board.shown(item["id"]))["open"] is True
+async def test_the_reconciler_s_decision_is_never_closed_as_done(board: Board) -> None:
+    for key, causes in SUPERSEDED_ON.items():
+        asked = await reconciler_writes(board, key)
+        for cause in causes:
+            with pytest.raises(ToolError, match="declared no closes_on: only the operator"):
+                await board.close(asked["id"], cause)
+        assert (await board.shown(asked["id"]))["open"] is True
 
 
-@pytest.mark.parametrize("key", SUPERSEDED_ON)
-async def test_a_session_s_decision_under_the_key_stays_the_operator_s(
-    board: Board, key: str
-) -> None:
-    item = await board.create(BLOCK, key=key)
-    with pytest.raises(ToolError, match="as done, never as superseded"):
-        await board.close(item["id"], SUPERSEDED_ON[key][0], superseded=True)
-    assert (await board.shown(item["id"]))["open"] is True
+async def test_a_decision_under_another_key_is_not_superseded(board: Board) -> None:
+    for key in NOT_SUPERSEDED_KEYS:
+        asked = await reconciler_writes(board, key)
+        for cause in ("head-moved", "merged", "closed", "carried"):
+            with pytest.raises(ToolError, match="as done, never as superseded"):
+                await board.close(asked["id"], cause, superseded=True)
+        assert (await board.shown(asked["id"]))["open"] is True
 
 
-@pytest.mark.parametrize("key", SUPERSEDED_ON)
-async def test_an_answered_decision_keeps_its_answer(board: Board, key: str) -> None:
-    asked = await reconciler_writes(board, key)
-    await board.call(AS_OPERATOR, "answer", item_id=asked["id"], option=1)
-    with pytest.raises(ToolError, match="is closed"):
-        await board.close(asked["id"], SUPERSEDED_ON[key][0], superseded=True)
-    shown = await board.shown(asked["id"])
-    assert (shown["resolution"], shown["result"]["option"]) == ("answered", 1)
+async def test_another_kind_under_the_key_is_not_superseded(board: Board) -> None:
+    for key, causes in SUPERSEDED_ON.items():
+        item = await reconciler_writes(board, key, SESSION_ITEM | {"ticket": None})
+        with pytest.raises(ToolError, match="as done, never as superseded"):
+            await board.close(item["id"], causes[0], superseded=True)
+        assert (await board.shown(item["id"]))["open"] is True
+
+
+async def test_a_session_s_decision_under_the_key_stays_the_operator_s(board: Board) -> None:
+    for key, causes in SUPERSEDED_ON.items():
+        item = await board.create(BLOCK, key=key)
+        with pytest.raises(ToolError, match="as done, never as superseded"):
+            await board.close(item["id"], causes[0], superseded=True)
+        assert (await board.shown(item["id"]))["open"] is True
+
+
+async def test_an_answered_decision_keeps_its_answer(board: Board) -> None:
+    for key, causes in SUPERSEDED_ON.items():
+        asked = await reconciler_writes(board, key)
+        await board.call(AS_OPERATOR, "answer", item_id=asked["id"], option=1)
+        with pytest.raises(ToolError, match="is closed"):
+            await board.close(asked["id"], causes[0], superseded=True)
+        shown = await board.shown(asked["id"])
+        assert (shown["resolution"], shown["result"]["option"]) == ("answered", 1)
 
 
 @pytest.mark.parametrize(
