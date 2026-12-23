@@ -670,7 +670,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
     # test_bug_seen_wake_sql.py, and for
     # the plan item and its wake, test_plan_kind.py; the Alertmanager hook's in test_hook.py;
     # the gateway's runs' in test_gateway_runs.py; close_for_fact's and
-    # supersede_block_decision's in test_closes_on_sql.py;
+    # supersede_decision's in test_closes_on_sql.py;
     # the leads' in test_alert_leads.py; the timeline's in test_incident_timeline.py; the
     # folds' in test_incident_fold.py; the Matrix outbox's in test_rooms.py
     # and test_incident_rooms.py.
@@ -714,7 +714,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("set_gateway_token",),
         ("set_pause",),
         ("set_pr_head_sha",),
-        ("supersede_block_decision",),
+        ("supersede_decision",),
         ("take_runs",),
     ]
 

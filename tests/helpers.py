@@ -26,6 +26,57 @@ REPO = "example/repo"
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 
+# A key of each kind the reconciler gives its own decisions, and the causes that supersede the
+# decision though the operator holds it (homelab#4376). Written out here and not read from
+# kinds.py, so the server and the database are each held to the issue's table.
+SUPERSEDED_ON: dict[str, tuple[str, ...]] = {
+    "dependency-block:repo:202:aaaaaaaaaaaa": ("head-moved", "approved", "merged", "closed"),
+    "continuation-limit:repo:202": ("merged", "closed"),
+    "fixable-limit:repo:202": ("merged", "closed"),
+    "closed-unmerged:repo:202": ("reopened", "merged"),
+    "reverted-version:repo:202:199": ("approved", "merged", "closed"),
+    "unverified-image:repo:202:aaaaaaaaaaaa": (
+        "head-moved",
+        "approved",
+        "verified",
+        "merged",
+        "closed",
+    ),
+    "chain-build:repo:202": ("carried",),
+    "chain-digest:repo:202": ("carried",),
+    "orphaned-limit:repo:101": ("closed", "assessed"),
+}
+SUPERSEDING = [(key, cause) for key, causes in SUPERSEDED_ON.items() for cause in causes]
+# Every cause in the table under the keys it is not for, and causes that are in no row.
+NOT_SUPERSEDING = [
+    (key, cause)
+    for key, causes in SUPERSEDED_ON.items()
+    for cause in sorted({cause for _, cause in SUPERSEDING} | {"ready", "applied", "stale"})
+    if cause not in causes
+]
+# Keys near the table's, which are none of them: a part missing, one too many, one malformed,
+# or the key inside a longer one.
+NOT_SUPERSEDED_KEYS = [
+    "finding:widget-press",
+    "dependency-block:repo:202",
+    "dependency-block:repo:202:aaaaaaaaaaa",
+    "dependency-block:repo:202:aaaaaaaaaaaa:b",
+    "dependency-block:repo:press:aaaaaaaaaaaa",
+    "a-dependency-block:repo:202:aaaaaaaaaaaa",
+    "continuation-limit:repo",
+    "continuation-limit:repo:202:1",
+    "fixable-limit:repo:press",
+    "closed-unmerged:repo:202:aaaaaaaaaaaa",
+    "reverted-version:repo:202",
+    "reverted-version:repo:202:aaaaaaaaaaaa",
+    "unverified-image:repo:202",
+    "chain-build:repo",
+    "chain-digest:repo:202:1",
+    "a-chain-digest:repo:202",
+    "orphaned-limit:repo:101:1",
+    "chain-other:repo:202",
+]
+
 
 def issue(number: int, repo: str = REPO) -> Subject:
     return Subject("issue", str(number), repo)
