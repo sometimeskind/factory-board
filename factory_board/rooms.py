@@ -12,8 +12,10 @@ are done, whatever Matrix does.
   can, so each room carries its key: before one is made, the rooms the bot is in and the board
   has no record of are looked through for it, which finds a room whose creation got no answer.
 - **A failed try** is tried again after 30 seconds, then twice as long each time to 30
-  minutes, for a day. When Synapse is down or refuses the bot altogether, the pass ends: at
-  most one try goes out every POLL_SECONDS however many posts wait.
+  minutes, for a day. When Synapse is down or refuses the bot altogether, or the board has no
+  token, the pass ends: at most one try goes out every POLL_SECONDS however many posts wait.
+- **A new page invites the operator again** when they have left the group's room. No other post
+  does, and an invite that fails costs the page nothing.
 - **A room Synapse no longer serves** is made again, once per post.
 
 Nothing here reads a message.
@@ -40,6 +42,8 @@ ERROR_SECONDS = 30.0
 # well before the lease, so two never overlap.
 TRY_SECONDS = 60.0
 LEASE_SECONDS = 120
+# How much of a try the invite before a page may take.
+INVITE_SECONDS = 20.0
 MAX_WAIT_SECONDS = 1800.0
 
 
@@ -97,7 +101,11 @@ class RoomSender:
         return 0.0
 
     async def _deliver(self, post: RoomPost) -> None:
-        room = post.room_id or await self._open_room(post)
+        room = post.room_id
+        if room is None:
+            room = await self._open_room(post)
+        elif post.kind == "page":
+            await self._invite(post, room)
         try:
             await self._matrix.send(room, post.txn_id, post.body)
         except MatrixError as exc:
@@ -105,6 +113,21 @@ class RoomSender:
                 raise
             room = await self._open_room(post)
             await self._matrix.send(room, post.txn_id, post.body)
+
+    async def _invite(self, post: RoomPost, room: str) -> None:
+        """Invites the operator to a room they have left, before the page is sent to it, so
+        that it reaches them. Whatever goes wrong is logged, and the page is sent."""
+        try:
+            async with asyncio.timeout(INVITE_SECONDS):
+                await self._matrix.ensure_invited(room)
+        except (MatrixError, TimeoutError) as exc:
+            log.warning(
+                "[MATRIX] post=%s room=%s verb=invite-failed attempt=%s reason=%s",
+                post.id,
+                post.room_key,
+                post.attempt,
+                exc.code if isinstance(exc, MatrixError) else "timeout",
+            )
 
     async def _open_room(self, post: RoomPost) -> str:
         """The room of the post's group, made or found, listed in the Space and recorded."""

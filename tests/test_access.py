@@ -663,7 +663,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         "SELECT proname FROM pg_proc WHERE prosecdef AND pronamespace = 'public'::regnamespace "
         "ORDER BY proname"
     ).fetchall()
-    # Thirteen are triggers' functions, which nobody can call (the cascade, below, the two of
+    # Fourteen are triggers' functions, which nobody can call (the cascade, below, the three of
     # the claims, the nine of the board's own and the incident timeline's close entry); the
     # claims' own are pinned in test_claims_sql.py and the board's in
     # test_board_triggers_sql.py (the wait facts' wake among them) and, for the bug-seen wake,
@@ -671,13 +671,15 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
     # the plan item and its wake, test_plan_kind.py; the Alertmanager hook's in test_hook.py;
     # the gateway's runs' in test_gateway_runs.py; close_for_fact's in test_closes_on_sql.py;
     # the leads' in test_alert_leads.py; the timeline's in test_incident_timeline.py; the
-    # folds' in test_incident_fold.py; the Matrix outbox's in test_rooms.py.
+    # folds' in test_incident_fold.py; the Matrix outbox's in test_rooms.py
+    # and test_incident_rooms.py.
     assert definers == [
         ("add_timeline_entry",),
         ("alert_fold_firing",),
         ("alert_resolved",),
         ("claim_item",),
         ("claims_end_on_close",),
+        ("claims_post_close",),
         ("close_for_fact",),
         ("expire_claims",),
         ("fold_page",),
@@ -695,6 +697,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("items_write_plan_item",),
         ("lift_pause",),
         ("matrix_failed",),
+        ("matrix_post",),
         ("matrix_room_gone",),
         ("matrix_room_made",),
         ("matrix_sent",),

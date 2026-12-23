@@ -6,7 +6,7 @@ import hashlib
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from factory_board.kinds import ALERT_STAGES, StageKind
@@ -74,6 +74,8 @@ MATRIX_URL_VAR = "FACTORY_BOARD_MATRIX_URL"
 MATRIX_USER_ID_VAR = "FACTORY_BOARD_MATRIX_USER_ID"
 MATRIX_TOKEN_FILE_VAR = "FACTORY_BOARD_MATRIX_TOKEN_FILE"
 MATRIX_VARS = (MATRIX_URL_VAR, MATRIX_USER_ID_VAR, MATRIX_TOKEN_FILE_VAR)
+# What can go into a request's header as it is.
+_TOKEN = re.compile(r"[!-~]+")
 # A Matrix user ID: `@<localpart>:<server name>`. The server name may carry a port.
 _MATRIX_USER_ID = re.compile(r"@(?P<localpart>[a-z0-9._=/+-]+):(?P<server>[A-Za-z0-9.:\[\]-]+)")
 _HTTP_URL = re.compile(r"https?://[^\s/?#]+(/[^\s?#]*)?")
@@ -84,20 +86,29 @@ class MatrixSettings:
     """How the board reaches Synapse as its bot (factory_board/matrix.py).
 
     The token is the bot's application-service token: every request sends it as the bearer
-    with `user_id` set to `user_id`, and there is no login. It is read once, from a file.
+    with `user_id` set to `user_id`, and there is no login. It is read from its file for each
+    request, so a file that is missing or empty at start-up stops nothing but the requests, and
+    one that is written or changed later is picked up.
     """
 
     url: str
     user_id: str
-    token: str = field(repr=False)
+    token_file: Path
 
     def __post_init__(self) -> None:
         if not _HTTP_URL.fullmatch(self.url):
             raise ConfigError(f"{MATRIX_URL_VAR} is not an http(s) URL")
         if not _MATRIX_USER_ID.fullmatch(self.user_id):
             raise ConfigError(f"{MATRIX_USER_ID_VAR} is not a Matrix user ID")
-        if not self.token:
-            raise ConfigError(f"{MATRIX_TOKEN_FILE_VAR} holds an empty token")
+
+    def token(self) -> str | None:
+        """The token the file holds now, or None while it holds none that can be sent: it is
+        missing, unreadable or empty, or its content is not one printable ASCII word."""
+        try:
+            token = self.token_file.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            return None
+        return token if _TOKEN.fullmatch(token) else None
 
     @property
     def server_name(self) -> str:
@@ -119,17 +130,10 @@ class MatrixSettings:
             raise ConfigError(
                 f"{', '.join(missing)} not set: the Matrix settings are all three or none"
             )
-        path = Path(values[MATRIX_TOKEN_FILE_VAR])
-        try:
-            token = path.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError):
-            raise ConfigError(f"{MATRIX_TOKEN_FILE_VAR} could not be read") from None
-        if not token:
-            raise ConfigError(f"{MATRIX_TOKEN_FILE_VAR} holds an empty token")
         return cls(
             url=values[MATRIX_URL_VAR].rstrip("/"),
             user_id=values[MATRIX_USER_ID_VAR],
-            token=token,
+            token_file=Path(values[MATRIX_TOKEN_FILE_VAR]),
         )
 
 

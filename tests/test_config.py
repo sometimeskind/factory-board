@@ -307,15 +307,15 @@ def test_the_matrix_settings_are_read(token_file: Path) -> None:
     assert settings.matrix is not None
     assert settings.matrix.url == "http://synapse.example.test"
     assert settings.matrix.user_id == "@factory:example.test"
-    # Read once, from the file, without the whitespace around it.
-    assert settings.matrix.token == MATRIX_TOKEN
+    # From the file, without the whitespace around it.
+    assert settings.matrix.token() == MATRIX_TOKEN
     assert settings.matrix.server_name == "example.test"
     # The operator's Pocket ID username, on the bot's server: no fourth setting.
     assert settings.matrix_operator() == "@olive:example.test"
-    # The token is read at start and kept: the file can go.
-    token_file.unlink()
-    assert settings.matrix.token == MATRIX_TOKEN
     assert MATRIX_TOKEN not in repr(settings)
+    # The file is read each time: another token in it is the one in use.
+    token_file.write_text("another-token")
+    assert settings.matrix.token() == "another-token"
 
 
 @pytest.mark.parametrize(
@@ -341,21 +341,27 @@ def test_a_partial_set_of_matrix_settings_is_refused(
         ServerSettings.from_env(SERVER_ENV | blanked)
 
 
-@pytest.mark.parametrize("content", ["", " \n", "\n\n"])
-def test_an_empty_token_file_is_refused(token_file: Path, content: str) -> None:
-    token_file.write_text(content)
-    with pytest.raises(ConfigError, match=r"^FACTORY_BOARD_MATRIX_TOKEN_FILE holds an empty"):
-        ServerSettings.from_env(SERVER_ENV | matrix_env(token_file))
+@pytest.mark.parametrize(
+    "content", [b"", b" \n", b"\xff\xfe\xfa", b"two\nlines", "t\u00f6ken".encode()]
+)
+def test_a_token_file_without_a_token_refuses_nothing(token_file: Path, content: bytes) -> None:
+    token_file.write_bytes(content)
+    settings = ServerSettings.from_env(SERVER_ENV | matrix_env(token_file))
+    assert settings.matrix is not None
+    assert settings.matrix.token() is None
 
 
-def test_an_unreadable_token_file_is_refused(tmp_path: Path) -> None:
-    for path in (tmp_path / "missing", tmp_path):
-        with pytest.raises(ConfigError, match=r"^FACTORY_BOARD_MATRIX_TOKEN_FILE could not be"):
-            ServerSettings.from_env(SERVER_ENV | matrix_env(path))
-    binary = tmp_path / "binary"
-    binary.write_bytes(b"\xff\xfe\xfa")
-    with pytest.raises(ConfigError, match="could not be read"):
-        ServerSettings.from_env(SERVER_ENV | matrix_env(binary))
+def test_a_token_file_that_is_not_there_yet_refuses_nothing(tmp_path: Path) -> None:
+    # A directory is what can't be read as a file.
+    settings = ServerSettings.from_env(SERVER_ENV | matrix_env(tmp_path))
+    assert settings.matrix is not None
+    assert settings.matrix.token() is None
+    later = tmp_path / "later"
+    settings = ServerSettings.from_env(SERVER_ENV | matrix_env(later))
+    assert settings.matrix is not None
+    assert settings.matrix.token() is None
+    later.write_text(MATRIX_TOKEN)
+    assert settings.matrix.token() == MATRIX_TOKEN
 
 
 @pytest.mark.parametrize(

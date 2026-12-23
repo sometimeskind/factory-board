@@ -3,7 +3,8 @@
 The bot is an application service's user: every request sends the service's token as the
 bearer and names the bot in the `user_id` query parameter. There is no login and no device.
 The settings are `ServerSettings.matrix` (factory_board/config.py); without them the board
-has no client, and `client_for` answers None.
+has no client, and `client_for` answers None. The token is read from its file for each
+request: while there is none, a call fails as `no-token` and no request is made.
 
 The calls sit behind `Matrix`, a protocol, so a caller's tests can hand it a double. Their one
 caller is the sender of the incident rooms (factory_board/rooms.py). No call reads a message.
@@ -11,13 +12,16 @@ caller is the sender of the incident rooms (factory_board/rooms.py). No call rea
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Protocol, cast
 from urllib.parse import quote
 
 import httpx
 
-from factory_board.config import MatrixSettings, ServerSettings
+from factory_board.config import MATRIX_TOKEN_FILE_VAR, MatrixSettings, ServerSettings
+
+log = logging.getLogger(__name__)
 
 CLIENT_API = "/_matrix/client/v3"
 HTTP_TIMEOUT_SECONDS = 10.0
@@ -32,7 +36,8 @@ class MatrixError(Exception):
     """Synapse could not be reached, refused a call, or answered with something unreadable.
 
     `code` is the reason as a short name: Synapse's error code, `http-<status>` without one,
-    or `timeout`, `unreachable` or `bad-answer`. `status` is None when no answer came.
+    or `timeout`, `unreachable`, `bad-answer` or `no-token`. `status` is None when no answer
+    came.
     """
 
     def __init__(
@@ -118,12 +123,15 @@ class MatrixClient:
         body: dict[str, Any] | None = None,
         query: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        token = self._settings.token()
+        if token is None:
+            raise MatrixError(f"{what}: the token file holds no token", "no-token")
         try:
             response = await self._http.request(
                 method,
                 f"{self._settings.url}{CLIENT_API}{path}",
                 params={**(query or {}), "user_id": self._settings.user_id},
-                headers={"Authorization": f"Bearer {self._settings.token}"},
+                headers={"Authorization": f"Bearer {token}"},
                 json=body,
                 timeout=HTTP_TIMEOUT_SECONDS,
             )
@@ -235,8 +243,14 @@ class MatrixClient:
 
 
 def client_for(settings: ServerSettings, http: httpx.AsyncClient) -> MatrixClient | None:
-    """The board's Matrix client over `http`, or None without the Matrix settings."""
+    """The board's Matrix client over `http`, or None without the Matrix settings. A token file
+    that holds no token is logged and stops nothing: the client reads it for each call."""
     invitee = settings.matrix_operator()
     if settings.matrix is None or invitee is None:
         return None
+    if settings.matrix.token() is None:
+        log.error(
+            "%s is missing, empty or unreadable: posts to Matrix wait until it holds a token",
+            MATRIX_TOKEN_FILE_VAR,
+        )
     return MatrixClient(http, settings.matrix, invitee)

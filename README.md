@@ -1196,7 +1196,7 @@ wake assess.
 | `FACTORY_BOARD_SESSION_KEY` | The HMAC key of the overview page's cookies, at least 32 characters. Unset, every page path is 404 ([The overview page](#the-overview-page)) |
 | `FACTORY_BOARD_MATRIX_URL` | Synapse's base URL, `http` or `https` ([Matrix](#matrix)) |
 | `FACTORY_BOARD_MATRIX_USER_ID` | The bot's Matrix ID, `@factory:<server>` |
-| `FACTORY_BOARD_MATRIX_TOKEN_FILE` | A file that holds the bot's application-service token, read once at start-up. The three Matrix settings are all set or none: a partial set, or a token file that is empty or can't be read, is refused at start-up. Unset, the board has no Matrix client |
+| `FACTORY_BOARD_MATRIX_TOKEN_FILE` | A file that holds the bot's application-service token, read for each request. While it is missing, empty or unreadable the board runs, logs an error at start-up and keeps the posts for later. The three Matrix settings are all set or none: a partial set, or a malformed URL or user ID, is refused at start-up. Unset, the board has no Matrix client |
 
 `python -m factory_board migrate` applies the pending migrations and exits. A command asks
 only for the URL it needs, and fails by name when that one is missing.
@@ -1223,7 +1223,9 @@ The operator it invites is `@<FACTORY_BOARD_OPERATOR>:<the bot's server>`: Synap
 user's localpart from the Pocket ID username, so there is no setting for it. The calls sit
 behind the `Matrix` protocol, so a caller's tests can hand it a double. The caller owns the
 httpx client the calls go through. No call reads a message. A failure is a `MatrixError` with a
-short `code` (Synapse's error code, `http-<status>`, `timeout`, `unreachable`, `bad-answer`).
+short `code` (Synapse's error code, `http-<status>`, `timeout`,
+`unreachable`, `bad-answer`, or `no-token` while the token file holds none: no request is made
+then).
 
 **The incident rooms' outbox** (homelab#4063; `migrations/0036_matrix_outbox.sql`,
 `factory_board/rooms.py`). What the board has to say in Matrix is a row in `matrix_outbox`,
@@ -1240,7 +1242,14 @@ a delay and nothing else. With the Matrix settings unset the task is not started
 - **Retries.** A failed post is tried again after 30 seconds, then twice as long each time to 30
   minutes (or as long as Synapse asks, to the same 30 minutes), and is given up a day after it
   was queued. It holds back the later posts of its room only. When Synapse is out (no answer, a
-  5xx, 429 or 401) the pass ends, so at most one try goes out every five seconds.
+  5xx, 429 or 401), or the token file holds no token, the pass ends, so at most one try goes out
+  every five seconds.
+- **A token that comes later** needs no restart: the file is read again for each request. A post
+  that failed for want of one (`reason="no-token"`) goes out at its next try, 30 minutes away at
+  most.
+- **The operator who left a room** is invited to it again before a new page is posted there, and
+  by no other post. They get no second invite while they are in the room or have one. An invite
+  that fails is a line in the log (`verb=invite-failed`), and the page is posted all the same.
 - **No second room.** Creating a room has no transaction ID, so each room carries its key: before
   the board makes one it looks through the rooms the bot is in and the board has no record of,
   and takes the one that has the key and that the bot itself made.
@@ -1257,7 +1266,29 @@ a delay and nothing else. With the Matrix settings unset the task is not started
   `factory_board_matrix_outbox_sent` and `factory_board_matrix_outbox_failed{reason}` (given up).
 - **To stop it**, unset the three settings. Nothing else reads the tables.
 
-Nothing queues a post yet.
+**What is posted** (`migrations/0037_incident_room_posts.sql`), each queued in the transaction of
+what it reports, and only while Matrix is configured: the store then sets `board.matrix` to `on`
+beside `board.actor`.
+
+| Post | When | Room |
+|---|---|---|
+| The page | The hook writes an alert-born item | The group's, made with this post |
+| A repeat | The group fires again while its item is open | The group's |
+| A folded firing | The group fires again, folded into an open incident | That incident's |
+| The resolve | The group resolves, however long ago its item closed; one for each time it fired | Where its last firing was posted |
+| A run's close | A claim on the page's item ends: closed, released or expired | The group's, if it has one |
+
+- The hook queues the first four with `matrix_post(key, kind)`, which takes `process:alertmanager`
+  only and reads the group from its item. A group that fires again after its item closed gets a
+  new page in the room it has.
+- A trigger on `claims` queues the last, with the run's outcome (and an incident's severity) or
+  the release's reason, and the items the run wrote, each with its kind and the issue or PR it is
+  about.
+- A post is the board's own text, and points at the evidence: the group's `alertname`,
+  `namespace` and `severity`, IDs and those names. It never holds a run's summary, a note, an
+  annotation or a reply.
+- A post that can't be queued is left out, with an error in the log (the hook) or a warning in
+  the database's (a run's close). It never costs a page its item, or a run its close.
 
 ## Development
 

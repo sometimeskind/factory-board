@@ -21,7 +21,6 @@ from factory_board.matrix import KEY_FIELD, Matrix, MatrixClient, MatrixError, c
 
 TOKEN = "as-token-for-tests"
 BOT = "@factory:example.test"
-SETTINGS = MatrixSettings(url="http://synapse.example.test", user_id=BOT, token=TOKEN)
 INVITEE = "@olive:example.test"
 ROOM = "!room:example.test"
 SPACE = "!space:example.test"
@@ -57,9 +56,21 @@ def synapse() -> Synapse:
 
 
 @pytest.fixture
-async def matrix(synapse: Synapse) -> AsyncIterator[MatrixClient]:
+def token_file(tmp_path: Path) -> Path:
+    path = tmp_path / "as_token"
+    path.write_text(f"{TOKEN}\n")
+    return path
+
+
+@pytest.fixture
+def settings(token_file: Path) -> MatrixSettings:
+    return MatrixSettings(url="http://synapse.example.test", user_id=BOT, token_file=token_file)
+
+
+@pytest.fixture
+async def matrix(synapse: Synapse, settings: MatrixSettings) -> AsyncIterator[MatrixClient]:
     async with httpx.AsyncClient(transport=httpx.MockTransport(synapse)) as http:
-        yield MatrixClient(http, SETTINGS, INVITEE)
+        yield MatrixClient(http, settings, INVITEE)
 
 
 def assert_as_bot(request: httpx.Request) -> None:
@@ -183,7 +194,7 @@ async def test_the_key_of_a_room_the_bot_made(
     ],
 )
 async def test_the_operator_is_invited_once(
-    status: int, answer: dict[str, Any], invited: bool
+    settings: MatrixSettings, status: int, answer: dict[str, Any], invited: bool
 ) -> None:
     requests: list[httpx.Request] = []
 
@@ -194,7 +205,7 @@ async def test_the_operator_is_invited_once(
         return httpx.Response(200, json={})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(synapse)) as http:
-        await MatrixClient(http, SETTINGS, INVITEE).ensure_invited(ROOM)
+        await MatrixClient(http, settings, INVITEE).ensure_invited(ROOM)
     for request in requests:
         assert_as_bot(request)
     member = f"{API}/rooms/{ROOM_SEGMENT}/state/m.room.member/%40olive%3Aexample.test"
@@ -293,19 +304,35 @@ async def test_an_unreadable_answer_is_an_error(
         await matrix.whoami()
 
 
-async def test_synapse_out_of_reach_is_an_error() -> None:
+async def test_synapse_out_of_reach_is_an_error(settings: MatrixSettings) -> None:
     def unreachable(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(unreachable)) as http:
-        matrix = MatrixClient(http, SETTINGS, INVITEE)
+        matrix = MatrixClient(http, settings, INVITEE)
         with pytest.raises(MatrixError, match=r"^whoami: Synapse could not be reached$"):
             await matrix.whoami()
 
 
-async def test_the_board_s_client_comes_from_its_settings(tmp_path: Path) -> None:
-    token_file = tmp_path / "as_token"
-    token_file.write_text(f"{TOKEN}\n")
+@pytest.mark.parametrize("content", [None, "", "two\nlines-of-it"])
+async def test_without_a_token_no_request_is_made_until_there_is_one(
+    matrix: MatrixClient, synapse: Synapse, token_file: Path, content: str | None
+) -> None:
+    if content is None:
+        token_file.unlink()
+    else:
+        token_file.write_text(content)
+    with pytest.raises(MatrixError, match=r"^whoami: the token file holds no token$") as raised:
+        await matrix.whoami()
+    assert (raised.value.code, raised.value.outage) == ("no-token", True)
+    assert synapse.requests == []
+    token_file.write_text(TOKEN)
+    synapse.body = {"user_id": BOT}
+    assert await matrix.whoami() == BOT
+    assert_as_bot(synapse.only())
+
+
+async def test_the_board_s_client_comes_from_its_settings(token_file: Path) -> None:
     settings = ServerSettings.from_env(
         SERVER_ENV
         | {
