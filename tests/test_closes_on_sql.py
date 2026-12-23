@@ -294,6 +294,127 @@ def test_close_for_fact_refuses_a_decision(
     assert state(owner) == (True, None, None)
 
 
+# ---- a dependency block's decision, superseded when its head moves (0038) ----
+
+SUPERSEDE = "SELECT supersede_block_decision(%s)"
+BLOCK_KEY = "dependency-block:repo:202:aaaaaaaaaaaa"
+
+
+def write_block_decision(app_url: str, **row: Any) -> None:
+    """The reconciler's decision on a blocked bump's head, which the operator holds."""
+    written: dict[str, Any] = {"caller": RECONCILER, "kind": "decision", "key": BLOCK_KEY}
+    write(app_url, **written | row)
+
+
+def supersede(app_url: str, caller: Caller = RECONCILER) -> None:
+    with as_tier(app_url, caller) as conn:
+        conn.execute(SUPERSEDE, (ITEM,))
+
+
+def test_the_reconciler_supersedes_a_block_decision_a_person_holds(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    write_block_decision(app_url)
+    supersede(app_url)
+    assert state(owner) == (False, "superseded", {"cause": "head-moved"})
+    found = owner.execute("SELECT claimed_by, closed_by FROM items WHERE id = %s", (ITEM,))
+    assert found.fetchone() == (OPERATOR.identity, RECONCILER.identity)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"kind": "session"},
+        {"key": None},
+        {"key": "finding:widget-press"},
+        {"key": "dependency-block:repo:202"},
+        {"key": "dependency-block:repo:202:aaaaaaaaaaaa:b"},
+        {"key": "a-dependency-block:repo:202:aaaaaaaaaaaa"},
+        {"caller": SESSION},
+        {"caller": NIGHTLY},
+        {"claimed_by": RECONCILER.identity},
+    ],
+    ids=[
+        "another-kind",
+        "no-key",
+        "another-key",
+        "no-head",
+        "longer-key",
+        "key-inside",
+        "a-session-s",
+        "the-nightly-s",
+        "held-by-a-process",
+    ],
+)
+def test_no_other_item_is_superseded(
+    app_url: str, owner: psycopg.Connection, row: dict[str, Any]
+) -> None:
+    write_block_decision(app_url, **row)
+    with pytest.raises(psycopg.Error) as exc:
+        supersede(app_url)
+    assert "is not a dependency block's decision a person holds" in refused(exc)
+    assert state(owner) == (True, None, None)
+
+
+def test_an_answered_block_decision_is_not_superseded(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    write_block_decision(app_url)
+    with as_tier(app_url, OPERATOR) as conn:
+        conn.execute(
+            "UPDATE items SET closed_at = now(), resolution = 'answered', result = %s "
+            "WHERE id = %s",
+            (Jsonb({"option": 1}), ITEM),
+        )
+    with pytest.raises(psycopg.Error) as exc:
+        supersede(app_url)
+    assert exc.value.sqlstate == "BRD01"
+    assert state(owner) == (False, "answered", {"option": 1})
+
+
+def test_an_item_that_is_not_there_is_refused(migrated: None, app_url: str) -> None:
+    with pytest.raises(psycopg.Error) as exc:
+        supersede(app_url)
+    assert "no item" in refused(exc)
+
+
+@pytest.mark.parametrize("caller", [NIGHTLY, DISPATCHER], ids=lambda c: c.identity)
+def test_another_process_supersedes_no_block_decision(
+    app_url: str, owner: psycopg.Connection, caller: Caller
+) -> None:
+    write_block_decision(app_url)
+    with pytest.raises(errors.InsufficientPrivilege, match="only the reconciler"):
+        supersede(app_url, caller)
+    assert state(owner) == (True, None, None)
+
+
+@pytest.mark.parametrize("caller", [SESSION, OPERATOR], ids=lambda c: c.identity)
+def test_a_session_and_the_operator_may_not_supersede(
+    app_url: str, owner: psycopg.Connection, caller: Caller
+) -> None:
+    write_block_decision(app_url)
+    with pytest.raises(errors.InsufficientPrivilege, match="permission denied for function"):
+        supersede(app_url, caller)
+    assert state(owner) == (True, None, None)
+
+
+def test_supersede_block_decision_runs_as_the_owner_for_the_process_tier_only(
+    owner: psycopg.Connection,
+) -> None:
+    row = owner.execute(
+        "SELECT prosecdef, proconfig, pg_get_userbyid(proowner), proacl::text "
+        "FROM pg_proc WHERE proname = 'supersede_block_decision'"
+    ).fetchone()
+    assert row is not None
+    security_definer, config, function_owner, acl = row
+    assert security_definer is True
+    assert config == ["search_path=pg_catalog, pg_temp"]
+    assert function_owner == "board_owner"
+    assert "board_process=X" in acl
+    assert "board_agent" not in acl and "board_operator" not in acl
+    assert "{=X" not in acl and ",=X" not in acl  # nothing for PUBLIC
+
+
 # ---- the column ----
 
 
