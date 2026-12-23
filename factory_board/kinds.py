@@ -917,6 +917,13 @@ CLOSES_ON_KINDS: dict[str, tuple[str, ...]] = {
     PR_APPROVED: (OperatorKind.PR_APPROVE.value,),
 }
 
+# The key of the decision the reconciler writes when a review blocks a dependency bot's PR:
+# the repo's last name part, the PR and the first 12 of the head it asks about. A moved head
+# supersedes it though the operator holds it, with this cause only (homelab#4181). The SQL's
+# supersede_block_decision tests the same (migrations/0038_supersede_block_decision.sql).
+BLOCK_DECISION_KEY = re.compile(r"dependency-block:[^:/#]+:[0-9]+:[0-9a-f]{12}")
+HEAD_MOVED = "head-moved"
+
 
 def closes_on_refusal(item: OperatorItem, closes_on: ClosesOn) -> str | None:
     """Why the item may not declare this fact, or None when it may."""

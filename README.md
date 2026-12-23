@@ -121,6 +121,11 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   function, `migrations/0022_closes_on.sql`), lets `process:reconciler` alone close such an
   item, as done only, and only with the cause its fact names
   ([The fact an item closes on](#the-fact-an-item-closes-on)).
+- A third way past the holder rule, `supersede_block_decision` (a `SECURITY DEFINER`
+  function, `migrations/0038_supersede_block_decision.sql`), lets `process:reconciler` alone
+  close one kind of item a person holds as superseded: the decision it wrote itself on a
+  dependency PR's block, when the PR's head moved
+  ([The fact an item closes on](#the-fact-an-item-closes-on)).
 - What only the tick knows (`migrations/0025_tick_status_and_run_records.sql`) has two
   tables of its own, `tick_status` and `run_records`. The process tier writes both, and their
   policies hold the writer to `process:dispatcher`: `tick_status` by an INSERT and UPDATE
@@ -345,7 +350,9 @@ the operator's is not orphaned.
   item has no run to close it, so it also closes as done, with the cause `merged` only:
   the merge script merges, and the reconciler closes the item when GitHub shows the merge.
   It also closes an item a person holds that declared a `closes_on`, as done, when the
-  cause is that fact's ([The fact an item closes on](#the-fact-an-item-closes-on)).
+  cause is that fact's ([The fact an item closes on](#the-fact-an-item-closes-on)). The one
+  such item it closes as superseded is a dependency block's decision, with the cause
+  `head-moved`.
 - `write_operator_item` and `create_item` take `closes_on`, for an item the operator holds.
 - `record_lead` records a lead on an open `assess` item about an alert: a factory merge
   that deployed to the alert's namespace shortly before it paged (homelab#3697,
@@ -358,10 +365,11 @@ the operator's is not orphaned.
 ### The fact an item closes on
 
 An item a person holds stays open until the operator closes it, unless it names the fact
-on GitHub that shows its step done (homelab#3687, `migrations/0022_closes_on.sql`). The
-reconciler checks the fact and closes the item as done with the fact's cause. Which items
-it checks, and the guards it adds (the PR references the item's issue; the fact came about
-after the item was written), are the reconciler's.
+on GitHub that shows its step done (homelab#3687, `migrations/0022_closes_on.sql`), or is a
+dependency block's decision whose head moved (below). The reconciler checks the fact and
+closes the item as done with the fact's cause. Which items it checks, and the guards it adds
+(the PR references the item's issue; the fact came about after the item was written), are
+the reconciler's.
 
 | `closes_on` | On | Holds when | Cause |
 |---|---|---|---|
@@ -385,11 +393,22 @@ after the item was written), are the reconciler's.
   one is refused. The open ones from before 0022 got it in that migration.
 - **The close.** `close_for_fact` with `superseded` false closes the item as done, with the
   result `{"cause": <cause>, "fact": <closes_on>}`, and answers with the fact. Refused: an
-  item with no `closes_on`, a cause its fact does not close on, `superseded`, and any caller
-  but `process:reconciler`. The server checks first; the database function
-  `close_for_fact(item, cause)` refuses the same (SQLSTATE `BRD07`, the store's
-  `NotClosable`), and the update policies still give the process tier no other way to such
-  an item. A waiting item is refused as `done` is (`BRD02`).
+  item with no `closes_on`, a cause its fact does not close on, `superseded` (but for the
+  decision below), and any caller but `process:reconciler`. The server checks first; the
+  database function `close_for_fact(item, cause)` refuses the same (SQLSTATE `BRD07`, the
+  store's `NotClosable`), and the update policies still give the process tier no other way
+  to such an item. A waiting item is refused as `done` is (`BRD02`).
+- **A dependency block's decision is superseded when its head moves** (homelab#4181,
+  `migrations/0038_supersede_block_decision.sql`). The reconciler asks the operator about a
+  dependency PR a review blocked in a `decision` keyed
+  `dependency-block:<repo>:<pr>:<12 of the head>`. Once the bot moves the head the question
+  is about a commit that is gone, and the new head's block asks it again. So
+  `close_for_fact` with `superseded` true and the cause `head-moved` closes it, though the
+  operator holds it, with the result `{"cause": "head-moved"}`. This answers nothing for the
+  operator: it takes the question back. Refused: any other cause, `superseded` false, a
+  decision under another key or that another caller wrote, and any other kind. One the
+  operator answered first is closed and keeps its answer. That the head moved is the
+  reconciler's to check.
 - **What follows** is what follows the operator's `done`: the items that wait on it go
   ahead (only `rejected` and `replied` cascade), and closing the last item that holds an
   issue wakes assess with `operator-items-closed`.

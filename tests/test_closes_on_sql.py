@@ -1,7 +1,8 @@
 """The fact an operator item closes on, in Postgres with plain SQL past the server
 (migrations/0022_closes_on.sql): the column's checks, the fact the board writes on a
 pr-approve item, and close_for_fact, which closes an item a person holds for the reconciler
-only, as done only, and only on the cause its fact names.
+only, as done only, and only on the cause its fact names. And the one item a person holds that
+the reconciler supersedes (migrations/0038_supersede_block_decision.sql).
 
 Every repo, number and branch here is invented.
 """

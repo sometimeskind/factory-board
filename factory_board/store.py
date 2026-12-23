@@ -66,7 +66,8 @@ _PAUSED_SQLSTATE = "BRD05"
 _NOT_RUNNABLE_SQLSTATE = "BRD06"
 
 # And what close_for_fact raises for an item it may not close for the cause given
-# (migrations/0022_closes_on.sql).
+# (migrations/0022_closes_on.sql), and supersede_block_decision for one that is no
+# dependency block's decision (migrations/0038_supersede_block_decision.sql).
 _NOT_CLOSABLE_SQLSTATE = "BRD07"
 
 # How many gateway runs take_runs hands out at once, at most.
@@ -180,7 +181,8 @@ class NotRunnable(StoreError):
 
 class NotClosable(StoreError):
     """The item is not one the reconciler may close for this fact: no person holds it, it
-    declared no fact, or its fact does not close on the cause given."""
+    declared no fact, or its fact does not close on the cause given. Or a moved head does not
+    supersede it: it is no dependency block's decision."""
 
 
 class FixForwardLimit(StoreError):
@@ -1319,6 +1321,17 @@ class Store:
         NotClosable says which one refused, ItemWaiting and ItemClosed as for done."""
         async with self._as(caller) as conn:
             await conn.execute("SELECT close_for_fact(%s, %s)", (item_id, cause))
+            item = await self._fetch(conn, item_id)
+        assert item is not None
+        return item
+
+    async def supersede_block_decision(self, caller: Caller, item_id: str) -> Item:
+        """Close a dependency block's decision a person holds as superseded, because its PR's
+        head moved. The reconciler only, on a decision it wrote itself; the rules are
+        supersede_block_decision's (migrations/0038_supersede_block_decision.sql): NotClosable
+        for any other item, ItemClosed for one the operator answered first."""
+        async with self._as(caller) as conn:
+            await conn.execute("SELECT supersede_block_decision(%s)", (item_id,))
             item = await self._fetch(conn, item_id)
         assert item is not None
         return item
