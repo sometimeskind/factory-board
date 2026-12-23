@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -18,8 +20,9 @@ import psycopg
 import pytest
 from helpers import DISPATCHER, OPERATOR, RECONCILER, REPO, as_tier
 from matrix_double import DOWN, FakeMatrix, Room
+from prometheus_client import REGISTRY
 from psycopg import errors
-from test_config import SERVER_ENV
+from test_config import MATRIX_TOKEN, SERVER_ENV, matrix_env
 from test_hook import (
     ASSESS_RUN,
     INCIDENT_CLOSE,
@@ -33,6 +36,7 @@ from test_hook import (
 )
 from test_incident_fold import BELT, BELT_GROUP, FILES, TICKET, fold, held_page, page
 
+from factory_board import metrics
 from factory_board.config import ServerSettings
 from factory_board.matrix import client_for
 from factory_board.rooms import RoomSender
@@ -279,6 +283,77 @@ async def test_with_matrix_down_the_hook_answers_and_the_posts_go_out_later(
     await sender.send_due()
     first_words = [message.split(maxsplit=1)[0] for message in matrix.only().messages]
     assert first_words == ["Page:", "Alertmanager", "Resolved:"]
+
+
+async def test_without_a_token_the_posts_wait_and_go_out_once_there_is_one(
+    pool: Pool, conn: psycopg.Connection, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    token_file = tmp_path / "as-token"
+    settings = ServerSettings.from_env(SERVER_ENV | matrix_env(token_file))
+    store = Store(pool, matrix=settings.matrix is not None)
+    synapse = FakeMatrix()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        """Enough of Synapse for a first page, each room and message kept in the double."""
+        assert request.headers["authorization"] == f"Bearer {MATRIX_TOKEN}"
+        call = request.url.path.split("/v3/")[1]
+        sent: dict[str, Any] = json.loads(request.content) if request.content else {}
+        if call == "joined_rooms":
+            return httpx.Response(200, json={"joined_rooms": []})
+        if call == "createRoom":
+            room = f"!room{len(synapse.rooms)}"
+            (key,) = [v for k, v in sent["creation_content"].items() if k.endswith(".key")]
+            synapse.rooms[room] = Room(sent["name"], key)
+            return httpx.Response(200, json={"room_id": room})
+        if "/send/" in call:
+            synapse.rooms[call.split("/")[1]].messages.append(sent["body"])
+        return httpx.Response(200, json={"event_id": "$event"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+        with caplog.at_level(logging.ERROR, logger="factory_board.matrix"):
+            client = client_for(settings, http)
+        assert client is not None
+        [record] = [r for r in caplog.records if r.name == "factory_board.matrix"]
+        assert record.levelno == logging.ERROR
+        assert "FACTORY_BOARD_MATRIX_TOKEN_FILE is missing, empty or unreadable" in caplog.text
+        sender = RoomSender(store, client)
+        assert await notify(store) == "written"
+        assert len(await alert_items(store)) == 1
+        await sender.send_due()
+        assert synapse.rooms == {}
+        # What the gauge says is stuck, and why.
+        stats = await store.outbox_stats(Caller(Tier.PROCESS, "process:metrics"))
+        assert stats.pending == (("no-token", 1),)
+        metrics.show_outbox(stats)
+        assert (
+            REGISTRY.get_sample_value("factory_board_matrix_outbox_pending", {"reason": "no-token"})
+            == 1
+        )
+        # The same client, with no restart.
+        token_file.write_text(MATRIX_TOKEN)
+        conn.execute("UPDATE matrix_outbox SET next_attempt_at = now()")
+        await sender.send_due()
+    assert [m.splitlines()[0] for m in synapse.only().messages] == [f"Page: {NAME}"]
+    assert MATRIX_TOKEN not in caplog.text
+
+
+async def test_a_group_that_pages_again_invites_the_operator_who_left(
+    store: Store, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    assert await notify(store) == "written"
+    assert await notify(store, "resolved") == "closed"
+    await sender.send_due()
+    room = matrix.only()
+    room.operator = "leave"
+    assert await notify(store) == "written"
+    await sender.send_due()
+    assert (matrix.only(), room.operator, room.invites) == (room, "invite", 2)
+    # They leave again: a repeat and the resolve leave them out.
+    room.operator = "leave"
+    assert await notify(store) == "repeat"
+    assert await notify(store, "resolved") == "closed"
+    await sender.send_due()
+    assert (room.operator, room.invites, len(room.messages)) == ("leave", 2, 5)
 
 
 async def test_a_post_that_can_t_be_queued_costs_neither_the_page_nor_the_close(

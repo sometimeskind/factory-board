@@ -12,7 +12,7 @@ from typing import Any, LiteralString
 import psycopg
 import pytest
 from helpers import DISPATCHER, OPERATOR, RECONCILER, SESSION, as_tier
-from matrix_double import DOWN, FakeMatrix
+from matrix_double import DOWN, FakeMatrix, Room
 from prometheus_client import REGISTRY
 from psycopg import errors
 
@@ -43,14 +43,14 @@ def sender(store: Store, matrix: FakeMatrix) -> RoomSender:
     return RoomSender(store, matrix)
 
 
-def queue(owner: psycopg.Connection, body: str, key: str = PRESS) -> None:
+def queue(owner: psycopg.Connection, body: str, key: str = PRESS, kind: str = "page") -> None:
     owner.execute(
         "INSERT INTO matrix_rooms (key, name) VALUES (%s, %s) ON CONFLICT DO NOTHING",
         (key, NAMES[key]),
     )
     owner.execute(
-        "INSERT INTO matrix_outbox (room_key, about, kind, body) VALUES (%s, %s, 'page', %s)",
-        (key, key, body),
+        "INSERT INTO matrix_outbox (room_key, about, kind, body) VALUES (%s, %s, %s, %s)",
+        (key, key, kind, body),
     )
 
 
@@ -351,6 +351,97 @@ async def test_a_post_has_its_room_made_again_once(owner: psycopg.Connection, st
 
 
 # ---- the sender's task, and the metrics ----
+
+
+# ---- the operator who left a room ----
+
+
+async def left_room(owner: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix) -> Room:
+    """The press's room, with one post, which the operator has left."""
+    queue(owner, "one")
+    await sender.send_due()
+    room = matrix.only()
+    room.operator = "leave"
+    return room
+
+
+async def test_a_new_page_invites_the_operator_who_left_to_the_same_room(
+    owner: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    room = await left_room(owner, sender, matrix)
+    matrix.calls.clear()
+    queue(owner, "two")
+    await sender.send_due()
+    assert matrix.only() is room
+    assert (room.operator, room.invites, room.messages) == ("invite", 2, ["one", "two"])
+    # First the invite, so that the page finds them there.
+    assert matrix.calls == ["ensure_invited", "send"]
+    # They are invited, then in the room: no other invite.
+    queue(owner, "three")
+    await sender.send_due()
+    room.operator = "join"
+    queue(owner, "four")
+    await sender.send_due()
+    assert (room.operator, room.invites) == ("join", 2)
+
+
+@pytest.mark.parametrize("kind", ["repeat", "folded", "resolved", "run"])
+async def test_no_other_post_invites_the_operator_who_left(
+    owner: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix, kind: str
+) -> None:
+    room = await left_room(owner, sender, matrix)
+    queue(owner, "two", kind=kind)
+    await sender.send_due()
+    assert (room.operator, room.invites, room.messages) == ("leave", 1, ["one", "two"])
+
+
+@pytest.mark.parametrize("refusal", [MatrixError("no", "M_FORBIDDEN", 403), DOWN])
+async def test_a_failed_invite_costs_the_page_nothing(
+    owner: psycopg.Connection,
+    sender: RoomSender,
+    matrix: FakeMatrix,
+    caplog: pytest.LogCaptureFixture,
+    refusal: MatrixError,
+) -> None:
+    room = await left_room(owner, sender, matrix)
+    matrix.refuse["ensure_invited"] = refusal
+    queue(owner, "two")
+    await sender.send_due()
+    await sender.send_due()
+    assert room.messages == ["one", "two"]
+    assert states(owner)[1] == ("two", 1, None, True, False)
+    assert f"verb=invite-failed attempt=1 reason={refusal.code}" in caplog.text
+
+
+async def test_an_invite_that_hangs_is_cut_off_and_the_page_goes_out(
+    owner: psycopg.Connection,
+    sender: RoomSender,
+    matrix: FakeMatrix,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    room = await left_room(owner, sender, matrix)
+
+    async def hang(room: str) -> None:
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(matrix, "ensure_invited", hang)
+    monkeypatch.setattr(rooms, "INVITE_SECONDS", 0.05)
+    queue(owner, "two")
+    await asyncio.wait_for(sender.send_due(), 20)
+    assert room.messages == ["one", "two"]
+
+
+async def test_a_page_tried_again_invites_once_and_is_one_message(
+    owner: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    room = await left_room(owner, sender, matrix)
+    matrix.lose["send"] = DOWN
+    queue(owner, "two")
+    await sender.send_due()
+    make_due(owner)
+    await sender.send_due()
+    assert (room.invites, room.messages) == (2, ["one", "two"])
+    assert states(owner)[1] == ("two", 2, "unreachable", True, False)
 
 
 async def test_the_task_outlives_an_error_of_the_board_s_own(

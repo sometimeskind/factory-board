@@ -18,6 +18,9 @@ class Room:
     space: str | None = None
     messages: list[str] = field(default_factory=list[str])
     children: set[str] = field(default_factory=set[str])
+    # The operator's membership, and how many invites they got.
+    operator: str = "invite"
+    invites: int = 1
 
 
 class FakeMatrix:
@@ -85,7 +88,11 @@ class FakeMatrix:
 
     async def ensure_invited(self, room: str) -> None:
         self._call("ensure_invited")
-        self._in(room)
+        there = self._in(room)
+        if there.operator not in ("join", "invite"):
+            there.operator = "invite"
+            there.invites += 1
+        self._done("ensure_invited")
 
     async def add_to_space(self, space: str, room: str) -> str:
         self._call("add_to_space")

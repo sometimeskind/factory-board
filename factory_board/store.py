@@ -718,6 +718,8 @@ class RoomPost:
     room_id: str | None
     txn_id: str
     body: str
+    # What it tells of: `page`, `repeat`, `folded`, `resolved` or `run`.
+    kind: str
     # The keys whose room was made again for this post.
     remade: tuple[str, ...] = ()
 
@@ -1701,7 +1703,8 @@ class Store:
         Matrix sender only, as for the four below."""
         async with self._as(caller) as conn:
             cur = await conn.execute(
-                "SELECT post, attempt, room_key, room_name, room_id, txn_id, body, remade "
+                "SELECT post, attempt, room_key, room_name, room_id, txn_id, body, "
+                "(SELECT o.kind FROM matrix_outbox AS o WHERE o.id = post), remade "
                 "FROM matrix_take(%s)",
                 (lease_seconds,),
             )
