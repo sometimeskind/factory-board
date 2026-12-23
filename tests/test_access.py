@@ -671,7 +671,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
     # the plan item and its wake, test_plan_kind.py; the Alertmanager hook's in test_hook.py;
     # the gateway's runs' in test_gateway_runs.py; close_for_fact's in test_closes_on_sql.py;
     # the leads' in test_alert_leads.py; the timeline's in test_incident_timeline.py; the
-    # folds' in test_incident_fold.py.
+    # folds' in test_incident_fold.py; the Matrix outbox's in test_rooms.py.
     assert definers == [
         ("add_timeline_entry",),
         ("alert_fold_firing",),
@@ -694,6 +694,11 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("items_write_dated_assess",),
         ("items_write_plan_item",),
         ("lift_pause",),
+        ("matrix_failed",),
+        ("matrix_room_gone",),
+        ("matrix_room_made",),
+        ("matrix_sent",),
+        ("matrix_take",),
         ("merge_assess_trigger",),
         ("record_alert_lead",),
         ("record_heartbeat",),

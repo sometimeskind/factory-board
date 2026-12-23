@@ -13,7 +13,7 @@ from prometheus_client.registry import Collector
 from pydantic import ValidationError
 
 from factory_board.kinds import TickStatus
-from factory_board.store import Stats, TickSnapshot
+from factory_board.store import OutboxStats, Stats, TickSnapshot
 
 log = logging.getLogger(__name__)
 
@@ -123,6 +123,25 @@ ISSUE_SNAPSHOT_AGE = Gauge(
     "How long before the last refresh each repo's issue snapshot was received",
     ["repo"],
 )
+# The incident rooms' outbox (homelab#4063), read only when Matrix is configured. `reason` is
+# why the last try failed, Synapse's error code or a short name, and empty before one did. A
+# post that is given up is `failed`, a day after it was queued.
+MATRIX_PENDING = Gauge(
+    "factory_board_matrix_outbox_pending",
+    "Posts to the incident rooms that are not sent yet, by why the last try failed",
+    ["reason"],
+)
+# 0 with none pending: a rule on its age leaves 0 out.
+MATRIX_OLDEST_PENDING = Gauge(
+    "factory_board_matrix_outbox_oldest_pending_timestamp_seconds",
+    "When the oldest post that is not sent yet was queued",
+)
+MATRIX_SENT = Gauge("factory_board_matrix_outbox_sent", "Posts sent to the incident rooms, ever")
+MATRIX_FAILED = Gauge(
+    "factory_board_matrix_outbox_failed",
+    "Posts to the incident rooms given up after a day, ever, by why the last try failed",
+    ["reason"],
+)
 LAST_REFRESH = Gauge(
     "factory_board_metrics_refresh_timestamp_seconds",
     "When the item gauges were last read from the database",
@@ -219,6 +238,21 @@ TICK = TickGauges()
 REGISTRY.register(TICK)
 
 REFRESH_SECONDS = 30
+
+
+def show_outbox(stats: OutboxStats) -> None:
+    """Set the outbox gauges from one reading of the database."""
+    MATRIX_PENDING.clear()
+    MATRIX_FAILED.clear()
+    # Always there, so a rule on them never sees "no data".
+    MATRIX_PENDING.labels("").set(0)
+    MATRIX_FAILED.labels("").set(0)
+    for reason, count in stats.pending:
+        MATRIX_PENDING.labels(reason).set(count)
+    for reason, count in stats.failed:
+        MATRIX_FAILED.labels(reason).set(count)
+    MATRIX_SENT.set(stats.sent)
+    MATRIX_OLDEST_PENDING.set(stats.oldest_pending or 0)
 
 
 def show(stats: Stats) -> None:

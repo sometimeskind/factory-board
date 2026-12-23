@@ -5,12 +5,13 @@ bearer and names the bot in the `user_id` query parameter. There is no login and
 The settings are `ServerSettings.matrix` (factory_board/config.py); without them the board
 has no client, and `client_for` answers None.
 
-The calls sit behind `Matrix`, a protocol, so a caller's tests can hand it a double. Nothing
-calls the client yet.
+The calls sit behind `Matrix`, a protocol, so a caller's tests can hand it a double. Their one
+caller is the sender of the incident rooms (factory_board/rooms.py). No call reads a message.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any, Protocol, cast
 from urllib.parse import quote
 
@@ -20,10 +21,37 @@ from factory_board.config import MatrixSettings, ServerSettings
 
 CLIENT_API = "/_matrix/client/v3"
 HTTP_TIMEOUT_SECONDS = 10.0
+# In a room's `m.room.create` event: which room of the board's it is. Room creation has no
+# transaction ID, so this is how a room is found again whose creation got no answer.
+KEY_FIELD = "io.github.sometimeskind.factory_board.key"
+
+_ERRCODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
 
 class MatrixError(Exception):
-    """Synapse could not be reached, refused a call, or answered with something unreadable."""
+    """Synapse could not be reached, refused a call, or answered with something unreadable.
+
+    `code` is the reason as a short name: Synapse's error code, `http-<status>` without one,
+    or `timeout`, `unreachable` or `bad-answer`. `status` is None when no answer came.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        code: str,
+        status: int | None = None,
+        retry_after: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status = status
+        # How long Synapse asked the caller to wait, in seconds.
+        self.retry_after = retry_after
+
+    @property
+    def outage(self) -> bool:
+        """Whether the next call would fail as this one did, whatever it asks for."""
+        return self.status is None or self.status in (401, 429) or self.status >= 500
 
 
 class Matrix(Protocol):
@@ -33,9 +61,25 @@ class Matrix(Protocol):
         """The user ID Synapse takes the calls for."""
         ...
 
-    async def create_room(self, name: str, space: str | None = None) -> str:
-        """A new private room with this name, the operator invited; in `space` when one is
-        given. Answers the room's ID."""
+    async def create_room(self, name: str, key: str, space: str | None = None) -> str:
+        """A new private room with this name, marked with `key`, the operator invited; in
+        `space` when one is given. Answers the room's ID."""
+        ...
+
+    async def create_space(self, name: str, key: str) -> str:
+        """A new private Space, as `create_room` makes a room."""
+        ...
+
+    async def joined_rooms(self) -> list[str]:
+        """The rooms the bot is in, Spaces included."""
+        ...
+
+    async def key_of(self, room: str) -> str | None:
+        """The key a room was made with, or None for a room the bot did not make."""
+        ...
+
+    async def ensure_invited(self, room: str) -> None:
+        """Invites the operator to a room they are neither in nor invited to."""
         ...
 
     async def add_to_space(self, space: str, room: str) -> str:
@@ -67,60 +111,113 @@ class MatrixClient:
         return self._invitee
 
     async def _call(
-        self, what: str, method: str, path: str, body: dict[str, Any] | None = None
+        self,
+        what: str,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        query: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         try:
             response = await self._http.request(
                 method,
                 f"{self._settings.url}{CLIENT_API}{path}",
-                params={"user_id": self._settings.user_id},
+                params={**(query or {}), "user_id": self._settings.user_id},
                 headers={"Authorization": f"Bearer {self._settings.token}"},
                 json=body,
                 timeout=HTTP_TIMEOUT_SECONDS,
             )
         except httpx.HTTPError as exc:
-            raise MatrixError(f"{what}: Synapse could not be reached") from exc
+            code = "timeout" if isinstance(exc, httpx.TimeoutException) else "unreachable"
+            raise MatrixError(f"{what}: Synapse could not be reached", code) from exc
         try:
             answer: object = response.json()
         except ValueError:
             answer = None
         document = cast(dict[str, Any], answer) if isinstance(answer, dict) else None
         if response.is_error:
+            status = response.status_code
             errcode = document.get("errcode") if document is not None else None
-            code = f" {errcode}" if isinstance(errcode, str) else ""
-            raise MatrixError(f"{what}: Synapse answered {response.status_code}{code}")
+            known = isinstance(errcode, str) and _ERRCODE.fullmatch(errcode) is not None
+            wait = document.get("retry_after_ms") if document is not None else None
+            raise MatrixError(
+                f"{what}: Synapse answered {status}" + (f" {errcode}" if known else ""),
+                cast(str, errcode) if known else f"http-{status}",
+                status,
+                wait / 1000 if isinstance(wait, int | float) and wait > 0 else None,
+            )
         if document is None:
-            raise MatrixError(f"{what}: Synapse's answer is not a JSON object")
+            raise MatrixError(
+                f"{what}: Synapse's answer is not a JSON object", "bad-answer", response.status_code
+            )
         return document
 
     @staticmethod
     def _text(what: str, document: dict[str, Any], name: str) -> str:
         value = document.get(name)
         if not isinstance(value, str) or not value:
-            raise MatrixError(f"{what}: Synapse's answer has no {name}")
+            raise MatrixError(f"{what}: Synapse's answer has no {name}", "bad-answer", 200)
         return value
 
     async def whoami(self) -> str:
         answer = await self._call("whoami", "GET", "/account/whoami")
         return self._text("whoami", answer, "user_id")
 
-    async def create_room(self, name: str, space: str | None = None) -> str:
+    async def _create(self, what: str, name: str, content: dict[str, Any], **more: Any) -> str:
         body: dict[str, Any] = {
             "name": name,
             "preset": "private_chat",
             "visibility": "private",
             "invite": [self._invitee],
+            "creation_content": content,
+            **more,
         }
-        if space is not None:
-            body["initial_state"] = [
-                {
-                    "type": "m.space.parent",
-                    "state_key": space,
-                    "content": {"via": [self._settings.server_name], "canonical": True},
-                }
-            ]
-        answer = await self._call("create_room", "POST", "/createRoom", body)
-        return self._text("create_room", answer, "room_id")
+        return self._text(what, await self._call(what, "POST", "/createRoom", body), "room_id")
+
+    async def create_room(self, name: str, key: str, space: str | None = None) -> str:
+        if space is None:
+            return await self._create("create_room", name, {KEY_FIELD: key})
+        parent = {
+            "type": "m.space.parent",
+            "state_key": space,
+            "content": {"via": [self._settings.server_name], "canonical": True},
+        }
+        return await self._create("create_room", name, {KEY_FIELD: key}, initial_state=[parent])
+
+    async def create_space(self, name: str, key: str) -> str:
+        return await self._create("create_space", name, {KEY_FIELD: key, "type": "m.space"})
+
+    async def joined_rooms(self) -> list[str]:
+        answer = await self._call("joined_rooms", "GET", "/joined_rooms")
+        rooms: object = answer.get("joined_rooms")
+        if not isinstance(rooms, list):
+            raise MatrixError(
+                "joined_rooms: Synapse's answer has no joined_rooms", "bad-answer", 200
+            )
+        return [room for room in cast(list[object], rooms) if isinstance(room, str)]
+
+    async def key_of(self, room: str) -> str | None:
+        # The whole event: its sender is who made the room, and a local user can make one with
+        # any content and put the bot in it.
+        path = f"/rooms/{_segment(room)}/state/m.room.create/"
+        event = await self._call("key_of", "GET", path, query={"format": "event"})
+        content: object = event.get("content")
+        if event.get("sender") != self._settings.user_id or not isinstance(content, dict):
+            return None
+        key = cast(dict[str, object], content).get(KEY_FIELD)
+        return key if isinstance(key, str) else None
+
+    async def ensure_invited(self, room: str) -> None:
+        member = f"/rooms/{_segment(room)}/state/m.room.member/{_segment(self._invitee)}"
+        try:
+            membership = (await self._call("ensure_invited", "GET", member)).get("membership")
+        except MatrixError as exc:
+            if exc.status != 404:
+                raise
+            membership = None
+        if membership not in ("join", "invite"):
+            path = f"/rooms/{_segment(room)}/invite"
+            await self._call("ensure_invited", "POST", path, {"user_id": self._invitee})
 
     async def add_to_space(self, space: str, room: str) -> str:
         path = f"/rooms/{_segment(space)}/state/m.space.child/{_segment(room)}"
