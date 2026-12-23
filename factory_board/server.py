@@ -27,12 +27,10 @@ from starlette.responses import PlainTextResponse
 from factory_board import metrics
 from factory_board.auth import Identity
 from factory_board.kinds import (
-    BLOCK_DECISION_KEY,
     BOARD_WAIT_FACTS,
     CLOSES_ON_CAUSES,
     CLOSES_ON_KINDS,
     FAILED_RUN_RELEASES,
-    HEAD_MOVED,
     MAX_WAIT_DAYS,
     MAX_WORK_PULL_REQUESTS,
     NOT_PLANNED,
@@ -90,6 +88,7 @@ from factory_board.kinds import (
     result_schema,
     snapshot_refusal,
     stage_key_refusal,
+    supersede_causes,
 )
 from factory_board.kinds import Subject as KindSubject
 from factory_board.store import (
@@ -590,13 +589,12 @@ def _held_by_a_person(item: Item) -> bool:
     return item.claimed_by is not None and item.claimed_by.startswith("human:")
 
 
-def _is_own_block_decision(item: Item, identity: Identity) -> bool:
-    """A decision on a dependency PR's block that the caller wrote itself."""
-    return (
-        item.kind == OperatorKind.DECISION.value
-        and item.created_by == identity.caller.identity
-        and BLOCK_DECISION_KEY.fullmatch(item.key or "") is not None
-    )
+def _supersede_causes(item: Item, identity: Identity) -> tuple[str, ...]:
+    """The causes that supersede this item a person holds: those of its key, for a decision
+    the caller wrote itself, and none for any other item."""
+    if item.kind != OperatorKind.DECISION.value or item.created_by != identity.caller.identity:
+        return ()
+    return supersede_causes(item.key)
 
 
 def build_server(
@@ -1299,28 +1297,42 @@ def build_server(
         of such an item is refused: it stays the operator's. A done close lets the items that
         wait on it go ahead, as the operator's done does.
 
-        One item the operator holds closes as superseded: the decision you wrote on a
-        dependency PR's block (key `dependency-block:<repo>:<pr>:<12 of the head>`), with the
-        cause `head-moved` only, when the PR's head moved. One the operator answered first is
-        closed, and keeps its answer."""
+        One kind of item the operator holds closes as superseded: a decision you wrote
+        yourself, when the fact it asked about went away. Its key says which causes do:
 
-        async def supersede_block_decision(identity: Identity, item: Item) -> dict[str, Any]:
-            if cause != HEAD_MOVED:
+        - `dependency-block:<repo>:<pr>:<12 of the head>`: head-moved, approved, merged, closed
+        - `continuation-limit:<repo>:<pr>`: merged, closed
+        - `fixable-limit:<repo>:<pr>`: merged, closed
+        - `closed-unmerged:<repo>:<pr>`: reopened, merged
+        - `reverted-version:<repo>:<pr>:<revert PR>`: approved, merged, closed
+        - `unverified-image:<repo>:<pr>:<12 of the head>`: head-moved, approved, verified,
+          merged, closed
+        - `chain-build:<repo>:<pr>`: carried
+        - `chain-digest:<repo>:<pr>`: carried
+        - `orphaned-limit:<repo>:<issue>`: closed, assessed
+
+        The result records the cause. Any other key or cause is refused. A decision the
+        operator answered first is closed, and keeps its answer."""
+
+        async def supersede_decision(
+            identity: Identity, item: Item, causes: tuple[str, ...]
+        ) -> dict[str, Any]:
+            if cause not in causes:
                 raise ToolError(
-                    f"item {item.id} is a dependency block's decision: it is superseded with "
-                    f"the cause {HEAD_MOVED}, not {cause}"
+                    f"item {item.id} is a decision under the key {item.key}: it is superseded "
+                    f"with the cause {' or '.join(causes)}, not {cause}"
                 )
-            closed = await store.supersede_block_decision(identity.caller, item.id)
+            closed = await store.supersede_decision(identity.caller, item.id, cause)
             record("close", closed, identity)
             return {"status": "superseded", "confirmation": _confirmation(closed)}
 
         async def close_person_s_item(identity: Identity, item: Item) -> dict[str, Any]:
-            # The second guard: close_for_fact and supersede_block_decision in the database
-            # refuse the same.
+            # The second guard: close_for_fact and supersede_decision in the database refuse
+            # the same.
             if not item.is_open:
                 raise ToolError(f"item {item.id} is closed")
-            if superseded and _is_own_block_decision(item, identity):
-                return await supersede_block_decision(identity, item)
+            if superseded and (superseding := _supersede_causes(item, identity)):
+                return await supersede_decision(identity, item, superseding)
             if superseded:
                 raise ToolError(
                     f"item {item.id} is held by {item.claimed_by}: it closes on its fact as "
