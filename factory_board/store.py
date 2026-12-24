@@ -603,6 +603,24 @@ class RecordedRun:
     recorded_at: datetime
 
 
+@dataclass(frozen=True)
+class RunCount:
+    """The recorded runs of one stage that ended with one outcome on one model, added up."""
+
+    stage: str
+    outcome: str
+    # None for the runs whose record names no model.
+    model: str | None
+    runs: int
+    minutes: float
+    cost_usd: float
+    # How many of them have no cost, and so are not in `cost_usd`.
+    uncosted: int
+    # How far the weekly window rose while each ran, added up. A run over which the window
+    # was reset, or with a reading missing, adds nothing.
+    w7_points: float
+
+
 _RUN_RECORD_COLUMNS = (
     "run",
     "outcome",
@@ -1948,6 +1966,36 @@ class Store:
                 (since, until),
             )
             return [_recorded_run(row) for row in await cur.fetchall()]
+
+    async def run_counts(self, caller: Caller, since: datetime) -> list[RunCount]:
+        """The runs whose records the board received from `since` on, added up by stage,
+        outcome and model. The operator and the process tier."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                """
+                SELECT i.kind, r.outcome, r.model, count(*), sum(r.minutes),
+                       COALESCE(sum(r.cost_usd), 0),
+                       count(*) FILTER (WHERE r.cost_usd IS NULL),
+                       COALESCE(sum(GREATEST(r.w7_end - r.w7_start, 0)), 0)
+                FROM run_records AS r
+                JOIN claims AS c ON c.run = r.run
+                JOIN items AS i ON i.id = c.item_id
+                WHERE r.recorded_at >= %s
+                GROUP BY 1, 2, 3
+                ORDER BY 1, 2, 3
+                """,
+                (since,),
+            )
+            return [RunCount(*row) for row in await cur.fetchall()]
+
+    async def first_run_record(self, caller: Caller) -> datetime | None:
+        """When the board received its first run record, or None before one. Runs before it
+        were never recorded. The operator and the process tier."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute("SELECT min(recorded_at) FROM run_records")
+            row = await cur.fetchone()
+        assert row is not None
+        return row[0]
 
     # ---- the issue snapshot (migrations/0033_issue_snapshot.sql) ----
 

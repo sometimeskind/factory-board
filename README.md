@@ -11,8 +11,8 @@ It is built for one homelab's pipeline and is not a general to-do service.
 Live in the homelab's cluster (homelab `kubernetes/factory-board/`): the operator uses it
 through the claude.ai connector, the homelab's sessions and nightly write items for the
 operator, and the factory's tick reconciles, dispatches and closes runs through it. The
-overview page shows the board and the issues; its factory panel is not built yet ([The
-overview page](#the-overview-page), homelab#3090).
+overview page shows the board, the issues and the factory, read-only ([The overview
+page](#the-overview-page), homelab#3090).
 
 ## Items
 
@@ -228,7 +228,8 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 
 A page for the operator's browser, beside the MCP on the same port (`factory_board/web.py`).
 It shows a signed-in member of the operator group what waits on them, what the stages will
-take next and where every open issue stands ([What the page shows](#what-the-page-shows)).
+take next, where every open issue stands and what the factory is doing ([What the page
+shows](#what-the-page-shows)).
 
 **The page paths**, all under `/board`:
 
@@ -296,14 +297,24 @@ own database and nothing else: not Prometheus, not GitHub.
 | Board, waiting on the operator | The operator's open items, deferred ones included: what can be done now (urgent first, then the oldest), then what waits on another item, then what is deferred. Each has its kind, ID, subject and summary, its command and where to run it as `get_item` renders them, and a decision its options. Urgent, deferred and waiting ones are marked | `list_open` | The time of the request |
 | Board, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The same |
 | Issues | Every open issue in the reconciler's snapshot, oldest first, with its state and the state's reason, and a parent's open sub-issues under it | `issue_snapshot` ([The issue snapshot](#the-issue-snapshot)) | When each repo's snapshot was received |
+| Factory, the pause and the seats | The pause with its reason. Each run that is going: its seat, stage, item, issue or PR, its minutes against the cap (marked once the claim ran out), and its turns, tool calls by tool name and last activity | `pause_state`, `running_claims`; the progress from `tick_status`, by the run's ID ([What the tick reports](#what-the-tick-reports)) | The time of the request; for the progress, the time of the tick's last pass (`at`) |
+| Factory, usage windows | The points of the 5-hour and the weekly window, and when each resets | `tick_status` | The tick's last pass |
+| Factory, queue and gates | What the dispatcher did on its last pass, the gate that held it and since when; the items ready for a run, by stage | `tick_status`; `list_claimable` | The tick's last pass; the time of the request |
+| Factory, waiting on the operator | The operator's open items in counts, and how old the oldest is of those that can be done now | `list_open` | The time of the request |
+| Factory, throughput and cost | The runs recorded over the last 24 hours and the last 7 days, in all and by stage: how they ended, their minutes, cost and weekly window points, and their models | `run_counts` | The time of the request, and since when runs are recorded (`first_run_record`): there is no backfill |
 
+- **Not on the page**, since the board does not hold it: the gates' shares, a weekly forecast,
+  and the model of a run that is going (a run's record names it, once the run is collected).
+- **A run's points** are how far the weekly window rose while it went. Runs side by side count
+  the same points twice, and a run over which the window was reset counts none.
 - **Times** are in UTC, each with how long ago or ahead it is.
 - **Read-only.** The page has no form and asks for no change. A claim that ran out is
   counted by the dispatcher's `list_claimable`, not by the page.
 - **Escaping.** Jinja2 escapes every value. Text an agent wrote (a summary, a command, an
   option, an issue's title) is shown as it is written, with no Markdown.
 - **An item whose fields no longer fit its kind** is listed with a line that says so, without
-  its command. An empty list says that it is empty.
+  its command. An empty list says that it is empty, and so does a tick status, a snapshot or a
+  run record that was never reported.
 - **When the database can't be read**, the answer is 503, with the reason in the log only.
 
 ## Tools
@@ -550,8 +561,9 @@ hold counts and names only: no text from a run's stream.
   name, seat, run) must match a pattern; an unknown field is refused, not stored. The
   migration's CHECKs hold the same patterns and bounds.
 - The store reads them for the page: `tick_status` (the snapshot with `gate_since` and
-  `received_at`) and `run_records(since, until)`, each record with its claim's item, stage
-  and seat. The one tool that reads the records is the gateway's `factory_history`
+  `received_at`), `run_counts(since)`, the records added up by stage, outcome and model, and
+  `first_run_record`. `run_records(since, until)` gives each record with its claim's item,
+  stage and seat. The one tool that reads the records is the gateway's `factory_history`
   ([The factory's history](#the-factorys-history)). Runs before the migration are not
   backfilled.
 - The metrics export the stored snapshot as gauges (homelab#4144), so a session that has no

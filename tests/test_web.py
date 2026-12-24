@@ -30,18 +30,30 @@ from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastmcp import FastMCP
-from helpers import OPERATOR, RECONCILER, REPO, SESSION, SHA_A, issue, manual, pr, stage
+from helpers import (
+    DISPATCHER,
+    OPERATOR,
+    RECONCILER,
+    REPO,
+    SESSION,
+    SHA_A,
+    issue,
+    manual,
+    pr,
+    stage,
+)
 from key_value.aio.stores.memory import MemoryStore
 
 from factory_board import overview
 from factory_board.auth import build_auth
 from factory_board.config import ServerSettings
-from factory_board.overview import Overview
+from factory_board.overview import Factory, Overview, Waiting
 from factory_board.store import (
     Caller,
     IssueSnapshot,
     Item,
     NewItem,
+    NewRunRecord,
     NewSnapshotIssue,
     Resolution,
     Store,
@@ -293,7 +305,18 @@ class Clock:
 
 def nothing(now: datetime) -> Overview:
     """The page's data on an empty board."""
-    return Overview(read_at=now, operator=(), queue=(), issues=IssueSnapshot((), ()))
+    factory = Factory(
+        pause=None,
+        seats=(),
+        tick=None,
+        ready=(),
+        waiting=Waiting(open=0, now=0, oldest=None, urgent=0, deferred=0, waiting=0),
+        counted_since=None,
+        periods=(),
+    )
+    return Overview(
+        read_at=now, operator=(), queue=(), issues=IssueSnapshot((), ()), factory=factory
+    )
 
 
 async def read_nothing(caller: Caller, now: datetime) -> Overview:
@@ -969,6 +992,177 @@ async def test_the_issues_panel_shows_the_snapshot_oldest_first_with_sub_issues_
     assert ages["example/other"].endswith("UTC (just now)")
 
 
+def panel_of(page: str, name: str) -> str:
+    """One panel of the page."""
+    return page.split(f'<section id="{name}">', 1)[1].split("</section>", 1)[0]
+
+
+def group_of(page: str, heading: str) -> str:
+    """The factory panel's part under one heading."""
+    return panel_of(page, "factory").split(f"<h3>{heading}</h3>", 1)[1].split("<h3>", 1)[0]
+
+
+async def running(store: Store, run: str, seat: str, number: int) -> Item:
+    """A review of a made-up PR, claimed for `run` with a cap of 30 minutes."""
+    item = await written(store, RECONCILER, replace(stage("review"), subject=pr(number)))
+    await store.claim_item(DISPATCHER, item.id, run, 30, seat=seat, seat_type="normal")
+    return item
+
+
+def a_seat(seat: str, run: str, **change: Any) -> dict[str, Any]:
+    """A seat's progress as the tick reports it."""
+    plain: dict[str, Any] = {"seat": seat, "run": run, "turns": 14}
+    return plain | change
+
+
+async def ticked(store: Store, at: datetime, gate: str | None = None, **more: Any) -> None:
+    """A pass's status, stored as `report_status` stores it."""
+    decision = {"action": "none" if gate else "start", "gate": gate, "item": None}
+    await store.report_status(
+        DISPATCHER, at, gate, {"at": at.isoformat(), "decision": decision} | more
+    )
+
+
+async def test_the_factory_panel_shows_each_seat_s_claim_and_progress(
+    settings: ServerSettings, store: Store, conn: psycopg.Connection
+) -> None:
+    going = await running(store, "20260101-review-01", "tokyo", 202)
+    late = await running(store, "20260101-review-02", "seoul", 203)
+    for run, minutes in (("20260101-review-01", 12), ("20260101-review-02", 45)):
+        conn.execute(
+            "UPDATE claims SET claimed_at = claimed_at - make_interval(mins => %(minutes)s), "
+            "expires_at = expires_at - make_interval(mins => %(minutes)s) WHERE run = %(run)s",
+            {"minutes": minutes, "run": run},
+        )
+    await ticked(
+        store,
+        datetime.now(UTC) - timedelta(minutes=3),
+        seats=[
+            a_seat(
+                "tokyo",
+                "20260101-review-01",
+                tool_calls={"Read": 3, "Bash": 6, "mcp__grafana__grafana_execute": 3},
+                last_event_age_seconds=120,
+            ),
+            # The run that sat in this seat before: its progress is not the claim's.
+            a_seat("seoul", "20260101-review-09", turns=99),
+        ],
+    )
+    page = await page_of(settings, store)
+    assert "Progress, usage and gate from the tick's last pass: " in panel_of(page, "factory")
+    assert "UTC (3 min ago)" in panel_of(page, "factory")
+    # The claim made first comes first.
+    first, second = group_of(page, "Seats").split("<li>")[1:]
+    assert f"<strong>seoul</strong>: review {late.id} <strong>[ran out]</strong>" in first
+    assert "45 of 30 min" in first
+    assert "No progress reported yet." in first
+    assert "99 turns" not in page
+
+    assert f"<strong>tokyo</strong>: review {going.id}, " in second
+    assert f'href="https://github.com/{REPO}/pull/202"' in second
+    assert "12 of 30 min" in second
+    assert "[ran out]" not in second
+    assert "14 turns; tool calls: Bash 6, Read 3, mcp__grafana__grafana_execute 3" in second
+    # Two minutes before a pass that was three minutes ago.
+    assert "UTC (5 min ago)" in second.split("last activity", 1)[1]
+
+
+async def test_the_page_shows_three_panels_and_four_metric_groups_with_their_ages(
+    settings: ServerSettings, store: Store, conn: psycopg.Connection
+) -> None:
+    now = datetime.now(UTC)
+    # Three runs: two recorded now, one three days ago.
+    runs = [
+        NewRunRecord(
+            "20260101-review-01", "ready", 12, 1.25, w7_start=11, w7_end=13, model="model-a"
+        ),
+        # No cost, and the weekly window was reset while it went.
+        NewRunRecord("20260101-review-02", "gave-up", 30, None, w7_start=60, w7_end=2),
+        NewRunRecord("20260101-review-03", "ready", 5, 2.0, w7_start=1, w7_end=2, model="model-a"),
+    ]
+    seats = ("tokyo", "seoul", "hanoi")
+    for number, (record, seat) in enumerate(zip(runs, seats, strict=True), start=201):
+        await running(store, record.run, seat, number)
+        await store.report_run(DISPATCHER, record)
+    conn.execute(
+        "UPDATE run_records SET recorded_at = now() - interval '3 days' WHERE run = %s",
+        (runs[2].run,),
+    )
+    await written(store, RECONCILER, stage("work", 101))
+    await written(store, RECONCILER, stage("work", 102))
+    await written(store, RECONCILER, replace(stage("assess", 103), urgent=True))
+    plain = await written(store, SESSION, step(104))
+    await written(store, SESSION, step(105, not_before=now + timedelta(days=1)))
+    await written(store, SESSION, step(106, after=(plain.id,)))
+    await written(store, SESSION, choice(107, "cool it", "leave it", urgent=True))
+    usage = {
+        "w5": {"points": 41.5, "resets_at": (now + timedelta(hours=3, minutes=1)).isoformat()},
+        "w7": {"points": 12},
+    }
+    await ticked(store, now - timedelta(minutes=9), gate="start-limit", usage=usage)
+    await ticked(store, now - timedelta(minutes=2), gate="start-limit", usage=usage)
+    title = NewSnapshotIssue(REPO, 10, "Widget press", now, "queue", "ready")
+    await store.report_issues(RECONCILER, [REPO], [title])
+
+    page = await page_of(settings, store)
+    # Each panel with its data's age.
+    assert "Read from the board's items: " in panel_of(page, "board")
+    assert "UTC (just now)" in panel_of(page, "board")
+    assert f"<li>{REPO}: " in panel_of(page, "issues")
+    assert "UTC (2 min ago)" in panel_of(page, "factory")
+    assert "Not paused." in panel_of(page, "factory")
+
+    windows = group_of(page, "Usage windows")
+    assert "5-hour: <strong>41.5</strong> points, resets " in windows
+    assert "UTC (in 3 h)" in windows
+    assert "Weekly: <strong>12</strong> points</li>" in windows
+
+    gates = group_of(page, "Queue and gates")
+    # The gate has held since the first of the two passes.
+    assert "Last action: <strong>none</strong>. Gate: <strong>start-limit</strong>, since" in gates
+    assert "UTC (9 min ago)" in gates
+    first, second = gates.split("<li>")[1:]
+    assert first.startswith("assess: <strong>1</strong> ready, 1 urgent, the oldest written")
+    assert second.startswith("work: <strong>2</strong> ready, the oldest written")
+
+    waiting = group_of(page, "Waiting on the operator, in numbers")
+    assert "<strong>2</strong> can be done now, the oldest written" in waiting
+    assert "Of 4 open: 1 urgent, 1 deferred, 1 waiting on another item." in waiting
+
+    spent = group_of(page, "Throughput and cost")
+    assert "Counts the runs recorded since" in spent
+    assert "UTC (3 d ago)" in spent.split("<h4>", 1)[0]
+    day, week = spent.split("<h4>")[1:]
+    assert "<strong>review</strong>: 2 runs (gave-up 1, ready 1), 42 min, $1.25" in day
+    assert "$1.25 (1 without a cost), 2.0 points" in day
+    assert "Models: model-a 1, not named 1" in day
+    assert "<strong>all</strong>: 3 runs (ready 2, gave-up 1), 47 min, $3.25" in week
+    assert "$3.25 (1 without a cost), 3.0 points" in week
+
+
+async def test_the_factory_panel_shows_the_pause_and_a_pass_no_gate_held(
+    settings: ServerSettings, store: Store
+) -> None:
+    await store.set_pause(OPERATOR, "The press is on fire")
+    await ticked(store, datetime.now(UTC))
+    page = await page_of(settings, store)
+    assert f"by {OPERATOR.identity}: The press is on fire" in panel_of(page, "factory")
+    assert "[paused]" in panel_of(page, "factory")
+    assert "<strong>start</strong>. No gate, since" in group_of(page, "Queue and gates")
+    assert "No usage reading." in group_of(page, "Usage windows")
+
+
+async def test_a_stored_status_that_does_not_read_as_one_does_not_cost_the_page(
+    settings: ServerSettings, store: Store
+) -> None:
+    await running(store, "20260101-review-01", "tokyo", 202)
+    await store.report_status(DISPATCHER, datetime.now(UTC), "seat", {"later": "shape"})
+    page = await page_of(settings, store)
+    assert "status can't be read any more" in panel_of(page, "factory")
+    assert "Gate: <strong>seat</strong>, since" in group_of(page, "Queue and gates")
+    assert "<strong>tokyo</strong>" in group_of(page, "Seats")
+
+
 async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: Store) -> None:
     command = await written(store, SESSION, step(101, command=f"echo {HOSTILE}"))
     fields = {"kind": "session", "summary": f"Ask {HOSTILE}", "prompt": f"Look {HOSTILE}"}
@@ -978,9 +1172,11 @@ async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: S
         REPO, 10, f"Press {HOSTILE}", datetime.now(UTC), "queue", f"for {HOSTILE}"
     )
     await store.report_issues(RECONCILER, [REPO], [title])
+    await store.set_pause(OPERATOR, f"Stop {HOSTILE}")
 
     # page_of finds no `<script` in it.
     page = await page_of(settings, store)
+    assert f"Stop {ESCAPED}" in page
     assert f"echo {ESCAPED}" in entry_of(page, command)
     assert f"Ask {ESCAPED}" in entry_of(page, prompt)
     assert f"Look {ESCAPED}" in entry_of(page, prompt)
@@ -1008,6 +1204,14 @@ async def test_an_empty_store_shows_a_page_that_says_so(
     assert "Nothing waits on the operator." in page
     assert "No item is ready for a run." in page
     assert "No issue snapshot yet" in page
+    assert "No tick status yet" in page
+    assert "Not paused." in page
+    assert "No run is going." in page
+    assert "No usage reading." in page
+    assert "No gate reported." in page
+    assert "The queue is empty." in page
+    assert "<strong>0</strong> can be done now. Of 0 open" in page
+    assert "No run record yet" in page
     # The board panel's age: it is read for the request.
     assert "UTC (just now)" in page
 
@@ -1019,6 +1223,9 @@ async def test_nothing_is_read_for_a_signed_out_browser_or_off_the_private_route
     await written(store, RECONCILER, stage("work", 102))
     title = NewSnapshotIssue(REPO, 10, "Widget press", datetime.now(UTC), "queue", "ready")
     await store.report_issues(RECONCILER, [REPO], [title])
+    await running(store, "20260101-review-01", "tokyo", 202)
+    await ticked(store, datetime.now(UTC), gate="start-limit")
+    await store.set_pause(OPERATOR, "The widget press is on fire")
     readers: list[Caller] = []
 
     async def read(caller: Caller, now: datetime) -> Overview:
@@ -1036,13 +1243,13 @@ async def test_nothing_is_read_for_a_signed_out_browser_or_off_the_private_route
         page = await get(client, PAGE, PRIVATE, signed_in())
     # The same store, read once, as the member who signed in.
     assert readers == [Caller(Tier.OPERATOR, "human:olive")]
-    assert REPO in page.text
+    kept = (REPO, "idget", "tokyo", "start-limit")
+    assert all(text in page.text for text in kept)
     assert [response.status_code for response in signed_out] == [302, 302, 400]
     assert {response.status_code for response in off_route} == {404}
     for response in signed_out + off_route:
         assert_secured(response)
-        assert REPO not in response.text
-        assert "idget" not in response.text
+        assert not any(text in response.text for text in kept)
 
 
 async def test_a_database_that_can_t_be_read_is_a_503_that_says_no_more(

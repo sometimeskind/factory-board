@@ -9,17 +9,37 @@ return. The template (`templates/page.html`) escapes every value.
 
 from __future__ import annotations
 
+import json
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastmcp.exceptions import ToolError
+from pydantic import ValidationError
 
-from factory_board.kinds import GITHUB_URL, OperatorKind
+from factory_board.kinds import GITHUB_URL, OperatorKind, SeatStatus, TickStatus
 from factory_board.server import view
-from factory_board.store import Caller, Claimable, IssueSnapshot, Item, Store
+from factory_board.store import (
+    Caller,
+    Claim,
+    Claimable,
+    IssueSnapshot,
+    Item,
+    Pause,
+    RunCount,
+    Store,
+    TickSnapshot,
+)
 
 # The path of a subject on GitHub, by its type. An alert or a finding has no page there.
 _GITHUB_PATHS = {"issue": "issues", "pr": "pull"}
+
+# A claim runs out this long after its run's cap (`claim_item`, migrations/0031).
+_PAST_THE_CAP = timedelta(minutes=10)
+
+# The periods the runs are added up over.
+_PERIODS = (("Last 24 hours", timedelta(hours=24)), ("Last 7 days", timedelta(days=7)))
 
 
 @dataclass(frozen=True)
@@ -69,6 +89,122 @@ class QueueEntry:
 
 
 @dataclass(frozen=True)
+class Progress:
+    """How far a run is, as the tick's last pass saw it. Counts and names only."""
+
+    turns: int
+    # The tool calls by the tool's name: `Bash 6, Read 3`. Empty for none.
+    tools: str
+    last_event_at: datetime | None
+
+
+@dataclass(frozen=True)
+class Seat:
+    """A run that is going, by its claim."""
+
+    # None on a claim made before claims carried a seat.
+    seat: str | None
+    stage: str
+    item_id: str
+    about: About
+    urgent: bool
+    minutes: int
+    cap_minutes: int
+    # The claim ran out, and the dispatcher has not counted it yet.
+    ran_out: bool
+    # None while the tick has reported nothing about this run.
+    progress: Progress | None
+
+
+@dataclass(frozen=True)
+class Window:
+    """A usage window, as the tick read it."""
+
+    name: str
+    points: float
+    resets_at: datetime | None
+
+
+@dataclass(frozen=True)
+class Tick:
+    """The tick's last pass."""
+
+    at: datetime
+    # The gate that held the dispatcher, if one did, and since which pass that is so.
+    gate: str | None
+    gate_since: datetime
+    # What the dispatcher did, and the item it claimed. None when the stored status does not
+    # read as one any more, and there is then no window either.
+    action: str | None
+    item_id: str | None
+    windows: tuple[Window, ...]
+
+
+@dataclass(frozen=True)
+class Ready:
+    """How many items of a stage a run may be started on now."""
+
+    stage: str
+    count: int
+    urgent: int
+    # When the oldest of them was written.
+    oldest: datetime
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """The operator's open items in counts."""
+
+    open: int
+    # Neither deferred nor waiting on another item, and when the oldest of these was written.
+    now: int
+    oldest: datetime | None
+    urgent: int
+    deferred: int
+    waiting: int
+
+
+@dataclass(frozen=True)
+class Spent:
+    """Recorded runs, added up."""
+
+    stage: str
+    runs: int
+    # `ready 2, gave-up 1`.
+    outcomes: str
+    minutes: float
+    cost_usd: float
+    uncosted: int
+    w7_points: float
+
+
+@dataclass(frozen=True)
+class Period:
+    """The runs recorded over a period: in all, by the model they started on, by stage."""
+
+    name: str
+    total: Spent
+    models: str
+    stages: tuple[Spent, ...]
+
+
+@dataclass(frozen=True)
+class Factory:
+    """What the factory is doing, and its four metric groups."""
+
+    pause: Pause | None
+    seats: tuple[Seat, ...]
+    # None before the tick's first report.
+    tick: Tick | None
+    # By stage, in the queue's order.
+    ready: tuple[Ready, ...]
+    waiting: Waiting
+    # When the first run was recorded; None before one. No earlier run is counted.
+    counted_since: datetime | None
+    periods: tuple[Period, ...]
+
+
+@dataclass(frozen=True)
 class Overview:
     """The page's data, and when it was read."""
 
@@ -78,6 +214,7 @@ class Overview:
     # In the order the dispatcher takes them.
     queue: tuple[QueueEntry, ...]
     issues: IssueSnapshot
+    factory: Factory
 
 
 def _about(item: Item) -> About:
@@ -140,18 +277,161 @@ def _queue_entry(claimable: Claimable) -> QueueEntry:
     )
 
 
+def _listed(counts: Mapping[str, int]) -> str:
+    """Counts by name, the highest first: `Bash 6, Read 3`."""
+    ranked = sorted(counts.items(), key=lambda entry: (-entry[1], entry[0]))
+    return ", ".join(f"{name} {count}" for name, count in ranked)
+
+
+def _status(snapshot: TickSnapshot) -> TickStatus | None:
+    """The stored snapshot as the status it was reported as, or None when it is not one."""
+    try:
+        return TickStatus.model_validate_json(json.dumps(snapshot.snapshot))
+    except ValidationError:
+        return None
+
+
+def _tick(snapshot: TickSnapshot, status: TickStatus | None) -> Tick:
+    windows: list[Window] = []
+    if status is not None and status.usage is not None:
+        usage = status.usage
+        for name, window in (("5-hour", usage.w5), ("Weekly", usage.w7)):
+            if window is not None:
+                windows.append(Window(name, window.points, window.resets_at))
+    return Tick(
+        at=snapshot.pass_at,
+        gate=snapshot.gate,
+        gate_since=snapshot.gate_since,
+        action=None if status is None else status.decision.action,
+        item_id=None if status is None else status.decision.item,
+        windows=tuple(windows),
+    )
+
+
+def _progress(seat: SeatStatus, pass_at: datetime) -> Progress:
+    age = seat.last_event_age_seconds
+    return Progress(
+        turns=seat.turns,
+        tools=_listed(seat.tool_calls),
+        # The age is the pass's: the time it stands for does not move with the page's.
+        last_event_at=None if age is None else pass_at - timedelta(seconds=age),
+    )
+
+
+def _seat(claim: Claim, item: Item, progress: Progress | None, now: datetime) -> Seat:
+    cap = claim.expires_at - claim.claimed_at - _PAST_THE_CAP
+    return Seat(
+        seat=claim.seat,
+        stage=claim.stage,
+        item_id=claim.item_id,
+        about=_about(item),
+        urgent=claim.urgent,
+        minutes=max(0, int((now - claim.claimed_at).total_seconds() // 60)),
+        cap_minutes=round(cap.total_seconds() / 60),
+        ran_out=claim.expires_at <= now,
+        progress=progress,
+    )
+
+
+def _ready(queue: Sequence[QueueEntry]) -> tuple[Ready, ...]:
+    stages: dict[str, list[QueueEntry]] = {}
+    for entry in queue:
+        stages.setdefault(entry.stage, []).append(entry)
+    return tuple(
+        Ready(
+            stage=stage,
+            count=len(entries),
+            urgent=sum(entry.urgent for entry in entries),
+            oldest=min(entry.created_at for entry in entries),
+        )
+        for stage, entries in stages.items()
+    )
+
+
+def _waiting(items: Sequence[OperatorEntry]) -> Waiting:
+    now = [item for item in items if item.deferred_until is None and not item.waiting_on]
+    return Waiting(
+        open=len(items),
+        now=len(now),
+        oldest=min((item.created_at for item in now), default=None),
+        urgent=sum(item.urgent for item in items),
+        deferred=sum(item.deferred_until is not None for item in items),
+        waiting=sum(bool(item.waiting_on) for item in items),
+    )
+
+
+def _spent(stage: str, rows: Sequence[RunCount]) -> Spent:
+    outcomes: Counter[str] = Counter()
+    for row in rows:
+        outcomes[row.outcome] += row.runs
+    return Spent(
+        stage=stage,
+        runs=sum(row.runs for row in rows),
+        outcomes=_listed(outcomes),
+        minutes=sum(row.minutes for row in rows),
+        cost_usd=sum(row.cost_usd for row in rows),
+        uncosted=sum(row.uncosted for row in rows),
+        w7_points=sum(row.w7_points for row in rows),
+    )
+
+
+def _period(name: str, rows: Sequence[RunCount]) -> Period:
+    models: Counter[str] = Counter()
+    for row in rows:
+        models[row.model or "not named"] += row.runs
+    stages = {row.stage: [other for other in rows if other.stage == row.stage] for row in rows}
+    return Period(
+        name=name,
+        total=_spent("all", rows),
+        models=_listed(models),
+        stages=tuple(_spent(stage, stages[stage]) for stage in sorted(stages)),
+    )
+
+
+async def _factory(
+    store: Store,
+    caller: Caller,
+    now: datetime,
+    operator: Sequence[OperatorEntry],
+    queue: Sequence[QueueEntry],
+) -> Factory:
+    snapshot = await store.tick_status(caller)
+    status = None if snapshot is None else _status(snapshot)
+    progress: dict[str, Progress] = {}
+    if snapshot is not None and status is not None:
+        # By the run, not the seat: the seat may have another run since the pass.
+        progress = {seat.run: _progress(seat, snapshot.pass_at) for seat in status.seats or ()}
+    seats: list[Seat] = []
+    for claim in await store.running_claims(caller):
+        # A few at most, one a seat.
+        item = await store.get_item(caller, claim.item_id)
+        seats.append(_seat(claim, item, progress.get(claim.run), now))
+    return Factory(
+        pause=await store.pause_state(caller),
+        seats=tuple(seats),
+        tick=None if snapshot is None else _tick(snapshot, status),
+        ready=_ready(queue),
+        waiting=_waiting(operator),
+        counted_since=await store.first_run_record(caller),
+        periods=tuple(
+            [_period(name, await store.run_counts(caller, now - span)) for name, span in _PERIODS]
+        ),
+    )
+
+
 async def read(store: Store, caller: Caller, now: datetime) -> Overview:
     """The page's data at `now`, as the caller's tier reads it."""
     items = await store.list_open(caller, assignee="operator", include_deferred=True)
     entries = [_operator_entry(item, now) for item in items]
     # The store lists the waiting items last; the deferred ones go after them.
     entries.sort(key=lambda entry: entry.deferred_until is not None)
-    queue = await store.list_claimable(caller)
+    queue = [_queue_entry(claimable) for claimable in await store.list_claimable(caller)]
     return Overview(
         read_at=now,
         operator=tuple(entries),
-        queue=tuple(_queue_entry(claimable) for claimable in queue),
+        queue=tuple(queue),
         issues=await store.issue_snapshot(caller),
+        factory=await _factory(store, caller, now, entries, queue),
     )
 
 
