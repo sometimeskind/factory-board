@@ -1,5 +1,5 @@
 """factory_history (homelab#3677): the claims with their records and the closed items, read
-by the history gate for an assess run that holds a live claim. It filters by repo, issue, PR,
+by the tool gateway for an assess run that holds a live claim. It filters by repo, issue, PR,
 stage, kind and time, holds its window to 30 days, caps its rows, and is refused to every
 other caller and to a run with no live assess claim. The board and its helpers are
 test_server.py's. Every repo, number and run here is invented.
@@ -18,7 +18,6 @@ from helpers import REPO, SHA_A, SHA_B
 from test_run_tools import RUN_ID, as_run, running
 from test_server import (
     AS_DISPATCHER,
-    AS_GATEWAY,
     AS_NIGHTLY,
     AS_OPERATOR,
     AS_RECONCILER,
@@ -46,7 +45,7 @@ from factory_board.store import (
 
 board = test_server.board
 
-GATE = Caller(Tier.PROCESS, "process:history-gate")
+GATE = Caller(Tier.PROCESS, "process:gateway")
 AS_GATE = Identity(GATE, operator_typed=False)
 OTHER_REPO = "example/other"
 ASKER = "20260101-assess-01"
@@ -322,7 +321,7 @@ async def test_the_rows_are_capped_and_the_newest_kept(
 
 # ---- who may read it ----
 
-OTHERS = [AS_OPERATOR, AS_SESSION, AS_NIGHTLY, AS_RECONCILER, AS_DISPATCHER, AS_GATEWAY]
+OTHERS = [AS_OPERATOR, AS_SESSION, AS_NIGHTLY, AS_RECONCILER, AS_DISPATCHER]
 
 
 @pytest.mark.parametrize("identity", OTHERS, ids=lambda i: i.caller.identity)
@@ -334,7 +333,7 @@ async def test_every_other_caller_is_refused(board: Board, identity: Identity) -
 
 
 async def test_a_run_s_own_token_is_refused(board: Board) -> None:
-    """The assess run itself reads the history through the gate, never with its token."""
+    """The assess run itself reads the history through the tool gateway, never with its token."""
     item_id = await asking(board)
     assessor = as_run(ASKER, item_id, "assess")
     since = (datetime.now(UTC) - timedelta(days=1)).isoformat()
@@ -349,7 +348,7 @@ async def test_the_store_refuses_every_other_caller_too(
     await asking(board)
     now = datetime.now(UTC)
     query = HistoryQuery(since=now - timedelta(hours=1), until=now)
-    with pytest.raises(NotPermitted, match="history-gate only"):
+    with pytest.raises(NotPermitted, match="process:gateway only"):
         await store.factory_history(identity.caller, ASKER, query)
 
 

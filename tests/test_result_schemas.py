@@ -21,7 +21,6 @@ from helpers import SHA_A
 from test_server import (
     AS_DISPATCHER,
     AS_GATEWAY,
-    AS_HISTORY_GATE,
     AS_NIGHTLY,
     AS_OPERATOR,
     AS_RECONCILER,
@@ -169,7 +168,7 @@ async def test_an_unknown_stage_is_refused(board: Board, stage: str) -> None:
 
 @pytest.mark.parametrize(
     "identity",
-    [AS_OPERATOR, AS_SESSION, AS_NIGHTLY, AS_RECONCILER, AS_RUN, AS_GATEWAY, AS_HISTORY_GATE],
+    [AS_OPERATOR, AS_SESSION, AS_NIGHTLY, AS_RECONCILER, AS_RUN, AS_GATEWAY],
 )
 async def test_a_caller_outside_the_dispatcher_s_tier_is_refused(
     board: Board, identity: Identity

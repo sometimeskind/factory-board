@@ -42,7 +42,6 @@ AS_NIGHTLY = Identity(NIGHTLY, operator_typed=False)
 AS_RECONCILER = Identity(RECONCILER, operator_typed=False)
 AS_DISPATCHER = Identity(DISPATCHER, operator_typed=False)
 AS_GATEWAY = Identity(Caller(Tier.PROCESS, "process:gateway"), operator_typed=False)
-AS_HISTORY_GATE = Identity(Caller(Tier.PROCESS, "process:history-gate"), operator_typed=False)
 # A run whose token names an item that is not there.
 AS_RUN = Identity(
     RUN, operator_typed=False, run=RunToken("20260101-work-01", "abcdefgh", "deploy-check")
@@ -135,8 +134,7 @@ TOOLS = {
         "add_timeline_entry",
         "fold_page",
     },
-    "gateway": {"list_runs", "record_run", "whose_token"},
-    "history-gate": {"factory_history"},
+    "gateway": {"list_runs", "record_run", "whose_token", "factory_history"},
 }
 RESULT: dict[str, Any] = {
     "kind": "deploy-check",
@@ -272,7 +270,6 @@ async def test_the_mcp_s_port_does_not_serve_the_alertmanager_hook(board: Board)
         AS_DISPATCHER,
         AS_RUN,
         AS_GATEWAY,
-        AS_HISTORY_GATE,
     ],
 )
 async def test_a_tool_outside_the_tier_s_row_is_refused(
