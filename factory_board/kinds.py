@@ -2235,6 +2235,19 @@ class RunRecord(_Model):
     wanted: RecordWanted | None = None
 
 
+# --- What the tool gateway refused (homelab#4451) ------------------------------------------
+# A request of a run the gateway refused, kept against the run. Its reason is a `Why`. The
+# SQL's CHECKs (migrations/0041_gateway_refusals.sql) use the same pattern and bounds.
+
+# What the run asked for, by the gateway's own name (`delete`, `rollout-restart`). Not a
+# `Capability`: the board does not know the gateway's actions.
+RefusedCapability = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,39}$")]
+# What the request was on (`widgets/deployment/press`). One line.
+RefusedTarget = Annotated[
+    str, StringConstraints(min_length=1, max_length=200), AfterValidator(_one_line)
+]
+
+
 # --- The issue snapshot (homelab#4122) ---------------------------------------------------
 # Every open issue in the factory's repos with its state, as the reconciler computes it, for
 # the overview page and a gauge per issue. The SQL's CHECKs (migrations/0033_issue_snapshot.sql,
