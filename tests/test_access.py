@@ -669,7 +669,8 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
     # test_board_triggers_sql.py (the wait facts' wake among them) and, for the bug-seen wake,
     # test_bug_seen_wake_sql.py, and for
     # the plan item and its wake, test_plan_kind.py; the Alertmanager hook's in test_hook.py;
-    # the gateway's runs' in test_gateway_runs.py; close_for_fact's and
+    # the gateway's runs' in test_gateway_runs.py and what it refused in
+    # test_gateway_refusals.py; close_for_fact's and
     # supersede_decision's in test_closes_on_sql.py;
     # the leads' in test_alert_leads.py; the timeline's in test_incident_timeline.py; the
     # folds' in test_incident_fold.py; the Matrix outbox's in test_rooms.py
@@ -705,6 +706,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("matrix_take",),
         ("merge_assess_trigger",),
         ("record_alert_lead",),
+        ("record_gateway_refusal",),
         ("record_heartbeat",),
         ("record_run",),
         ("release_claim",),

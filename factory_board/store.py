@@ -361,6 +361,18 @@ class Claimable:
 
 
 @dataclass(frozen=True)
+class Refusal:
+    """A request of a run that the tool gateway refused (migrations/0041_gateway_refusals.sql):
+    what the run asked for, on what, and the reason it gave."""
+
+    run: str
+    capability: str
+    target: str | None
+    reason: str
+    refused_at: datetime
+
+
+@dataclass(frozen=True)
 class Claim:
     """One claim of an item for a run. `ending` is None while it runs."""
 
@@ -379,6 +391,8 @@ class Claim:
     # None on a claim made before claims carried a seat.
     seat: str | None
     seat_type: str | None
+    # The run's requests the tool gateway refused, oldest first.
+    refusals: tuple[Refusal, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -833,7 +847,7 @@ def _history_claim(row: DictRow) -> HistoryClaim:
         values = {column: row[column] for column in _RUN_RECORD_COLUMNS if column != "run"}
         record = NewRunRecord(run=row["record_run"], **values)
     return HistoryClaim(
-        claim=Claim(**{name: row[name] for name in _CLAIM_FIELDS}),
+        claim=_claim(row),
         subject=subject,
         record=record,
         recorded_at=row["recorded_at"],
@@ -927,13 +941,20 @@ def _gateway_run(data: dict[str, Any] | None) -> GatewayRun | None:
 _CLAIM = sql.SQL(
     """
     c.run, c.item_id, i.kind AS stage, i.urgent, c.claimed_at, c.expires_at, c.ended_at,
-    c.ending, c.reason, c.decision_id, c.seat, c.seat_type
+    c.ending, c.reason, c.decision_id, c.seat, c.seat_type,
+    ARRAY(
+        SELECT to_jsonb(g) - 'n' FROM gateway_refusals AS g WHERE g.run = c.run ORDER BY g.n
+    ) AS refusals
     """
 )
 
 
 def _claim(row: DictRow) -> Claim:
-    return Claim(**row)
+    refusals = tuple(
+        Refusal(**entry | {"refused_at": datetime.fromisoformat(entry["refused_at"])})
+        for entry in row["refusals"]
+    )
+    return Claim(**{name: row[name] for name in _CLAIM_FIELDS}, refusals=refusals)
 
 
 def new_run_token() -> str:
@@ -1844,6 +1865,42 @@ class Store:
             item = await self._fetch(conn, item_id)
         assert row is not None and item is not None
         return item, bool(row[0])
+
+    async def record_refusal(
+        self, caller: Caller, run: str, capability: str, target: str | None, reason: str
+    ) -> bool:
+        """Keep a request of `run` that the tool gateway refused. False when the run has as
+        many as are kept already, and nothing was stored. Raises UnknownRun for a run that
+        was never claimed. The gateway only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT record_gateway_refusal(%s, %s, %s, %s)", (run, capability, target, reason)
+            )
+            row = await cur.fetchone()
+        assert row is not None
+        if row[0] == "none":
+            raise UnknownRun(f"no claim was made for run {run}")
+        return row[0] == "recorded"
+
+    async def list_refusals(
+        self, caller: Caller, item_ids: Sequence[str]
+    ) -> dict[str, tuple[Refusal, ...]]:
+        """What the tool gateway refused the runs that claimed these items, by item: the
+        earlier claim's first, then in order. An item with none is left out."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                """
+                SELECT c.item_id, g.run, g.capability, g.target, g.reason, g.refused_at
+                FROM gateway_refusals AS g JOIN claims AS c ON c.run = g.run
+                WHERE c.item_id = ANY(%s)
+                ORDER BY c.claimed_at, c.run, g.n
+                """,
+                (list(item_ids),),
+            )
+            found: dict[str, tuple[Refusal, ...]] = {}
+            for row in await cur.fetchall():
+                found[row[0]] = (*found.get(row[0], ()), Refusal(*row[1:]))
+        return found
 
     async def record_heartbeat(self, caller: Caller) -> datetime:
         """Record that the reconciler finished a pass, at the database's time. The

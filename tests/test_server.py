@@ -134,7 +134,7 @@ TOOLS = {
         "add_timeline_entry",
         "fold_page",
     },
-    "gateway": {"list_runs", "record_run", "whose_token", "factory_history"},
+    "gateway": {"list_runs", "record_run", "whose_token", "record_refusal", "factory_history"},
 }
 RESULT: dict[str, Any] = {
     "kind": "deploy-check",
@@ -203,6 +203,11 @@ CALLS: dict[str, dict[str, Any]] = {
     "list_runs": {},
     "record_run": {"item_id": "abcdefgh", "exit_status": 0, "output": []},
     "whose_token": {"token": "not-a-token"},
+    "record_refusal": {
+        "run": "20260101-review-01",
+        "capability": "delete",
+        "reason": "The press is stuck.",
+    },
     "factory_history": {"run": "20260101-assess-01", "since": "2026-01-01T00:00:00+00:00"},
 }
 

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
@@ -64,6 +64,8 @@ from factory_board.kinds import (
     PrApprove,
     PrMerge,
     Prose,
+    RefusedCapability,
+    RefusedTarget,
     ReleaseReason,
     Rendered,
     Repo,
@@ -81,6 +83,7 @@ from factory_board.kinds import (
     Ticket,
     TickStatus,
     TimelineKind,
+    Why,
     WorkResult,
     closes_on_refusal,
     incident_item_key_refusal,
@@ -106,6 +109,7 @@ from factory_board.store import (
     NewRunRecord,
     NewSnapshotIssue,
     Pause,
+    Refusal,
     Reply,
     Resolution,
     RunToken,
@@ -160,7 +164,9 @@ reads each stage's result schema (result_schemas) for the run kits it builds.
 The reconciler reports each open issue of the factory's repos with the state it computed
 (report_issues), for the overview page and a gauge per issue. The tool gateway also
 reads the factory's history (factory_history: claims with their runs' records, and closed
-items) for an assess run that holds a live claim. A tool outside the caller's tier is refused.
+items) for an assess run that holds a live claim, and records each request of a run it refused
+(record_refusal), which the run's claim and its item show under `wanted`. A tool outside the
+caller's tier is refused.
 
 A stage's run signs in with the token its claim returned, and has four tools. my_item reads
 the item the run holds. close_my_item closes it with the stage's result fields: that is the
@@ -378,6 +384,26 @@ def claim_view(claim: Claim) -> dict[str, Any]:
     return out
 
 
+def refusals_view(refusals: Sequence[Refusal]) -> dict[str, Any]:
+    """What the tool gateway refused, as a claim or an item shows it: under `wanted`, and
+    nothing when it refused nothing. A run's own `wanted` is in its result and its record."""
+    if not refusals:
+        return {}
+    return {
+        "wanted": [
+            {
+                "from": "gateway",
+                "run": refusal.run,
+                "capability": refusal.capability,
+                "target": refusal.target,
+                "reason": refusal.reason,
+                "at": _iso(refusal.refused_at),
+            }
+            for refusal in refusals
+        ]
+    }
+
+
 def gateway_run_view(run: GatewayRun) -> dict[str, Any]:
     """A `kubectl` item's run by the gateway, as a tool shows it."""
     out: dict[str, Any] = {
@@ -397,13 +423,17 @@ def gateway_run_view(run: GatewayRun) -> dict[str, Any]:
 
 
 def history_claim_view(entry: HistoryClaim) -> dict[str, Any]:
-    """A claim in the factory's history: the claim, its item's subject, and its run's
-    record (null until the tick reports the run)."""
-    return claim_view(entry.claim) | {
-        "subject": _label(entry.subject),
-        "record": None if entry.record is None else asdict(entry.record),
-        "recorded_at": _iso(entry.recorded_at),
-    }
+    """A claim in the factory's history: the claim, its item's subject, its run's record
+    (null until the tick reports the run), and what the tool gateway refused the run."""
+    return (
+        claim_view(entry.claim)
+        | {
+            "subject": _label(entry.subject),
+            "record": None if entry.record is None else asdict(entry.record),
+            "recorded_at": _iso(entry.recorded_at),
+        }
+        | refusals_view(entry.claim.refusals)
+    )
 
 
 def closed_item_view(item: Item) -> dict[str, Any]:
@@ -517,7 +547,7 @@ def view(
             for reply in replies
         ]
     if claims:
-        out["claims"] = [claim_view(claim) for claim in claims]
+        out["claims"] = [claim_view(claim) | refusals_view(claim.refusals) for claim in claims]
     return out
 
 
@@ -713,7 +743,8 @@ def build_server(
 
     async def get_item(item_id: ItemId) -> dict[str, Any]:
         """One item, open or closed, with the operator's replies on it, and for a stage's
-        item the runs that claimed it."""
+        item the runs that claimed it, each with the requests the tool gateway refused it
+        under `wanted`."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             item = await store.get_item(identity.caller, item_id)
@@ -736,13 +767,18 @@ def build_server(
     ) -> dict[str, Any]:
         """The pipeline's queue, oldest first: every stage's open items (assess, work, review,
         merge, deploy-check, health, digest), deferred ones included, every open pr-approve
-        and pr-merge item, and the operator's open items the caller wrote itself."""
+        and pr-merge item, and the operator's open items the caller wrote itself. An item
+        lists under `wanted` the requests the tool gateway refused its runs, each with its
+        run; what a run itself wanted is in the item's result."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             if closed_since is not None and closed_since.tzinfo is None:
                 raise ToolError("closed_since needs a UTC offset, e.g. 2026-01-31T08:00:00+00:00")
             items = await store.list_pipeline(identity.caller, repo=repo, closed_since=closed_since)
-            return {"items": [view(item) for item in items]}
+            refused = await store.list_refusals(identity.caller, [item.id for item in items])
+            return {
+                "items": [view(item) | refusals_view(refused.get(item.id, ())) for item in items]
+            }
 
         return await call("list_pipeline_items", EVERY_READER, run)
 
@@ -1571,6 +1607,34 @@ def build_server(
 
         return await call("whose_token", GATEWAY, go)
 
+    async def record_refusal(
+        run: Annotated[RunId, Field(description="the run whose request was refused")],
+        capability: Annotated[
+            RefusedCapability,
+            Field(description="what it asked for, by the gateway's name: rollout-restart"),
+        ],
+        reason: Annotated[Why, Field(description="the reason the run gave, in one line")],
+        target: Annotated[
+            RefusedTarget | None,
+            Field(description="what the request was on, in one line, when it named something"),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Record a request of a run that you refused. The board keeps it against the run and
+        shows it under `wanted`, as from the gateway, on the run's claim and its item; the
+        run's result and its record do not change. A run that was never claimed is refused.
+        At most 20 are kept for a run: past that nothing is stored, and the status is
+        `full` instead of `recorded`. Nothing edits or deletes one."""
+
+        async def go(identity: Identity) -> dict[str, Any]:
+            kept = await store.record_refusal(identity.caller, run, capability, target, reason)
+            if kept:
+                log.info("[BOARD] verb=refusal run=%s actor=%s", run, identity.caller.identity)
+            return {"status": "recorded" if kept else "full", "run": run}
+
+        return await call("record_refusal", GATEWAY, go)
+
+    record_refusal.__doc__ = f"{record_refusal.__doc__}\n\n{CONTENT_RULE}"
+
     # ---- the pause flag ----
 
     async def pause(reason: PauseReason) -> dict[str, Any]:
@@ -1832,7 +1896,8 @@ def build_server(
         ] = None,
     ) -> dict[str, Any]:
         """The factory's history over a window, read-only, newest first: the claims made in
-        it, each with its run's record (null until the tick reports the run), and the items
+        it, each with its run's record (null until the tick reports the run) and, under
+        `wanted`, the requests the tool gateway refused the run, and the items
         closed in it, with their result and who closed them. Capped: `claims_more` and
         `items_more` say that older ones were left out, so narrow the window or the filters.
         `repo`, `issue` and `pr` narrow both lists (an item is about an issue when it is its
@@ -2388,6 +2453,7 @@ def build_server(
         (list_runs, write),
         (record_run, final),
         (whose_token, read_only),
+        (record_refusal, write),
         (answer, final),
         (reply, final),
         (reject, final),

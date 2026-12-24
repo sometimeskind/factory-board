@@ -142,6 +142,11 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   updates a row, and none has a grant on `received_at`, which the database writes. The
   operator's tier reads both, for the page, and the process tier, for the metrics; the agent
   tier has no grant on either ([The issue snapshot](#the-issue-snapshot)).
+- What the tool gateway refused a run (`migrations/0041_gateway_refusals.sql`) has a table of
+  its own, `gateway_refusals`. Every tier reads it and none has a grant to write it:
+  `record_gateway_refusal`, a `SECURITY DEFINER` function, inserts a row for
+  `process:gateway` alone, and nothing changes or deletes one
+  ([What the gateway refused](#what-the-gateway-refused)).
 - `closed_by` (`migrations/0026_run_records_widened_and_history_gate.sql`) says who closed an
   item: a trigger writes `board.actor` into it on the close, the board's own closes (a
   cascade, a stale claim) included, and no tier has a grant on it. It is null on an item
@@ -331,7 +336,7 @@ hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `report_issues`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `result_schemas`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `write_work_item`; a plan run also `my_issue_items` |
-| Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)), `whose_token` ([A run's gateway token](#a-runs-gateway-token)), `factory_history` ([The factory's history](#the-factorys-history)) |
+| Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)), `whose_token` ([A run's gateway token](#a-runs-gateway-token)), `record_refusal` ([What the gateway refused](#what-the-gateway-refused)), `factory_history` ([The factory's history](#the-factorys-history)) |
 
 The operator and a session also have `list_pipeline_items` and `list_assessments`: the
 pipeline's queue can be read by every caller but the nightly, a run and the
@@ -533,6 +538,36 @@ of its own for that: its board token never leaves for another service.
 - In the database `gateway_token_run` is for the process tier and checks that the actor is
   `process:gateway`; it runs as the owner. Neither tool logs a token.
 
+### What the gateway refused
+
+A run's request that the tool gateway refused is kept against that run, so refusals can be
+counted (homelab#4451, chunk 1 of homelab#4421; `migrations/0041_gateway_refusals.sql`).
+Nothing calls the tool yet: the gateway's side is a later chunk.
+
+- **`record_refusal(run, capability, reason, target)`** (the gateway) records one:
+
+  | Field | Holds |
+  |---|---|
+  | `run` | The run that asked. One that was never claimed is refused; one whose claim has ended is not |
+  | `capability` | What it asked for, by the gateway's own name: a lower-case letter, then up to 39 lower-case letters, digits, `-` or `_` (`delete`, `rollout-restart`). It is not a `Capability` of a result's `wanted`: the board does not know the gateway's actions |
+  | `reason` | The reason the run gave: one line, at most 300 characters |
+  | `target` | Optional: what the request was on, one line of at most 200 characters |
+
+  An unknown field, or a text past its bound, is refused and nothing is stored. The answer's
+  `status` is `recorded`, or `full` when the run has 20 already: then nothing is stored.
+- **Where it shows**: under `wanted`, each entry with `from` (`gateway`), `run`, `capability`,
+  `target` (null when there was none), `reason` and `at`, oldest first. The key is absent
+  when there is none.
+  - On the run's claim, in `get_item` (and a run's own `my_item`).
+  - On the item in `list_pipeline_items`, open or closed, for all its runs, the earlier
+    claim's first.
+  - On the claim in `factory_history`, whether or not the run has a record yet.
+- **Apart from the run's own word.** What a run says it wanted stays in its result
+  (`result.wanted`, [A run's tools](#a-runs-tools)) and its record (`record.wanted`). A
+  refusal changes neither.
+- No other caller can write one, and no tool edits or deletes one. Each logs a
+  `[BOARD] verb=refusal` line with the run and the caller, and no text.
+
 ### What the tick reports
 
 Two things only the tick on pilot knows reach the board for the overview page (homelab#3672,
@@ -632,7 +667,8 @@ The tool gateway (`process:gateway`) serves the factory's history to assess runs
 
 - **`factory_history(run, since, until, repo, issue, pr, stage, kind)`** answers, newest first,
   the claims made in the window, each with its run's record (null until the tick reports the
-  run), its item's stage and subject; and the items closed in the window, each with its kind,
+  run), its item's stage and subject, and what the gateway refused the run, under `wanted`
+  ([What the gateway refused](#what-the-gateway-refused)); and the items closed in the window, each with its kind,
   subject, resolution, result (a stage's result, an answer, or the cause of a superseded
   close), who closed it (`closed_by`) and when.
 - The window is `since` up to `until` (now when left out), at most 30 days. Each list holds at
@@ -731,7 +767,8 @@ check the caller; no tier may write the claim columns or the counters.
   (its second option, the operator's own text, a reject, a reply) closes the item as
   superseded; `answer` names it under `also_closed`.
 - `get_item` shows a stage item's `claims`: each run, its seat and the seat's type, when it
-  claimed, and how the claim ended (`closed`, `released` with its reason, `expired`).
+  claimed, how the claim ended (`closed`, `released` with its reason, `expired`), and what
+  the tool gateway refused the run ([What the gateway refused](#what-the-gateway-refused)).
 
 ### A run's tools
 
