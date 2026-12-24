@@ -10,6 +10,7 @@
 <main>
 <h1>Factory board</h1>
 <p>Signed in as <strong>{{ username }}</strong>.</p>
+<nav><a href="#board">Board</a>, <a href="#issues">Issues</a>, <a href="#factory">Factory</a></nav>
 
 <section id="board">
 <h2>Board</h2>
@@ -85,6 +86,93 @@
 {% endif %}
 {% else %}
 <p>No issue snapshot yet: the reconciler has not reported one.</p>
+{% endif %}
+</section>
+
+{% set factory = overview.factory %}
+{% set tick = factory.tick %}
+<section id="factory">
+<h2>Factory</h2>
+<p>Read from the board's claims, items and run records: {{ when(overview.read_at) }}.</p>
+{% if tick %}
+<p>Progress, usage and gate from the tick's last pass: {{ when(tick.at) }}.</p>
+{% if tick.action is none %}
+<p>That pass's status can't be read any more, so its progress and usage are not shown.</p>
+{% endif %}
+{% else %}
+<p>No tick status yet: the tick has not reported a pass.</p>
+{% endif %}
+{% if factory.pause %}
+<p><strong>[paused]</strong> since {{ when(factory.pause.paused_at) }} by {{ factory.pause.paused_by }}: {{ factory.pause.reason }}</p>
+{% else %}
+<p>Not paused.</p>
+{% endif %}
+
+<h3>Seats</h3>
+{% if factory.seats %}
+<ul>
+{% for seat in factory.seats %}
+<li><strong>{{ seat.seat or "no seat" }}</strong>: {{ seat.stage }} {{ seat.item_id }}{% if seat.urgent %} <strong>[urgent]</strong>{% endif %}{% if seat.ran_out %} <strong>[ran out]</strong>{% endif %}, {% if seat.about.url %}<a href="{{ seat.about.url }}">{{ seat.about.label }}</a>{% else %}{{ seat.about.label }}{% endif %}, {{ seat.minutes }} of {{ seat.cap_minutes }} min
+{% if seat.progress %}
+<p>{{ seat.progress.turns }} turn{% if seat.progress.turns != 1 %}s{% endif %}; tool calls: {{ seat.progress.tools or "none" }}{% if seat.progress.last_event_at %}; last activity {{ when(seat.progress.last_event_at) }}{% endif %}</p>
+{% else %}
+<p>No progress reported yet.</p>
+{% endif %}
+</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>No run is going.</p>
+{% endif %}
+
+<h3>Usage windows</h3>
+{% if tick and tick.windows %}
+<ul>
+{% for window in tick.windows %}
+<li>{{ window.name }}: <strong>{{ "%g" | format(window.points) }}</strong> points{% if window.resets_at %}, resets {{ when(window.resets_at) }}{% endif %}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>No usage reading.</p>
+{% endif %}
+
+<h3>Queue and gates</h3>
+{% if tick %}
+<p>{% if tick.action is not none %}Last action: <strong>{{ tick.action }}</strong>{% if tick.item_id %} {{ tick.item_id }}{% endif %}. {% endif %}{% if tick.gate %}Gate: <strong>{{ tick.gate }}</strong>{% else %}No gate{% endif %}, since {{ when(tick.gate_since) }}.</p>
+{% else %}
+<p>No gate reported.</p>
+{% endif %}
+{% if factory.ready %}
+<ul>
+{% for ready in factory.ready %}
+<li>{{ ready.stage }}: <strong>{{ ready.count }}</strong> ready{% if ready.urgent %}, {{ ready.urgent }} urgent{% endif %}, the oldest written {{ when(ready.oldest) }}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>The queue is empty.</p>
+{% endif %}
+
+<h3>Waiting on the operator, in numbers</h3>
+<p><strong>{{ factory.waiting.now }}</strong> can be done now{% if factory.waiting.oldest %}, the oldest written {{ when(factory.waiting.oldest) }}{% endif %}. Of {{ factory.waiting.open }} open: {{ factory.waiting.urgent }} urgent, {{ factory.waiting.deferred }} deferred, {{ factory.waiting.waiting }} waiting on another item.</p>
+
+<h3>Throughput and cost</h3>
+{% if factory.counted_since %}
+<p>Counts the runs recorded since {{ when(factory.counted_since) }}; earlier runs have no record. Points are how far the weekly window rose while a run went, so runs side by side count the same points twice.</p>
+{% for period in factory.periods %}
+<h4>{{ period.name }}</h4>
+{% if period.stages %}
+<ul>
+{% for spent in (period.total,) + period.stages %}
+<li><strong>{{ spent.stage }}</strong>: {{ spent.runs }} run{% if spent.runs != 1 %}s{% endif %} ({{ spent.outcomes }}), {{ "%.0f" | format(spent.minutes) }} min, ${{ "%.2f" | format(spent.cost_usd) }}{% if spent.uncosted %} ({{ spent.uncosted }} without a cost){% endif %}, {{ "%.1f" | format(spent.w7_points) }} points</li>
+{% endfor %}
+</ul>
+<p>Models: {{ period.models }}</p>
+{% else %}
+<p>No run recorded.</p>
+{% endif %}
+{% endfor %}
+{% else %}
+<p>No run record yet: the tick has not reported a run.</p>
 {% endif %}
 </section>
 </main>
