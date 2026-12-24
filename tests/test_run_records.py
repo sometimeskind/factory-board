@@ -24,7 +24,7 @@ from factory_board.store import Caller, NewRunRecord, RecordConflict, Store, Tie
 
 board = test_server.board
 
-AS_HISTORY_GATE = Identity(Caller(Tier.PROCESS, "process:history-gate"), operator_typed=False)
+AS_GATEWAY = Identity(Caller(Tier.PROCESS, "process:gateway"), operator_typed=False)
 DISPATCHER = AS_DISPATCHER.caller
 ASKER = "20260101-assess-01"
 RECORDED = "20260101-review-01"
@@ -103,7 +103,7 @@ async def test_factory_history_returns_each_claim_with_its_record(board: Board) 
     await review(board, UNRECORDED, 203)
     await board.call(AS_DISPATCHER, "report_run", record=WIDE)
     since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
-    history = await board.call(AS_HISTORY_GATE, "factory_history", run=ASKER, since=since)
+    history = await board.call(AS_GATEWAY, "factory_history", run=ASKER, since=since)
     claims = {entry["run"]: entry for entry in history["claims"]}
     assert set(claims) == {ASKER, RECORDED, UNRECORDED}
     record = claims[RECORDED]["record"]

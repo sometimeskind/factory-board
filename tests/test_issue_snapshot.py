@@ -39,7 +39,6 @@ AS_NIGHTLY = Identity(NIGHTLY, operator_typed=False)
 AS_RECONCILER = Identity(RECONCILER, operator_typed=False)
 AS_DISPATCHER = Identity(DISPATCHER, operator_typed=False)
 AS_GATEWAY = Identity(Caller(Tier.PROCESS, "process:gateway"), operator_typed=False)
-AS_HISTORY_GATE = Identity(Caller(Tier.PROCESS, "process:history-gate"), operator_typed=False)
 AS_RUN = Identity(RUN, operator_typed=False, run=RunToken("20260101-work-01", "abcdefgh", "work"))
 # Everyone but the reconciler, through the tool and through the store.
 REFUSED = [
@@ -49,7 +48,6 @@ REFUSED = [
     AS_DISPATCHER,
     AS_RUN,
     AS_GATEWAY,
-    AS_HISTORY_GATE,
 ]
 REFUSED_CALLERS = [OPERATOR, SESSION, RUN, NIGHTLY, DISPATCHER]
 METRICS = Caller(Tier.PROCESS, "process:metrics")

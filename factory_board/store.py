@@ -76,9 +76,9 @@ MAX_TAKE_RUNS = 50
 # How many items one item may wait on.
 MAX_AFTER = 10
 
-# The one caller of the factory's history (homelab#3677): the board gate that serves it to
-# assess runs.
-HISTORY_GATE = "process:history-gate"
+# The one caller of the factory's history (homelab#3677): the tool gateway, which serves it
+# to assess runs under the identity their gateway token proves (homelab#3540).
+HISTORY_READER = "process:gateway"
 # The longest window the history is read over, and how many claims and how many closed
 # items one read returns at most: the newest.
 MAX_HISTORY_DAYS = 30
@@ -2077,13 +2077,13 @@ class Store:
         """The claims made in the window, each with its run's record, and the items closed in
         it, with who closed them; newest first, at most `limit` of each. Read-only.
 
-        For `process:history-gate` only (NotPermitted for any other caller), and only for a
+        For `process:gateway` only (NotPermitted for any other caller), and only for a
         `run` that holds a live assess claim (NoLiveAssessClaim): a claim that has not ended
         or run out, on an open assess item the run holds. Raises InvalidItem for a window that
         is empty, longer than MAX_HISTORY_DAYS or has no UTC offset, and for an issue or a PR
         with no repo."""
-        if caller.identity != HISTORY_GATE:
-            raise NotPermitted(f"the factory's history is read by {HISTORY_GATE} only")
+        if caller.identity != HISTORY_READER:
+            raise NotPermitted(f"the factory's history is read by {HISTORY_READER} only")
         if query.since.tzinfo is None or query.until.tzinfo is None:
             raise InvalidItem("since and until need a UTC offset")
         if query.until <= query.since:

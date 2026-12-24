@@ -1,6 +1,6 @@
 """Who is calling, and at which tier.
 
-Eight ways in, and the tier belongs to the token:
+Seven ways in, and the tier belongs to the token:
 
 - **The operator** signs in through FastMCP's OIDCProxy in front of Pocket ID (claude.ai).
   A user in the operator group is `human:<username>` at the operator tier.
@@ -11,11 +11,9 @@ Eight ways in, and the tier belongs to the token:
 - **The reconciler token** is `process:reconciler` at the process tier.
 - **The dispatcher token** is `process:dispatcher` at the process tier.
 - **The gateway token** is `process:gateway` at the process tier: the tool gateway, which
-  takes the `kubectl` items the operator ran and records how each ended (homelab#3241).
-- **The history gate's token** is `process:history-gate` at the process tier: the board
-  gate that serves the factory's history to assess runs, and calls `factory_history` and
-  no other tool (homelab#3677). The five processes share a tier and not their tools: the
-  server tells them apart by identity.
+  takes the `kubectl` items the operator ran and records how each ended (homelab#3241), and
+  serves the factory's history to assess runs (homelab#3540). The four processes share a
+  tier and not their tools: the server tells them apart by identity.
 
 - **A run's token**, which the board mints at a claim and returns once, is `run:<id>` at
   the agent tier, with the item it holds and its stage. The board keeps only its SHA-256,
@@ -60,7 +58,6 @@ NIGHTLY = "nightly"
 RECONCILER = "reconciler"
 DISPATCHER = "dispatcher"
 GATEWAY = "gateway"
-HISTORY_GATE = "history-gate"
 # The client name of a run's token: no configured token's, since a run's is minted.
 RUN = "run"
 # The refused-token counter's label for an empty bearer token: no token has this name.
@@ -76,8 +73,6 @@ RECONCILER_IDENTITY = "process:reconciler"
 DISPATCHER_IDENTITY = "process:dispatcher"
 # The identity migrations/0021_item_runs.sql names.
 GATEWAY_IDENTITY = "process:gateway"
-# The only caller of `factory_history`, as factory_board/store.py's HISTORY_GATE names it.
-HISTORY_GATE_IDENTITY = "process:history-gate"
 # The identity migrations/0019_alert_hook.sql names. Its token is the hook's alone
 # (factory_board/hook.py): on the MCP it is an unknown token.
 ALERTMANAGER_IDENTITY = "process:alertmanager"
@@ -98,7 +93,7 @@ class Identity:
 
 
 class StaticTokens(TokenVerifier):
-    """The session, nightly, reconciler, dispatcher, gateway and history gate tokens, and with
+    """The session, nightly, reconciler, dispatcher and gateway tokens, and with
     `run_for_token` the runs' tokens, on the private route only."""
 
     def __init__(
@@ -133,8 +128,8 @@ class StaticTokens(TokenVerifier):
         return request.headers.getlist(self._route_header) == ["private"]
 
     def accepts(self, token: str) -> str | None:
-        """The token's name (`session`, `nightly`, `reconciler`, `dispatcher`, `gateway` or
-        `history-gate`), or None when it is not accepted."""
+        """The token's name (`session`, `nightly`, `reconciler`, `dispatcher` or
+        `gateway`), or None when it is not accepted."""
         name = self._named(token)
         if name is None:
             return None
@@ -232,7 +227,6 @@ def build_auth(
             (RECONCILER, settings.reconciler_token_sha256),
             (DISPATCHER, settings.dispatcher_token_sha256),
             (GATEWAY, settings.gateway_token_sha256),
-            (HISTORY_GATE, settings.history_gate_token_sha256),
         )
         if sha256 is not None
     }
@@ -277,8 +271,6 @@ def identity_resolver(
                 return Identity(Caller(Tier.PROCESS, DISPATCHER_IDENTITY), operator_typed=False)
             if name == GATEWAY:
                 return Identity(Caller(Tier.PROCESS, GATEWAY_IDENTITY), operator_typed=False)
-            if name == HISTORY_GATE:
-                return Identity(Caller(Tier.PROCESS, HISTORY_GATE_IDENTITY), operator_typed=False)
             run = await static.run_of(token.token)
             if run is not None:
                 return Identity(Caller(Tier.AGENT, f"run:{run.run}"), operator_typed=False, run=run)
