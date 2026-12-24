@@ -7,6 +7,7 @@ import asyncio
 import logging
 import sys
 from collections.abc import Sequence
+from functools import partial
 
 from factory_board.config import ConfigError, ServerSettings, Settings
 from factory_board.migrate import MigrationError, apply_migrations
@@ -36,7 +37,7 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
     import uvicorn
     from prometheus_client import start_http_server
 
-    from factory_board import metrics
+    from factory_board import metrics, overview
     from factory_board.auth import build_auth, identity_resolver, postgres_store
     from factory_board.hook import build_app
     from factory_board.matrix import client_for
@@ -74,7 +75,7 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
                 revision=settings.revision,
             )
             # The overview page, beside the MCP: 404 until FACTORY_BOARD_SESSION_KEY is set.
-            add_pages(mcp, settings)
+            add_pages(mcp, settings, partial(overview.read, store))
             # A plain socket on "::" also accepts IPv4.
             start_http_server(settings.metrics_port, addr="::")
             background = [asyncio.create_task(refresh(store))]

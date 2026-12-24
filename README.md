@@ -11,7 +11,8 @@ It is built for one homelab's pipeline and is not a general to-do service.
 Live in the homelab's cluster (homelab `kubernetes/factory-board/`): the operator uses it
 through the claude.ai connector, the homelab's sessions and nightly write items for the
 operator, and the factory's tick reconciles, dispatches and closes runs through it. The
-overview page is a placeholder ([The overview page](#the-overview-page), homelab#3090).
+overview page shows the board and the issues; its factory panel is not built yet ([The
+overview page](#the-overview-page), homelab#3090).
 
 ## Items
 
@@ -55,6 +56,7 @@ renders each one's command and picks its machine, except where the writer picks:
 | `factory_board/store.py` | The store: items, their edges and replies, read and written as the caller's tier |
 | `factory_board/hook.py` | The Alertmanager hook, on a port of its own ([The Alertmanager hook](#the-alertmanager-hook)) |
 | `factory_board/web.py`, `factory_board/templates/` | The overview page and its browser sign-in ([The overview page](#the-overview-page)) |
+| `factory_board/overview.py` | What the overview page shows, read from the store ([What the page shows](#what-the-page-shows)) |
 | `factory_board/matrix.py` | A Matrix client that acts as the bot `@factory` ([Matrix](#matrix)) |
 | `factory_board/rooms.py` | The sender of the incident rooms' outbox ([Matrix](#matrix)) |
 | `migrations/` | Numbered SQL migrations, shipped in the image ([rules](migrations/README.md)) |
@@ -227,7 +229,8 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 ## The overview page
 
 A page for the operator's browser, beside the MCP on the same port (`factory_board/web.py`).
-For now it is a placeholder: it shows the signed-in username and nothing from the board.
+It shows a signed-in member of the operator group what waits on them, what the stages will
+take next and where every open issue stands ([What the page shows](#what-the-page-shows)).
 
 **The page paths**, all under `/board`:
 
@@ -282,7 +285,28 @@ page has no verb.
 
 **Every page response** carries a `Content-Security-Policy` that allows no script at all
 (`default-src 'none'; script-src 'none'`, no `unsafe-inline`), `Cache-Control: no-store` and
-`Referrer-Policy: no-referrer`. The username on the page is escaped by Jinja2.
+`Referrer-Policy: no-referrer`. The policy allows no style either, so the page is plain HTML.
+
+### What the page shows
+
+`factory_board/overview.py` reads the store for each request, as `human:<username>` at the
+operator's tier, and only for a signed-in member on the private route. It reads the board's
+own database and nothing else: not Prometheus, not GitHub.
+
+| Panel | Shows | From | Its age |
+|---|---|---|---|
+| Board, waiting on the operator | The operator's open items, deferred ones included: what can be done now (urgent first, then the oldest), then what waits on another item, then what is deferred. Each has its kind, ID, subject and summary, its command and where to run it as `get_item` renders them, and a decision its options. Urgent, deferred and waiting ones are marked | `list_open` | The time of the request |
+| Board, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The same |
+| Issues | Every open issue in the reconciler's snapshot, oldest first, with its state and the state's reason, and a parent's open sub-issues under it | `issue_snapshot` ([The issue snapshot](#the-issue-snapshot)) | When each repo's snapshot was received |
+
+- **Times** are in UTC, each with how long ago or ahead it is.
+- **Read-only.** The page has no form and asks for no change. A claim that ran out is
+  counted by the dispatcher's `list_claimable`, not by the page.
+- **Escaping.** Jinja2 escapes every value. Text an agent wrote (a summary, a command, an
+  option, an issue's title) is shown as it is written, with no Markdown.
+- **An item whose fields no longer fit its kind** is listed with a line that says so, without
+  its command. An empty list says that it is empty.
+- **When the database can't be read**, the answer is 503, with the reason in the log only.
 
 ## Tools
 
