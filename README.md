@@ -197,7 +197,6 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 | The reconciler | The reconciler token | `process:reconciler` | `board_process` |
 | The dispatcher | The dispatcher token | `process:dispatcher` | `board_process` |
 | The tool gateway | The gateway token | `process:gateway` | `board_process` |
-| The history gate | The history gate token | `process:history-gate` | `board_process` |
 | A stage's run | The token its claim returned, once | `run:<id>` | `board_agent` |
 | Alertmanager | The Alertmanager token, on the hook's port only | `process:alertmanager` | `board_process` |
 
@@ -212,8 +211,7 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
   [What a run's result may hold](#what-a-runs-result-may-hold)).
 - The reconciler's token also reports the open issues of the factory's repos with the state it
   computed for each: `report_issues` ([The issue snapshot](#the-issue-snapshot)).
-- The history gate's token is the board gate's, which serves the factory's history to assess
-  runs: it has `factory_history` and no other tool
+- The gateway's token also reads the factory's history, for assess runs only: `factory_history`
   ([The factory's history](#the-factorys-history)).
 - A run's token is not configured: the board mints it at the claim and keeps its SHA-256.
   It is looked up in the database (`run_of_token`) at the HTTP layer and again on every
@@ -322,12 +320,11 @@ hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `report_issues`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `result_schemas`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `write_work_item`; a plan run also `my_issue_items` |
-| Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)), `whose_token` ([A run's gateway token](#a-runs-gateway-token)) |
-| History gate | `factory_history` ([The factory's history](#the-factorys-history)) |
+| Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)), `whose_token` ([A run's gateway token](#a-runs-gateway-token)), `factory_history` ([The factory's history](#the-factorys-history)) |
 
 The operator and a session also have `list_pipeline_items` and `list_assessments`: the
-pipeline's queue can be read by every caller but the nightly, a run, the gateway and the
-history gate. The five processes share a tier and are told apart by identity; so do a
+pipeline's queue can be read by every caller but the nightly, a run and the
+gateway. The four processes share a tier and are told apart by identity; so do a
 session and a run.
 The reconciler also has `list_items`, for its orphaned sweep: an issue with an open item of
 the operator's is not orphaned.
@@ -554,7 +551,7 @@ hold counts and names only: no text from a run's stream.
   migration's CHECKs hold the same patterns and bounds.
 - The store reads them for the page: `tick_status` (the snapshot with `gate_since` and
   `received_at`) and `run_records(since, until)`, each record with its claim's item, stage
-  and seat. The one tool that reads the records is the history gate's `factory_history`
+  and seat. The one tool that reads the records is the gateway's `factory_history`
   ([The factory's history](#the-factorys-history)). Runs before the migration are not
   backfilled.
 - The metrics export the stored snapshot as gauges (homelab#4144), so a session that has no
@@ -616,8 +613,9 @@ board stores what the reconciler computes (homelab#4122, `migrations/0033_issue_
 
 ### The factory's history
 
-The history gate (`process:history-gate`) serves the factory's history to assess runs through
-the board gate (homelab#3677, a part of homelab#3540). It has one tool, read-only:
+The tool gateway (`process:gateway`) serves the factory's history to assess runs
+(homelab#3677, homelab#3540). It takes the run from the gateway token the run signed in with
+([A run's gateway token](#a-runs-gateway-token)), and reads the board with one tool, read-only:
 
 - **`factory_history(run, since, until, repo, issue, pr, stage, kind)`** answers, newest first,
   the claims made in the window, each with its run's record (null until the tick reports the
@@ -630,7 +628,7 @@ the board gate (homelab#3677, a part of homelab#3540). It has one tool, read-onl
   about an issue when the issue is its subject, its ticket, or one a deploy-check lists; about
   a PR when the PR is its subject. `stage` narrows the claims to that stage's runs, `kind` the
   closed items to that kind.
-- The board refuses it to every caller but `process:history-gate` (the server, and the store
+- The board refuses it to every caller but `process:gateway` (the server, and the store
   again), and to that caller when `run` holds no live assess claim: a claim that has not ended
   or run out, on the open `assess` item the run holds. An assess run never calls it with its
   own token. Each read logs a `[BOARD] verb=history` line with the run and the caller.
@@ -1255,7 +1253,6 @@ wake assess.
 | `FACTORY_BOARD_RECONCILER_TOKEN_SHA256` | The SHA-256 of the reconciler's token. Unset, that token is off |
 | `FACTORY_BOARD_DISPATCHER_TOKEN_SHA256` | The SHA-256 of the dispatcher's token. Unset, that token is off |
 | `FACTORY_BOARD_GATEWAY_TOKEN_SHA256` | The SHA-256 of the tool gateway's token. Unset, that token is off and no run is taken |
-| `FACTORY_BOARD_HISTORY_GATE_TOKEN_SHA256` | The SHA-256 of the history gate's token. Unset, that token is off and nothing reads the factory's history |
 | `FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256` | The SHA-256 of Alertmanager's token, for the hook only. Unset, the hook refuses every request. The seven hashes must differ, and none may be the hash of an empty token |
 | `FACTORY_BOARD_ALERT_STAGE` | The stage an alert-born item goes to: `assess` (the default) or `incident` ([The incident stage](#the-incident-stage)). Anything else is refused at start-up |
 | `FACTORY_BOARD_REVISION` | The full commit SHA the image was built from, which `result_schemas` reports. The Dockerfile sets it from the build argument `FACTORY_BOARD_REVISION`; empty or unset, the board reports none. Anything but 40 lower-case hex characters is refused at start-up |
