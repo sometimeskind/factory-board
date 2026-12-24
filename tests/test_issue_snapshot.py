@@ -482,6 +482,18 @@ async def test_the_gauge_carries_one_series_per_issue_and_the_snapshot_s_age(
     assert age(REPO) is not None
 
 
+async def test_an_issue_that_waits_for_a_date_is_stored_and_in_the_gauge(
+    board: Board, store: Store
+) -> None:
+    # homelab#3538: the reconciler's state for an issue whose next assess is deferred to a date.
+    waits = entry(101, state="waiting") | {"reason": "assess again on 2026-12-11"}
+    await board.report([REPO], [waits, entry(102)])
+    first = (await store.issue_snapshot(OPERATOR)).issues[0]
+    assert (first.state, first.reason) == ("waiting", "assess again on 2026-12-11")
+    metrics.show(await store.stats(METRICS))
+    assert state_series() == {(REPO, "101", "waiting", 1), (REPO, "102", "queue", 1)}
+
+
 async def test_the_age_grows_while_no_report_comes(
     board: Board, store: Store, owner: psycopg.Connection
 ) -> None:

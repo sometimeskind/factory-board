@@ -600,7 +600,8 @@ board stores what the reconciler computes (homelab#4122, `migrations/0033_issue_
 - **Each issue**: its `repo` and `number`, its `title` (at most 256 characters, one line),
   `created_at` (when it was opened, with its UTC offset), its `state` (`parked`, `operator`,
   `blocked`, `review`, `someone-else`, `queue`, as homelab's `scripts/backlog-queue.py` has
-  them, or `pipeline` while a stage's item is open on it), the state's `reason` (a short
+  them, `pipeline` while a stage's item is open on it, or `waiting` while its next assess is
+  deferred to a date, homelab#3538), the state's `reason` (a short
   phrase, at most 200 characters), its `labels` (at most 20, each once and of at most 50
   characters) and its `parent`'s number in the same repo, when it has one.
 - Every field is typed and bounded: an unknown field, a state outside the list, a string past
