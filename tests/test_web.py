@@ -1,7 +1,8 @@
 """The overview page's browser sign-in, against a stub Pocket ID over HTTP: the code flow
-with PKCE, the ID token's check, the session cookie, and the page paths' gate.
+with PKCE, the ID token's check, the session cookie, and the page paths' gate. And what the
+page shows a signed-in member, from a seeded store.
 
-Every key, token, name and URL here is invented.
+Every key, token, name, repo, item and URL here is invented.
 """
 
 from __future__ import annotations
@@ -16,20 +17,36 @@ import time
 from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 from urllib.parse import parse_qs, urlencode
 
 import httpx
 import jwt
+import psycopg
 import pytest
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastmcp import FastMCP
+from helpers import OPERATOR, RECONCILER, REPO, SESSION, SHA_A, issue, manual, pr, stage
 from key_value.aio.stores.memory import MemoryStore
 
+from factory_board import overview
 from factory_board.auth import build_auth
 from factory_board.config import ServerSettings
+from factory_board.overview import Overview
+from factory_board.store import (
+    Caller,
+    IssueSnapshot,
+    Item,
+    NewItem,
+    NewSnapshotIssue,
+    Resolution,
+    Store,
+    Tier,
+)
 from factory_board.web import (
     CALLBACK,
     LOGIN,
@@ -38,6 +55,7 @@ from factory_board.web import (
     PATHS,
     SESSION_COOKIE,
     SESSION_SECONDS,
+    Reader,
     Signer,
     add_pages,
     render_page,
@@ -273,9 +291,22 @@ class Clock:
         return self.now
 
 
+def nothing(now: datetime) -> Overview:
+    """The page's data on an empty board."""
+    return Overview(read_at=now, operator=(), queue=(), issues=IssueSnapshot((), ()))
+
+
+async def read_nothing(caller: Caller, now: datetime) -> Overview:
+    return nothing(now)
+
+
 @asynccontextmanager
 async def served(
-    settings: ServerSettings, clock: Callable[[], float] = time.time, *, proxy: bool = False
+    settings: ServerSettings,
+    clock: Callable[[], float] = time.time,
+    *,
+    proxy: bool = False,
+    read: Reader = read_nothing,
 ) -> AsyncGenerator[httpx.AsyncClient]:
     """The pages on a FastMCP app, over ASGI; with `proxy`, beside the real login proxy."""
     if proxy:
@@ -283,7 +314,7 @@ async def served(
         mcp = FastMCP("test", auth=auth)
     else:
         mcp = FastMCP("test")
-    add_pages(mcp, settings, clock)
+    add_pages(mcp, settings, read, clock)
     asgi = mcp.http_app()
     async with (
         asgi.router.lifespan_context(asgi),
@@ -718,7 +749,335 @@ async def test_the_pages_work_beside_the_login_proxy(
 # --- The page ---------------------------------------------------------------------------
 
 
+HOSTILE = "<script>alert(1)</script>"
+ESCAPED = "&lt;script&gt;alert(1)&lt;/script&gt;"
+
+
 def test_the_page_escapes_the_username() -> None:
-    page = render_page('<script>alert("x")</script>')
+    page = render_page('<script>alert("x")</script>', nothing(datetime.now(UTC)))
     assert "<script>" not in page
     assert "&lt;script&gt;" in page
+
+
+def signed_in() -> dict[str, str]:
+    """The cookie of a member whose session is good now."""
+    session = {"username": "olive", "exp": int(time.time()) + SESSION_SECONDS}
+    return {SESSION_COOKIE: Signer(SESSION_KEY).sign("session", session)}
+
+
+async def page_of(settings: ServerSettings, store: Store) -> str:
+    """The page as a signed-in member gets it from this store."""
+    async with served(settings, read=partial(overview.read, store)) as client:
+        response = await get(client, PAGE, PRIVATE, signed_in())
+    assert response.status_code == 200, response.text
+    assert_secured(response)
+    # It reads only, and holds no script, whatever the store holds.
+    assert "<form" not in response.text
+    assert "<script" not in response.text
+    return response.text
+
+
+def for_operator(number: int, fields: dict[str, Any], **change: Any) -> NewItem:
+    """An operator's item on a made-up issue, with fields that fit its kind."""
+    new = NewItem(
+        assignee="operator",
+        kind=fields["kind"],
+        subject=issue(number),
+        fields=fields,
+        machine=fields.get("machine"),
+        claimed_by=OPERATOR.identity,
+    )
+    return replace(new, **change)
+
+
+def step(number: int, command: str = "make widgets", **change: Any) -> NewItem:
+    fields = {
+        "kind": "manual",
+        "summary": f"Restock the widgets of {number}",
+        "command": command,
+        "machine": "workstation",
+    }
+    return for_operator(number, fields, **change)
+
+
+def choice(number: int, *options: str, **change: Any) -> NewItem:
+    fields = {"kind": "decision", "summary": "The press runs hot", "options": list(options)}
+    return for_operator(number, fields, **change)
+
+
+async def written(store: Store, caller: Caller, new: NewItem) -> Item:
+    return (await store.create_item(caller, new)).item
+
+
+def shown(page: str) -> list[str]:
+    """The IDs of the items on the page, in its order."""
+    return [part.split('"', 1)[0] for part in page.split('id="item-')[1:]]
+
+
+def entry_of(page: str, item: Item) -> str:
+    """The part of the page about one item."""
+    _, _, rest = page.partition(f'id="item-{item.id}"')
+    assert rest, f"{item.id} is not on the page"
+    return rest.split('id="item-', 1)[0].split("<h3>", 1)[0].split("</section>", 1)[0]
+
+
+async def test_the_board_panel_shows_the_operator_s_items_marked(
+    settings: ServerSettings, store: Store
+) -> None:
+    ahead = datetime.now(UTC) + timedelta(days=2, hours=1)
+    plain = await written(store, SESSION, step(101))
+    later = await written(store, SESSION, step(102, not_before=ahead))
+    waiting = await written(store, SESSION, step(103, after=(plain.id,)))
+    merge = await written(
+        store,
+        RECONCILER,
+        NewItem(
+            assignee="operator",
+            kind="pr-merge",
+            subject=pr(202),
+            fields={
+                "kind": "pr-merge",
+                "summary": "Touches the widget press",
+                "repo": REPO,
+                "number": 202,
+                "head_sha": SHA_A,
+            },
+            machine="browser",
+            claimed_by=RECONCILER.identity,
+        ),
+    )
+    urgent = await written(store, SESSION, choice(104, "cool it", "leave it", urgent=True))
+    # A closed one is gone. It does not hold its issue, so its close wakes no assess item.
+    closed = await written(store, SESSION, step(105, holds=False))
+    await store.close_item(OPERATOR, closed.id, Resolution.DONE)
+
+    page = await page_of(settings, store)
+    # What can be done now, the urgent one first; then the waiting one, then the deferred.
+    assert shown(page) == [urgent.id, plain.id, merge.id, waiting.id, later.id]
+
+    marks = {
+        item.id: [mark for mark in ("urgent", "deferred", "waiting") if f"[{mark}]" in entry]
+        for item in (plain, later, waiting, merge, urgent)
+        for entry in [entry_of(page, item)]
+    }
+    assert marks == {
+        plain.id: [],
+        later.id: ["deferred"],
+        waiting.id: ["waiting"],
+        merge.id: [],
+        urgent.id: ["urgent"],
+    }
+    assert f"{ahead:%Y-%m-%d %H:%M} UTC (in 2 d)" in entry_of(page, later)
+    assert f"on {plain.id}" in entry_of(page, waiting)
+
+    # Each with its command, a decision with its options, and a link to what it is about.
+    entry = entry_of(page, plain)
+    assert "Restock the widgets of 101" in entry
+    assert ">make widgets</pre>" in entry
+    assert "Free text" in entry
+    assert "(workstation)" in entry
+    assert f'href="https://github.com/{REPO}/issues/101"' in entry
+    entry = entry_of(page, urgent)
+    assert entry.index("<li>cool it</li>") < entry.index("<li>leave it</li>")
+    assert f'href="https://github.com/{REPO}/pull/202"' in entry_of(page, merge)
+
+
+async def test_the_board_panel_shows_a_command_built_from_checked_fields(
+    settings: ServerSettings, store: Store
+) -> None:
+    fields = {
+        "kind": "kubectl",
+        "summary": "Restart the press",
+        "action": {
+            "verb": "rollout restart",
+            "namespace": "widgets",
+            "resource": "deployment",
+            "name": "press",
+        },
+    }
+    item = await written(store, SESSION, for_operator(101, fields, machine="phone-vm"))
+    entry = entry_of(await page_of(settings, store), item)
+    assert ">kubectl rollout restart deployment/press -n widgets</pre>" in entry
+    assert "(phone-vm)" in entry
+    assert "Free text" not in entry
+
+
+async def test_the_board_panel_shows_the_queue_in_the_order_it_is_taken(
+    settings: ServerSettings, store: Store
+) -> None:
+    work = await written(store, RECONCILER, stage("work", 101))
+    assess = await written(store, RECONCILER, replace(stage("assess", 101), reasons=("new",)))
+    review = await written(store, RECONCILER, replace(stage("review"), subject=pr(202)))
+    urgent = await written(store, RECONCILER, replace(stage("work", 102), urgent=True))
+    ahead = datetime.now(UTC) + timedelta(days=1)
+    await written(store, RECONCILER, replace(stage("work", 103), not_before=ahead))
+    operators = await written(store, SESSION, step(104))
+
+    page = await page_of(settings, store)
+    assert shown(page) == [operators.id, urgent.id, review.id, assess.id, work.id]
+    assert [item.item.id for item in await store.list_claimable(OPERATOR)] == shown(page)[1:]
+    assert "[urgent]" in entry_of(page, urgent)
+    assert "[urgent]" not in entry_of(page, work)
+    assert "<strong>assess</strong>" in entry_of(page, assess)
+    assert "(new)" in entry_of(page, assess)
+    assert f"pr {REPO}#202" in entry_of(page, review)
+
+
+async def test_the_issues_panel_shows_the_snapshot_oldest_first_with_sub_issues_nested(
+    settings: ServerSettings, store: Store, conn: psycopg.Connection
+) -> None:
+    opened = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
+
+    def entry(number: int, days: int, state: str, parent: int | None = None) -> NewSnapshotIssue:
+        at = opened + timedelta(days=days)
+        title = f"Widget press {number}"
+        return NewSnapshotIssue(REPO, number, title, at, state, f"because {number}", (), parent)
+
+    await store.report_issues(
+        RECONCILER,
+        [REPO, "example/other"],
+        [
+            entry(14, 5, "blocked"),
+            entry(12, 3, "queue", parent=10),
+            entry(10, 1, "operator"),
+            entry(11, 0, "pipeline"),
+        ],
+    )
+    conn.execute(
+        "UPDATE issue_snapshots SET received_at = now() - interval '2 hours' WHERE repo = %s",
+        (REPO,),
+    )
+    page = await page_of(settings, store)
+    places = [page.index(f"{REPO}#{number}</a>") for number in (11, 10, 12, 14)]
+    assert places == sorted(places)
+    # 12 is in a list inside 10's entry, and 14 is outside it.
+    assert "<ul>" in page[places[1] : places[2]]
+    assert "</li>" not in page[places[1] : places[2]]
+    assert "</ul>" in page[places[2] : places[3]]
+    assert "</ul>" not in page[places[0] : places[1]]
+    for number, state in ((11, "pipeline"), (10, "operator"), (12, "queue"), (14, "blocked")):
+        title = f"Widget press {number}: <strong>{state}</strong> (because {number})"
+        assert title in page
+    assert "opened 2026-01-01 08:00 UTC" in page
+
+    # Each repo's snapshot has its own age; one with no open issue has it too.
+    ages = {
+        repo: page.split(f"<li>{repo}: ", 1)[1].split("</li>", 1)[0]
+        for repo in (REPO, "example/other")
+    }
+    assert ages[REPO].endswith("UTC (2 h ago)")
+    assert ages["example/other"].endswith("UTC (just now)")
+
+
+async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: Store) -> None:
+    command = await written(store, SESSION, step(101, command=f"echo {HOSTILE}"))
+    fields = {"kind": "session", "summary": f"Ask {HOSTILE}", "prompt": f"Look {HOSTILE}"}
+    prompt = await written(store, SESSION, for_operator(102, fields, machine="pilot"))
+    options = await written(store, SESSION, choice(103, f"take {HOSTILE}", "leave it"))
+    title = NewSnapshotIssue(
+        REPO, 10, f"Press {HOSTILE}", datetime.now(UTC), "queue", f"for {HOSTILE}"
+    )
+    await store.report_issues(RECONCILER, [REPO], [title])
+
+    # page_of finds no `<script` in it.
+    page = await page_of(settings, store)
+    assert f"echo {ESCAPED}" in entry_of(page, command)
+    assert f"Ask {ESCAPED}" in entry_of(page, prompt)
+    assert f"Look {ESCAPED}" in entry_of(page, prompt)
+    assert f"take {ESCAPED}" in entry_of(page, options)
+    assert f"Press {ESCAPED}" in page
+    assert f"for {ESCAPED}" in page
+
+
+async def test_an_item_that_does_not_fit_its_kind_does_not_cost_the_page(
+    settings: ServerSettings, store: Store
+) -> None:
+    # The helper's item has no summary and no kind in its fields.
+    misfit = await written(store, SESSION, manual(101))
+    good = await written(store, SESSION, step(102))
+    page = await page_of(settings, store)
+    assert shown(page) == [misfit.id, good.id]
+    assert "do not fit its kind" in entry_of(page, misfit)
+    assert ">make widgets</pre>" in entry_of(page, good)
+
+
+async def test_an_empty_store_shows_a_page_that_says_so(
+    settings: ServerSettings, store: Store
+) -> None:
+    page = await page_of(settings, store)
+    assert "Nothing waits on the operator." in page
+    assert "No item is ready for a run." in page
+    assert "No issue snapshot yet" in page
+    # The board panel's age: it is read for the request.
+    assert "UTC (just now)" in page
+
+
+async def test_nothing_is_read_for_a_signed_out_browser_or_off_the_private_route(
+    settings: ServerSettings, store: Store
+) -> None:
+    await written(store, SESSION, step(101))
+    await written(store, RECONCILER, stage("work", 102))
+    title = NewSnapshotIssue(REPO, 10, "Widget press", datetime.now(UTC), "queue", "ready")
+    await store.report_issues(RECONCILER, [REPO], [title])
+    readers: list[Caller] = []
+
+    async def read(caller: Caller, now: datetime) -> Overview:
+        readers.append(caller)
+        return await overview.read(store, caller, now)
+
+    async with served(settings, read=read) as client:
+        signed_out = [await get(client, path, PRIVATE) for path in PATHS]
+        off_route = [
+            await get(client, path, headers, signed_in())
+            for path in PATHS
+            for headers in NOT_PRIVATE
+        ]
+        assert readers == []
+        page = await get(client, PAGE, PRIVATE, signed_in())
+    # The same store, read once, as the member who signed in.
+    assert readers == [Caller(Tier.OPERATOR, "human:olive")]
+    assert REPO in page.text
+    assert [response.status_code for response in signed_out] == [302, 302, 400]
+    assert {response.status_code for response in off_route} == {404}
+    for response in signed_out + off_route:
+        assert_secured(response)
+        assert REPO not in response.text
+        assert "idget" not in response.text
+
+
+async def test_a_database_that_can_t_be_read_is_a_503_that_says_no_more(
+    settings: ServerSettings,
+) -> None:
+    async def read(caller: Caller, now: datetime) -> Overview:
+        raise psycopg.OperationalError("connection to widget-db failed")
+
+    async with served(settings, read=read) as client:
+        response = await get(client, PAGE, PRIVATE, signed_in())
+    assert response.status_code == 503
+    assert_secured(response)
+    assert "widget-db" not in response.text
+
+
+@pytest.mark.parametrize(
+    "seconds, text",
+    [
+        (0, "just now"),
+        (-59, "just now"),
+        (59, "in less than 1 min"),
+        (-60, "1 min ago"),
+        (3599, "in 59 min"),
+        (-3600, "1 h ago"),
+        (-86399, "23 h ago"),
+        (86400, "in 1 d"),
+        (-10 * 86400, "10 d ago"),
+    ],
+)
+def test_a_relative_time_is_in_its_largest_whole_unit(seconds: int, text: str) -> None:
+    now = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
+    assert overview.relative(now + timedelta(seconds=seconds), now) == text
+
+
+def test_a_time_is_shown_in_utc() -> None:
+    now = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
+    at = datetime.fromisoformat("2026-01-01T06:30:00+01:00")
+    assert overview.stamp(at, now) == "2026-01-01 05:30 UTC (2 h ago)"

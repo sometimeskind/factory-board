@@ -3,13 +3,90 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Factory board</title>
 </head>
 <body>
 <main>
 <h1>Factory board</h1>
 <p>Signed in as <strong>{{ username }}</strong>.</p>
-<p>The board's panels are not here yet.</p>
+
+<section id="board">
+<h2>Board</h2>
+<p>Read from the board's items: {{ when(overview.read_at) }}.</p>
+
+<h3>Waiting on the operator</h3>
+{% if overview.operator %}
+<ol>
+{% for item in overview.operator %}
+<li id="item-{{ item.id }}">
+<p><strong>{{ item.kind }}</strong> {{ item.id }}{% if item.urgent %} <strong>[urgent]</strong>{% endif %}{% if item.deferred_until %} <strong>[deferred]</strong> until {{ when(item.deferred_until) }}{% endif %}{% if item.waiting_on %} <strong>[waiting]</strong> on {{ item.waiting_on | join(", ") }}{% endif %}</p>
+<p>{% if item.about.url %}<a href="{{ item.about.url }}">{{ item.about.label }}</a>{% else %}{{ item.about.label }}{% endif %}, written {{ when(item.created_at) }}</p>
+{% if item.fits %}
+<p>{{ item.summary }}</p>
+{% if item.commands %}
+<p>{% if item.free_text %}Free text, as its writer put it{% else %}Command{% endif %}{% if item.where %} ({{ item.where }}){% endif %}:</p>
+{% for command in item.commands %}
+<pre wrap>{{ command }}</pre>
+{% endfor %}
+{% endif %}
+{% if item.url %}
+<p><a href="{{ item.url }}">{{ item.url }}</a></p>
+{% endif %}
+{% if item.options %}
+<p>Options:</p>
+<ol>
+{% for option in item.options %}
+<li>{{ option }}</li>
+{% endfor %}
+</ol>
+{% endif %}
+{% else %}
+<p>This item's fields do not fit its kind any more, so its command can't be shown.</p>
+{% endif %}
+</li>
+{% endfor %}
+</ol>
+{% else %}
+<p>Nothing waits on the operator.</p>
+{% endif %}
+
+<h3>The stages' queue</h3>
+{% if overview.queue %}
+<ol>
+{% for item in overview.queue %}
+<li id="item-{{ item.id }}"><strong>{{ item.stage }}</strong> {{ item.id }}{% if item.urgent %} <strong>[urgent]</strong>{% endif %}: {% if item.about.url %}<a href="{{ item.about.url }}">{{ item.about.label }}</a>{% else %}{{ item.about.label }}{% endif %}{% if item.reasons %} ({{ item.reasons | join(", ") }}){% endif %}, written {{ when(item.created_at) }}</li>
+{% endfor %}
+</ol>
+{% else %}
+<p>No item is ready for a run.</p>
+{% endif %}
+</section>
+
+<section id="issues">
+<h2>Issues</h2>
+{% if overview.issues.repos %}
+<p>From the reconciler's last report on each repository:</p>
+<ul>
+{% for repo in overview.issues.repos %}
+<li>{{ repo.repo }}: {{ when(repo.received_at) }}</li>
+{% endfor %}
+</ul>
+{% if overview.issues.issues %}
+<ul>
+{% for issue in overview.issues.issues recursive %}
+<li><a href="https://github.com/{{ issue.repo }}/issues/{{ issue.number }}">{{ issue.repo }}#{{ issue.number }}</a> {{ issue.title }}: <strong>{{ issue.state }}</strong> ({{ issue.reason }}), opened {{ when(issue.created_at) }}{% if issue.sub_issues %}
+<ul>{{ loop(issue.sub_issues) }}</ul>
+{% endif %}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>No open issue.</p>
+{% endif %}
+{% else %}
+<p>No issue snapshot yet: the reconciler has not reported one.</p>
+{% endif %}
+</section>
 </main>
 </body>
 </html>

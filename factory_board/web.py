@@ -17,6 +17,9 @@ On every page path, and before anything else:
 - A request whose route header is not exactly `private` gets 404, so the page is served on
   the private route only, and nothing off it is ever sent on to Pocket ID.
 
+What the page shows is read by factory_board/overview.py, as the signed-in operator, and only
+for them. The page only reads: it has no form.
+
 Every page response carries `SECURITY_HEADERS`, a Content-Security-Policy that allows no
 script among them. The MCP endpoint and its auth (factory_board/auth.py) know nothing of
 this module.
@@ -32,19 +35,23 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, cast
 from urllib.parse import quote, urlencode
 
 import httpx
 import jwt
+import psycopg
 from fastmcp import FastMCP
 from jinja2 import Environment, PackageLoader, select_autoescape
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
 from factory_board.config import ServerSettings
+from factory_board.overview import Overview, stamp
+from factory_board.store import Caller, StoreError, Tier
 
 log = logging.getLogger(__name__)
 
@@ -98,10 +105,19 @@ _TEMPLATES = Environment(
 )
 
 
-def render_page(username: str) -> str:
-    """The placeholder page for a signed-in member: their username, escaped, and no board
-    data."""
-    return _TEMPLATES.get_template("page.html").render(username=username)
+# Reads the page's data as the caller, at the time given (factory_board/overview.py).
+type Reader = Callable[[Caller, datetime], Awaitable[Overview]]
+
+
+def render_page(username: str, overview: Overview) -> str:
+    """The page for a signed-in member. The template escapes every value."""
+
+    def when(at: datetime) -> str:
+        return stamp(at, overview.read_at)
+
+    return _TEMPLATES.get_template("page.html").render(
+        username=username, overview=overview, when=when
+    )
 
 
 def _b64(data: bytes) -> str:
@@ -338,9 +354,13 @@ def _challenge(verifier: str) -> str:
 
 
 class Pages:
-    """The page paths' handlers. `clock` is the time the cookies are signed and checked at."""
+    """The page paths' handlers. `read` reads what the page shows. `clock` is the time the
+    cookies are signed and checked at, and the page is read at."""
 
-    def __init__(self, settings: ServerSettings, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self, settings: ServerSettings, read: Reader, clock: Callable[[], float] = time.time
+    ) -> None:
+        self._read = read
         self._route_header = settings.route_header
         self._operator_group = settings.operator_group
         self._client_id = settings.oidc_client_id
@@ -400,7 +420,15 @@ class Pages:
         username = None if session is None else session.get("username")
         if not isinstance(username, str) or not USERNAME.fullmatch(username):
             return await self._start(signer)
-        return _secured(HTMLResponse(render_page(username)))
+        # Only now is anything read: never for a signed-out browser or off the private route.
+        caller = Caller(Tier.OPERATOR, f"human:{username}")
+        now = datetime.fromtimestamp(self._clock(), UTC)
+        try:
+            overview = await self._read(caller, now)
+        except (StoreError, psycopg.Error):
+            log.exception("the overview page could not be read")
+            return _plain(503, "The board's data can't be read; try again later")
+        return _secured(HTMLResponse(render_page(username, overview)))
 
     async def login(self, request: Request) -> Response:
         signer = self._open(request)
@@ -458,10 +486,13 @@ class Pages:
 
 
 def add_pages(
-    mcp: FastMCP, settings: ServerSettings, clock: Callable[[], float] = time.time
+    mcp: FastMCP,
+    settings: ServerSettings,
+    read: Reader,
+    clock: Callable[[], float] = time.time,
 ) -> Pages:
     """Serve the page paths beside the MCP. Off (404) until the session key is set."""
-    pages = Pages(settings, clock)
+    pages = Pages(settings, read, clock)
     mcp.custom_route(PAGE, methods=["GET"])(pages.page)
     mcp.custom_route(LOGIN, methods=["GET"])(pages.login)
     mcp.custom_route(CALLBACK, methods=["GET"])(pages.callback)
