@@ -239,6 +239,7 @@ def test_0014_applies_on_a_database_at_0013(
         "0037_incident_room_posts",
         "0038_supersede_block_decision",
         "0039_supersede_reconciler_decisions",
+        "0040_waiting_issue_state",
     ]
     with as_tier(app_url, DISPATCHER) as tier:
         tier.execute(

@@ -2237,8 +2237,8 @@ class RunRecord(_Model):
 
 # --- The issue snapshot (homelab#4122) ---------------------------------------------------
 # Every open issue in the factory's repos with its state, as the reconciler computes it, for
-# the overview page and a gauge per issue. The SQL's CHECKs (migrations/0033_issue_snapshot.sql)
-# use the same names and bounds.
+# the overview page and a gauge per issue. The SQL's CHECKs (migrations/0033_issue_snapshot.sql,
+# the states in 0040_waiting_issue_state.sql) use the same names and bounds.
 
 
 class IssueState(StrEnum):
@@ -2253,6 +2253,8 @@ class IssueState(StrEnum):
     QUEUE = "queue"
     # A stage's item is open on the issue (homelab#3090).
     PIPELINE = "pipeline"
+    # Its next assess is deferred to a date still ahead (homelab#3538).
+    WAITING = "waiting"
 
 
 # An issue's title, as GitHub bounds it (256 characters), on one line.
