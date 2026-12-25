@@ -112,12 +112,22 @@ def test_only_a_deploy_check_releases_and_needs_a_time() -> None:
 def test_every_stage_with_a_close_creates_or_releases_has_a_schema() -> None:
     named = {*STAGE_RESULTS, *RUN_CREATES, *RUN_RELEASES}
     assert tuple(sorted(named)) == RESULT_STAGES
-    assert set(RESULT_STAGES) == {"assess", "deploy-check", "incident", "plan", "review", "work"}
+    assert set(RESULT_STAGES) == {
+        "approver",
+        "assess",
+        "deploy-check",
+        "incident",
+        "plan",
+        "review",
+        "work",
+    }
+    # An approver's run alone writes no item (homelab#4538).
+    assert set(RESULT_STAGES) - set(RUN_CREATES) == {"approver"}
     for stage in RESULT_STAGES:
         built = result_schema(stage, SHA_A)
         assert built["stage"] == stage
         assert built["close"] == STAGE_RESULTS[stage].model_json_schema()
-        assert set(built["creates"]) == RUN_CREATES[stage]
+        assert set(built["creates"]) == RUN_CREATES.get(stage, frozenset())
         assert built["work"] is None or stage == "assess"
         assert built["board"] == {
             "repo": "sometimeskind/factory-board",

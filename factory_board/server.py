@@ -42,6 +42,7 @@ from factory_board.kinds import (
     STAGE_RESULTS,
     WORK_WRITERS,
     AlertLead,
+    ApproverResult,
     Assess,
     AssessOutcome,
     AssessReason,
@@ -75,6 +76,7 @@ from factory_board.kinds import (
     Rendered,
     Repo,
     RepoPath,
+    RequestId,
     RunId,
     RunRecord,
     Seat,
@@ -174,7 +176,10 @@ reads the factory's history (factory_history: claims with their runs' records, a
 items) for an assess run that holds a live claim, and records each request of a run it refused
 (record_refusal), which the run's claim and its item show under `wanted`. It sends the board a
 copy of each grant it makes a run and of its end (record_grant), which the run's claim and its
-item show under `grants`. A tool outside the caller's tier is refused.
+item show under `grants`. For a request it leaves to an approver run it opens an approver item
+(open_approver), whose fields hold the request's ID and nothing else, and withdraws it when the
+request is settled otherwise (withdraw_approver); no other caller opens or changes one. A tool
+outside the caller's tier is refused.
 
 A stage's run signs in with the token its claim returned, and has four tools. my_item reads
 the item the run holds. close_my_item closes it with the stage's result fields: that is the
@@ -206,6 +211,11 @@ operator; one that does not hold the page says holds=false, with no ticket, unde
 issue; the fix-forward limit does not count it. It closes as resolved, handed-off or none
 with the severity it set (P0 to P3). A page never pauses the factory: nothing an incident
 run does pauses it.
+
+An approver run decides one request pending at the tool gateway, which its item names by ID. It
+gives its verdict to the gateway and never to the board: it writes no item, releases none, and
+closes as finished, with no other text. One whose claim expires or is released is not tried
+again: its item closes.
 
 The operator can pause the factory (pause, with a reason) and lift the pause (resume). The
 reconciler pauses it too, when a check of its own trips; only the operator lifts a pause.
@@ -1788,6 +1798,47 @@ def build_server(
 
         return await call("list_revokes", GATEWAY, go)
 
+    async def open_approver(
+        request: Annotated[
+            RequestId, Field(description="the pending request's ID, which you chose")
+        ],
+        run: Annotated[RunId, Field(description="the run that made the request")],
+    ) -> dict[str, Any]:
+        """Open an approver item for a request pending with you, for the dispatcher to start
+        a run on. The item holds the request's ID and nothing else, and the board never
+        learns the verdict: the approver run gives it to you. `labels` in the answer are the
+        alertname, namespace and severity of the incident item the asking run holds, or empty
+        when it holds none. A run that was never claimed is refused.
+
+        A request has one item, ever: status `opened`, or `already open` for the same call
+        again, or `closed` when its item has closed, which opens nothing. An approver run
+        that fails is not started again: its item closes."""
+
+        async def go(identity: Identity) -> dict[str, Any]:
+            did, item, labels = await store.open_approver(identity.caller, request, run)
+            if did == "opened":
+                record("open", item, identity)
+            return {
+                "status": {"repeat": "already open"}.get(did, did),
+                "item": view(item),
+                "labels": labels,
+            }
+
+        return await call("open_approver", GATEWAY, go)
+
+    async def withdraw_approver(item_id: ItemId) -> dict[str, Any]:
+        """Close an approver item because its request is settled or gone, whether or not a
+        run holds it: a run that does loses its claim and both its tokens. Status `withdrawn`,
+        or `already closed`, which changes nothing. An item of another kind is refused."""
+
+        async def go(identity: Identity) -> dict[str, Any]:
+            withdrawn, item = await store.withdraw_approver(identity.caller, item_id)
+            if withdrawn:
+                record("withdraw", item, identity)
+            return {"status": "withdrawn" if withdrawn else "already closed", "item": view(item)}
+
+        return await call("withdraw_approver", GATEWAY, go)
+
     # ---- the operator and the grants ----
 
     async def list_grants() -> dict[str, Any]:
@@ -1862,8 +1913,9 @@ def build_server(
     async def list_claimable() -> dict[str, Any]:
         """The queue, in the order to take it: first the claims that ran out are counted
         (`expired`, each with the decision item written when it was the second failed run
-        in a row), then `items` lists every stage's item a run may be started on, with its
-        rank (1 is anything urgent, then health, digest, review, deploy-check, assess, work,
+        in a row; an approver item closes at its first), then `items` lists every stage's
+        item a run may be started on, with its rank (1 is anything urgent, which an approver
+        item always is, then health, digest, review, deploy-check, assess, plan, work,
         retro) and the oldest first within a rank. `last_claims` are the two claims made
         last, newest first, for the rule that alternates assess and work. `running` are the
         claims that have not ended, each with its seat and the seat's type: those seats are taken.
@@ -1911,7 +1963,10 @@ def build_server(
         ],
         seat_type: Annotated[
             SeatType,
-            Field(description="the seat's type: an urgent seat takes an urgent item only"),
+            Field(
+                description="the seat's type: an urgent seat takes an urgent item only, and an "
+                "approver seat, and no other, an approver item"
+            ),
         ],
         input_hash: Annotated[
             ClaimHash | None,
@@ -1976,7 +2031,8 @@ def build_server(
         whose result can't be accepted (refused on close, failing the schema check, or not
         collected), and usage-limit-repeat, for a usage-limit end the runner does not
         believe: the second failed run in a row, expired, refused or disbelieved, writes the
-        decision item for the operator, and the item's `after` names it."""
+        decision item for the operator, and the item's `after` names it. An approver item
+        does not return to the queue: whatever the reason, it closes, with no decision item."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             if not_before is not None and not_before.tzinfo is None:
@@ -2514,6 +2570,9 @@ def build_server(
         A plan run closes as planned, which wakes assess on the issue with the reason
         planned, or as operator with the decision item it wrote (create_item).
 
+        An approver run closes as finished once the tool gateway has its verdict, and says
+        nothing more here: the board takes no verdict and no reason.
+
         """
 
         async def run(identity: Identity) -> dict[str, Any]:
@@ -2542,9 +2601,11 @@ def build_server(
                         f"`pr` is a PR in the work item's repo, {held.fields.get('repo')}"
                     )
             # The decision item a close names: an assess close names its items in a list of
-            # its own, checked above, and an incident close names none.
+            # its own, checked above, and an incident or an approver close names none.
             decision_id = (
-                None if isinstance(result, AssessResult | IncidentResult) else result.decision
+                None
+                if isinstance(result, AssessResult | IncidentResult | ApproverResult)
+                else result.decision
             )
             if decision_id is not None:
                 decision = await store.get_item(identity.caller, decision_id)
@@ -2585,10 +2646,11 @@ def build_server(
             allowed = RUN_RELEASES.get(own.stage, frozenset())
             if reason not in allowed:
                 names = " or ".join(sorted(one.value for one in allowed))
+                a = "an" if own.stage[0] in "aeiou" else "a"
                 raise ToolError(
-                    f"a {own.stage} run releases its item with {names}, not {reason.value}"
+                    f"{a} {own.stage} run releases its item with {names}, not {reason.value}"
                     if allowed
-                    else f"a {own.stage} run does not release its item: it closes it"
+                    else f"{a} {own.stage} run does not release its item: it closes it"
                 )
             if reason is ReleaseReason.NOT_LIVE and not_before is None:
                 raise ToolError("not-live needs not_before: when to look again")
@@ -2644,6 +2706,8 @@ def build_server(
         (record_refusal, write),
         (record_grant, write),
         (list_revokes, read_only),
+        (open_approver, write),
+        (withdraw_approver, final),
         (list_grants, read_only),
         (revoke, final),
         (answer, final),

@@ -65,17 +65,20 @@ def kinds(owner: psycopg.Connection) -> list[tuple[str, str]]:
 def test_a_run_inserts_no_stage_item(
     app_url: str, owner: psycopg.Connection, stage_name: str
 ) -> None:
+    # Two policies refuse a run's approver item, and Postgres names the first by name (0044).
+    policy = "no_approver" if stage_name == "approver" else "no_run_stage_item"
     for held_by in (None, RUN.identity):
-        with pytest.raises(errors.InsufficientPrivilege, match="items_insert_no_run_stage_item"):
+        with pytest.raises(errors.InsufficientPrivilege, match=f"items_insert_{policy}"):
             insert_stage_as(app_url, RUN, stage_name, held_by)
     assert kinds(owner) == []
 
 
 @pytest.mark.parametrize("caller", [SESSION, RECONCILER], ids=lambda c: c.identity)
-@pytest.mark.parametrize("stage_name", STAGE_KINDS)
+@pytest.mark.parametrize("stage_name", [stage for stage in STAGE_KINDS if stage != "approver"])
 def test_a_session_and_the_reconciler_still_insert_one(
     app_url: str, owner: psycopg.Connection, caller: Caller, stage_name: str
 ) -> None:
+    """Every stage's but an approver's, which the gateway alone opens (0044)."""
     insert_stage_as(app_url, caller, stage_name)
     assert kinds(owner) == [(stage_name, caller.identity)]
 
