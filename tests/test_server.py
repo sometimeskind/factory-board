@@ -248,6 +248,15 @@ async def test_the_tools_are_the_three_rows(board: Board) -> None:
     assert names == set().union(*TOOLS.values()) == set(CALLS)
 
 
+async def test_create_item_names_only_a_pr_still_to_merge_for_pr_merged(board: Board) -> None:
+    """The reconciler closes on a merge later than the item, so a merged PR never closes one."""
+    async with Client(board.server) as client:
+        tools = {tool.name: tool.description or "" for tool in await client.list_tools()}
+    description = " ".join(tools["create_item"].split())
+    assert "a post-merge item names its PR" not in description
+    assert "only when the PR merges after the item is written" in description
+
+
 async def test_the_mcp_s_port_does_not_serve_the_alertmanager_hook(board: Board) -> None:
     """The hook has a listener of its own (factory_board/hook.py), on another port."""
     app = board.server.http_app()
