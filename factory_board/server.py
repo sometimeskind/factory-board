@@ -20,7 +20,7 @@ from typing import Annotated, Any
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from pydantic import Field, ValidationError
+from pydantic import AwareDatetime, Field, ValidationError
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
@@ -52,6 +52,9 @@ from factory_board.kinds import (
     DeployOutcome,
     Digest,
     DoneWhenCheck,
+    GrantedBy,
+    GrantEnd,
+    GrantId,
     HeadSha,
     Health,
     Identifier,
@@ -102,9 +105,11 @@ from factory_board.store import (
     Created,
     FixForwardLimit,
     GatewayRun,
+    Grant,
     HistoryClaim,
     HistoryQuery,
     Item,
+    NewGrant,
     NewItem,
     NewRunRecord,
     NewSnapshotIssue,
@@ -165,8 +170,9 @@ The reconciler reports each open issue of the factory's repos with the state it 
 (report_issues), for the overview page and a gauge per issue. The tool gateway also
 reads the factory's history (factory_history: claims with their runs' records, and closed
 items) for an assess run that holds a live claim, and records each request of a run it refused
-(record_refusal), which the run's claim and its item show under `wanted`. A tool outside the
-caller's tier is refused.
+(record_refusal), which the run's claim and its item show under `wanted`. It sends the board a
+copy of each grant it makes a run and of its end (record_grant), which the run's claim and its
+item show under `grants`. A tool outside the caller's tier is refused.
 
 A stage's run signs in with the token its claim returned, and has four tools. my_item reads
 the item the run holds. close_my_item closes it with the stage's result fields: that is the
@@ -206,9 +212,15 @@ board refuses any other claim; a run that is already going is not stopped, and i
 written and closed as before. Pause only when the operator asks for it, and show them the
 answer.
 
-Every verb takes the item's ID, never a position in a list, and answers with a confirmation
-that repeats the item's subject and command: show it to the operator. A closed item stays
-closed; there is no undo.
+A grant lets one run do one thing on the cluster for a time. The tool gateway makes it and
+decides on it; the board holds a copy and can neither make nor extend one. The operator can
+list the grants that are live (list_grants) and take one away by its ID (revoke): the gateway
+reads the revoke and ends the grant. There is no undo. Revoke only when the operator asks for
+it, and show them the answer.
+
+Every verb on an item takes the item's ID, never a position in a list, and answers with a
+confirmation that repeats the item's subject and command: show it to the operator. A closed
+item stays closed; there is no undo.
 
 An item may be written to come after other items. It is waiting while one of those is
 open: it is listed last with what it waits on, and done and answer are refused on it until
@@ -404,6 +416,33 @@ def refusals_view(refusals: Sequence[Refusal]) -> dict[str, Any]:
     }
 
 
+def grant_view(grant: Grant) -> dict[str, Any]:
+    """The board's copy of a grant, as a tool shows it. `ended` is the gateway's word and
+    `revoked_by` the operator's act; each is there only once it happened."""
+    out: dict[str, Any] = {
+        "grant": grant.id,
+        "run": grant.run,
+        "state": grant.state,
+        "capability": grant.capability,
+        "target": grant.target,
+        "justification": grant.justification,
+        "granted_by": grant.granted_by,
+        "expires": _iso(grant.expires_at),
+        "recorded_at": _iso(grant.recorded_at),
+    }
+    if grant.ended is not None:
+        out |= {"ended": grant.ended, "ended_at": _iso(grant.ended_at)}
+    if grant.revoked_by is not None:
+        out |= {"revoked_by": grant.revoked_by, "revoked_at": _iso(grant.revoked_at)}
+    return out
+
+
+def grants_view(grants: Sequence[Grant]) -> dict[str, Any]:
+    """What the tool gateway granted, as a claim or an item shows it: under `grants`, and
+    nothing when it granted nothing."""
+    return {"grants": [grant_view(grant) for grant in grants]} if grants else {}
+
+
 def gateway_run_view(run: GatewayRun) -> dict[str, Any]:
     """A `kubectl` item's run by the gateway, as a tool shows it."""
     out: dict[str, Any] = {
@@ -547,7 +586,10 @@ def view(
             for reply in replies
         ]
     if claims:
-        out["claims"] = [claim_view(claim) | refusals_view(claim.refusals) for claim in claims]
+        out["claims"] = [
+            claim_view(claim) | refusals_view(claim.refusals) | grants_view(claim.grants)
+            for claim in claims
+        ]
     return out
 
 
@@ -744,7 +786,7 @@ def build_server(
     async def get_item(item_id: ItemId) -> dict[str, Any]:
         """One item, open or closed, with the operator's replies on it, and for a stage's
         item the runs that claimed it, each with the requests the tool gateway refused it
-        under `wanted`."""
+        under `wanted` and what the gateway granted it under `grants`."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             item = await store.get_item(identity.caller, item_id)
@@ -769,15 +811,23 @@ def build_server(
         merge, deploy-check, health, digest), deferred ones included, every open pr-approve
         and pr-merge item, and the operator's open items the caller wrote itself. An item
         lists under `wanted` the requests the tool gateway refused its runs, each with its
-        run; what a run itself wanted is in the item's result."""
+        run; what a run itself wanted is in the item's result. Under `grants` it lists what
+        the gateway granted its runs, each with its run and its state."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             if closed_since is not None and closed_since.tzinfo is None:
                 raise ToolError("closed_since needs a UTC offset, e.g. 2026-01-31T08:00:00+00:00")
             items = await store.list_pipeline(identity.caller, repo=repo, closed_since=closed_since)
-            refused = await store.list_refusals(identity.caller, [item.id for item in items])
+            ids = [item.id for item in items]
+            refused = await store.list_refusals(identity.caller, ids)
+            granted = await store.list_grants(identity.caller, ids)
             return {
-                "items": [view(item) | refusals_view(refused.get(item.id, ())) for item in items]
+                "items": [
+                    view(item)
+                    | refusals_view(refused.get(item.id, ()))
+                    | grants_view(granted.get(item.id, ()))
+                    for item in items
+                ]
             }
 
         return await call("list_pipeline_items", EVERY_READER, run)
@@ -1638,6 +1688,108 @@ def build_server(
 
     record_refusal.__doc__ = f"{record_refusal.__doc__}\n\n{CONTENT_RULE}"
 
+    async def record_grant(
+        grant: Annotated[GrantId, Field(description="the grant's ID, which you chose")],
+        run: Annotated[RunId, Field(description="the run it was made to")],
+        capability: Annotated[
+            RefusedCapability,
+            Field(description="what the run may do, by the gateway's name: rollout-restart"),
+        ],
+        target: Annotated[RefusedTarget, Field(description="what it may do it on, in one line")],
+        justification: Annotated[Why, Field(description="why it was granted, in one line")],
+        granted_by: Annotated[
+            GrantedBy, Field(description="what or who decided the grant, in one line")
+        ],
+        expires: Annotated[
+            AwareDatetime,
+            Field(description="when it ends by itself, with its UTC offset; within a week"),
+        ],
+        ended: Annotated[
+            GrantEnd | None, Field(description="why it ended; left out while it has not")
+        ] = None,
+    ) -> dict[str, Any]:
+        """Send the board its copy of a grant you made, and send it again with `ended` once
+        the grant has ended. The board shows it on the run's claim and its item; it gives the
+        run nothing. A run that was never claimed is refused.
+
+        A grant's facts are written once: a second send of its ID can only mark it ended, once.
+        The same send again changes nothing (`unchanged`); one with another fact, or one that
+        would bring an ended grant back, is refused. `state` in the answer is `revoked` when
+        the operator took the grant away, whatever you send: end the grant then."""
+
+        async def go(identity: Identity) -> dict[str, Any]:
+            status, kept = await store.record_grant(
+                identity.caller,
+                NewGrant(
+                    id=grant,
+                    run=run,
+                    capability=capability,
+                    target=target,
+                    justification=justification,
+                    granted_by=granted_by,
+                    expires_at=expires,
+                    ended=None if ended is None else ended.value,
+                ),
+            )
+            if status != "unchanged":
+                log.info(
+                    "[BOARD] verb=%s grant=%s run=%s actor=%s",
+                    "grant" if status == "recorded" else "grant-ended",
+                    kept.id,
+                    kept.run,
+                    identity.caller.identity,
+                )
+            return {"status": status, "grant": kept.id, "run": kept.run, "state": kept.state}
+
+        return await call("record_grant", GATEWAY, go)
+
+    record_grant.__doc__ = f"{record_grant.__doc__}\n\n{CONTENT_RULE}"
+
+    async def list_revokes() -> dict[str, Any]:
+        """The IDs of the grants the operator revoked that you have not marked ended, the
+        earliest revoke first. End each one, then send it with record_grant and `ended`: it
+        is listed until then."""
+
+        async def go(identity: Identity) -> dict[str, Any]:
+            return {"grants": await store.unended_revokes(identity.caller)}
+
+        return await call("list_revokes", GATEWAY, go)
+
+    # ---- the operator and the grants ----
+
+    async def list_grants() -> dict[str, Any]:
+        """The grants that are live, of every run, the one that expires first first: what the
+        tool gateway lets a run do now, on what, why, who granted it and until when. One that
+        was revoked, has ended or is past its expiry is not listed; get_item shows it on its
+        run's claim. The board's copy only: the gateway decides."""
+
+        async def go(identity: Identity) -> dict[str, Any]:
+            live = await store.live_grants(identity.caller)
+            return {"grants": [grant_view(each) for each in live]}
+
+        return await call("list_grants", OPERATOR, go)
+
+    async def revoke(
+        grant: Annotated[GrantId, Field(description="the grant's ID, as list_grants shows it")],
+    ) -> dict[str, Any]:
+        """Take a grant away from its run. The board records who revoked it and when, and the
+        tool gateway ends it when it next reads the revokes. There is no undo. Revoking it
+        again, or one the gateway says has ended, changes nothing; an unknown ID is refused."""
+
+        async def go(identity: Identity) -> dict[str, Any]:
+            did, kept = await store.revoke_grant(identity.caller, grant)
+            if did == "revoked":
+                log.info(
+                    "[BOARD] verb=revoke grant=%s run=%s actor=%s",
+                    kept.id,
+                    kept.run,
+                    identity.caller.identity,
+                )
+            status = {"repeat": "already revoked", "ended": "already ended"}.get(did, did)
+            return {"status": status, "grant": grant_view(kept)}
+
+        return await call("revoke", OPERATOR, go)
+
     # ---- the pause flag ----
 
     async def pause(reason: PauseReason) -> dict[str, Any]:
@@ -2457,6 +2609,10 @@ def build_server(
         (record_run, final),
         (whose_token, read_only),
         (record_refusal, write),
+        (record_grant, write),
+        (list_revokes, read_only),
+        (list_grants, read_only),
+        (revoke, final),
         (answer, final),
         (reply, final),
         (reject, final),
