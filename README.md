@@ -561,7 +561,7 @@ of its own for that: its board token never leaves for another service.
 
 A run's request that the tool gateway refused is kept against that run, so refusals can be
 counted (homelab#4451, chunk 1 of homelab#4421; `migrations/0041_gateway_refusals.sql`).
-Nothing calls the tool yet: the gateway's side is a later chunk.
+The gateway records a refused request with `record_refusal`.
 
 - **`record_refusal(run, capability, reason, target)`** (the gateway) records one:
 
@@ -593,8 +593,9 @@ A grant lets one run do one thing on the cluster for a time. The tool gateway ma
 it and decides on it; the board, which claude.ai reaches, is not the authority for a write on
 the cluster (homelab#3699). It holds a copy the gateway sends, shows it, and gives the operator
 one verb, which only takes away (homelab#4471, chunk 3 of homelab#4421;
-`migrations/0042_gateway_grants.sql`). Nothing calls the gateway's tools yet: its side is a
-later chunk, and until then a revoke reaches nobody.
+`migrations/0042_gateway_grants.sql`). The gateway sends each grant and its end with
+`record_grant`, and reads the operator's revokes with `list_revokes`, so a revoke ends the grant
+at the gateway.
 
 - **`record_grant(grant, run, capability, target, justification, granted_by, expires, ended)`**
   (the gateway) sends one:
