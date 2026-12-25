@@ -415,6 +415,7 @@ the other exception ([below](#the-decisions-the-reconciler-takes-back)).
 | `{"type": "pr-ready", "repo", "branch"}` | Any kind but `decision` and `pr-approve` | A PR from the branch is open and out of draft, or merged | `ready` |
 | `{"type": "applied", "module", "pr": {"repo", "number"}}` | `terraform-apply`, naming its own module and PR | The module was applied by the operator's account on a trunk commit that contains the PR's merge | `applied` |
 | `{"type": "pr-approved", "repo", "number"}` | `pr-approve`, its own PR | The operator approved the PR at the item's head, or it merged | `approved` or `merged` |
+| `{"type": "comment-done"}` | `session`, with a ticket | A comment on the item's ticket says the item is done | `commented`, with the comment's link |
 
 - **Never a decision** (`migrations/0024_closes_on_kinds.sql`, the operator's choice of
   2026-12-11): a merge can't stand in for an answer. A `decision` item takes no fact, and a
@@ -429,11 +430,17 @@ the other exception ([below](#the-decisions-the-reconciler-takes-back)).
 - **`pr-approved` is the board's.** Every `pr-approve` item a person holds (one a session
   wrote) gets it, about its own PR, from a trigger; a writer that names any other fact on
   one is refused. The open ones from before 0022 got it in that migration.
+- **`comment-done`** (homelab#4463, `migrations/0042_closes_on_comment_done.sql`) has no other
+  field: the item's ID and ticket are all it needs. An item with only a key takes none. The
+  board accepts it before the reconciler looks for such a comment (chunk 2 of homelab#4443):
+  until then an item that declares it stays open for the operator.
 - **The close.** `close_for_fact` with `superseded` false closes the item as done, with the
-  result `{"cause": <cause>, "fact": <closes_on>}`, and answers with the fact. Refused: an
-  item with no `closes_on`, a cause its fact does not close on, `superseded` (but for the
+  result `{"cause": <cause>, "fact": <closes_on>}`, and answers with the fact. The cause
+  `commented` needs `comment`, the link of a GitHub issue comment, and the result holds it
+  under `comment`. Refused: an item with no `closes_on`, a cause its fact does not close on,
+  `commented` with no link, a link with any other cause, `superseded` (but for the
   decisions below), and any caller but `process:reconciler`. The server checks first; the
-  database function `close_for_fact(item, cause)` refuses the same (SQLSTATE `BRD07`, the
+  database function `close_for_fact(item, cause, link)` refuses the same (SQLSTATE `BRD07`, the
   store's `NotClosable`), and the update policies still give the process tier no other way
   to such an item. A waiting item is refused as `done` is (`BRD02`).
 - **What follows** is what follows the operator's `done`: the items that wait on it go

@@ -13,8 +13,10 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from helpers import (
+    COMMENT,
     DISPATCHER,
     NIGHTLY,
+    NOT_COMMENTS,
     NOT_SUPERSEDED_KEYS,
     NOT_SUPERSEDED_ON,
     OPERATOR,
@@ -28,6 +30,7 @@ from helpers import (
 from psycopg.types.json import Jsonb
 
 from factory_board.auth import Identity
+from factory_board.config import DEFAULT_MIGRATIONS_DIR
 from factory_board.server import build_server
 from factory_board.store import Store
 
@@ -107,6 +110,7 @@ MERGED = {"type": "pr-merged", "repo": REPO, "number": 303}
 READY = {"type": "pr-ready", "repo": REPO, "branch": "feat/101-press-two"}
 APPLIED = {"type": "applied", "module": "desec", "pr": {"repo": REPO, "number": 304}}
 APPROVED = {"type": "pr-approved", "repo": REPO, "number": 202}
+COMMENT_DONE = {"type": "comment-done"}
 
 
 class Board:
@@ -351,6 +355,7 @@ async def test_applied_names_the_item_s_own_module_and_pr(board: Board) -> None:
         {"type": "pr-ready", "repo": REPO, "branch": "feat/../main"},
         {"type": "pr-ready", "repo": REPO, "branch": "feat/x/"},
         {"type": "pr-ready", "repo": REPO, "branch": "-x"},
+        {"type": "comment-done", "repo": REPO, "number": 101},
     ],
 )
 async def test_a_malformed_fact_is_refused(board: Board, fact: dict[str, Any]) -> None:
@@ -367,6 +372,142 @@ async def test_an_open_item_returned_in_place_keeps_its_own_fact(board: Board) -
     )
     assert (again["status"], again["item"]["id"]) == ("already open", first["item"]["id"])
     assert "closes_on" not in again["item"]
+
+
+# ---- comment-done, on a session item with a ticket only (homelab#4463) ----
+
+
+async def test_comment_done_closes_a_session_item_with_the_comment_s_link(board: Board) -> None:
+    item = await board.create(SESSION_ITEM, closes_on=COMMENT_DONE)
+    assert (item["held_by"], item["closes_on"]) == (OPERATOR.identity, COMMENT_DONE)
+    closed = await board.close(item["id"], "commented", comment=COMMENT)
+    assert (closed["status"], closed["fact"]) == ("done", COMMENT_DONE)
+    shown = await board.shown(item["id"])
+    assert (shown["resolution"], shown["result"], shown["closed_by"]) == (
+        "done",
+        {"cause": "commented", "fact": COMMENT_DONE, "comment": COMMENT},
+        RECONCILER.identity,
+    )
+
+
+@pytest.mark.parametrize(
+    ("item", "refusal"),
+    [
+        (MANUAL, "comment-done is a session item's fact, not a manual item's"),
+        (KUBECTL, "comment-done is a session item's fact, not a kubectl item's"),
+        (MUSIC_TOOL, "comment-done is a session item's fact, not a music-tool item's"),
+        (PR_MERGE, "comment-done is a session item's fact, not a pr-merge item's"),
+        (TERRAFORM_APPLY, "comment-done is a session item's fact, not a terraform-apply item's"),
+        (DECISION, "a decision item takes no comment-done fact"),
+        (PR_APPROVE, "which the board names itself"),
+    ],
+    ids=["manual", "kubectl", "music-tool", "pr-merge", "terraform-apply", "decision", "approve"],
+)
+async def test_comment_done_is_refused_on_any_other_kind(
+    board: Board, item: dict[str, Any], refusal: str
+) -> None:
+    for identity, tool in ((AS_SESSION, "create_item"), (AS_RECONCILER, "write_operator_item")):
+        with pytest.raises(ToolError, match=refusal):
+            await board.call(identity, tool, item=item, closes_on=COMMENT_DONE)
+    assert (await board.call(AS_OPERATOR, "list_items"))["items"] == []
+
+
+async def test_comment_done_is_refused_on_a_session_item_with_no_ticket(board: Board) -> None:
+    keyed = SESSION_ITEM | {"ticket": None}
+    for identity, tool in ((AS_SESSION, "create_item"), (AS_RECONCILER, "write_operator_item")):
+        with pytest.raises(ToolError, match="needs an item with a ticket"):
+            await board.call(
+                identity, tool, item=keyed, key="finding:press", closes_on=COMMENT_DONE
+            )
+    assert (await board.call(AS_OPERATOR, "list_items"))["items"] == []
+
+
+async def test_comment_done_refuses_any_other_cause_and_a_close_with_no_link(board: Board) -> None:
+    item = await board.create(SESSION_ITEM, closes_on=COMMENT_DONE)
+    for cause in ("merged", "ready", "approved", "applied", "head-moved"):
+        with pytest.raises(
+            ToolError, match=f"closes on comment-done, with the cause commented, not {cause}"
+        ):
+            await board.close(item["id"], cause)
+    with pytest.raises(ToolError, match="with the comment's link only"):
+        await board.close(item["id"], "commented")
+    with pytest.raises(ToolError, match="as done, never as superseded"):
+        await board.close(item["id"], "commented", comment=COMMENT, superseded=True)
+    assert (await board.shown(item["id"]))["open"] is True
+
+
+@pytest.mark.parametrize("link", NOT_COMMENTS)
+async def test_a_link_that_is_no_issue_comment_is_refused(board: Board, link: str) -> None:
+    item = await board.create(SESSION_ITEM, closes_on=COMMENT_DONE)
+    with pytest.raises(ToolError):
+        await board.close(item["id"], "commented", comment=link)
+    assert (await board.shown(item["id"]))["open"] is True
+
+
+async def test_commented_closes_no_item_that_did_not_declare_comment_done(board: Board) -> None:
+    merged = await board.create(POST_MERGE, closes_on=MERGED)
+    with pytest.raises(ToolError, match="with the cause merged, not commented"):
+        await board.close(merged["id"], "commented", comment=COMMENT)
+    undeclared = await board.create(SESSION_ITEM)
+    with pytest.raises(ToolError, match="declared no closes_on"):
+        await board.close(undeclared["id"], "commented", comment=COMMENT)
+    # Nor one the reconciler holds, nor a stage's, which close on any other cause it names.
+    own = await board.call(AS_RECONCILER, "write_operator_item", item=PR_APPROVE)
+    stage = await board.call(
+        AS_RECONCILER,
+        "write_stage_item",
+        item={"kind": "assess", "issue": {"repo": REPO, "number": 102}},
+    )
+    for item in (own["item"], stage["item"]):
+        for superseded in (True, False):
+            with pytest.raises(ToolError, match="declared no comment-done"):
+                await board.close(item["id"], "commented", comment=COMMENT, superseded=superseded)
+    for item in (merged, undeclared, own["item"], stage["item"]):
+        assert (await board.shown(item["id"]))["open"] is True
+
+
+@pytest.mark.parametrize(
+    ("item", "fact", "cause"),
+    [
+        (POST_MERGE, MERGED, "merged"),
+        (SESSION_ITEM, READY, "ready"),
+        (TERRAFORM_APPLY, APPLIED, "applied"),
+        (PR_APPROVE, None, "approved"),
+    ],
+    ids=["pr-merged", "pr-ready", "applied", "pr-approved"],
+)
+async def test_the_other_facts_refuse_a_link_and_close_as_before(
+    board: Board, item: dict[str, Any], fact: dict[str, Any] | None, cause: str
+) -> None:
+    created = await board.create(item, closes_on=fact)
+    with pytest.raises(ToolError, match=f"goes with the cause commented only, not {cause}"):
+        await board.close(created["id"], cause, comment=COMMENT)
+    assert (await board.shown(created["id"]))["open"] is True
+    await board.close(created["id"], cause)
+    shown = await board.shown(created["id"])
+    assert (shown["resolution"], shown["result"]) == (
+        "done",
+        {"cause": cause, "fact": fact or APPROVED},
+    )
+
+
+async def test_the_tools_and_the_migrations_name_comment_done(board: Board) -> None:
+    async with Client(board.server) as client:
+        listed = [tool.model_dump(by_alias=True) for tool in await client.list_tools()]
+    tools: dict[str, dict[str, Any]] = {tool["name"]: tool for tool in listed}
+    for name in ("create_item", "write_operator_item"):
+        arguments = tools[name]["inputSchema"]["properties"]
+        assert "comment-done" in arguments["closes_on"]["description"]
+    assert "`comment-done`" in tools["create_item"]["description"]
+    close = tools["close_for_fact"]
+    assert "`commented` for comment-done" in close["description"]
+    arguments = close["inputSchema"]["properties"]
+    assert "commented" in arguments["cause"]["description"]
+    assert "the cause commented" in arguments["comment"]["description"]
+    rows = (DEFAULT_MIGRATIONS_DIR / "README.md").read_text().splitlines()
+    row = next(line for line in rows if line.startswith("| `0042_closes_on_comment_done.sql`"))
+    for name in ("`comment-done`", "`commented`", "link"):
+        assert name in row
 
 
 # ---- what a done close lets go ----
