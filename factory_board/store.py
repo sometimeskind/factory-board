@@ -1012,8 +1012,9 @@ _CLAIM = sql.SQL(
 
 def _grant(data: dict[str, Any]) -> Grant:
     """A grant as `_GRANT` gives it."""
-    times = ("expires_at", "recorded_at", "ended_at", "revoked_at")
-    return Grant(**data | {name: _when(data[name]) for name in times})
+    names = ("expires_at", "recorded_at", "ended_at", "revoked_at")
+    times: dict[str, Any] = {name: _when(data[name]) for name in names}
+    return Grant(**data | times)
 
 
 def _claim(row: DictRow) -> Claim:
