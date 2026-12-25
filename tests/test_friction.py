@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from test_run_tools import running
 from test_server import AS_OPERATOR, RESULT
 
-from factory_board.kinds import STAGE_RESULTS, Friction, FrictionCost, FrictionKind
+from factory_board.kinds import STAGE_RESULTS, Friction, FrictionCost, FrictionKind, WorkResult
 
 if TYPE_CHECKING:
     from test_server import Board
@@ -60,7 +60,7 @@ def test_an_entry_is_a_listed_kind_a_pointer_a_cost_and_one_line() -> None:
 
 
 def test_at_most_five_entries_and_the_same_place_may_come_twice() -> None:
-    work = STAGE_RESULTS["work"]
+    work = WorkResult
     assert work.model_validate(BASE).friction == ()
     assert len(work.model_validate(BASE | {"friction": [FRICTION, FRICTION]}).friction) == 2
     assert len(work.model_validate(BASE | {"friction": [FRICTION] * 5}).friction) == 5

@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from factory_board.kinds import STAGE_RESULTS, Capability, Want, WantEffect
+from factory_board.kinds import STAGE_RESULTS, Capability, Want, WantEffect, WorkResult
 
 WANT = {
     "capability": "metrics",
@@ -40,7 +40,7 @@ def test_a_want_is_a_listed_capability_an_effect_and_one_line() -> None:
 
 
 def test_a_capability_is_wanted_once_and_at_most_five_are() -> None:
-    work = STAGE_RESULTS["work"]
+    work = WorkResult
     base = {"kind": "work", "outcome": "gave-up", "summary": "CI can't be read"}
     assert work.model_validate(base).wanted == ()
     assert (
