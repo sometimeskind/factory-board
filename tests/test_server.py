@@ -100,6 +100,8 @@ TOOLS = {
         "run",
         "pause",
         "resume",
+        "list_grants",
+        "revoke",
     }
     | READS,
     "session": {"create_item", "list_items", "update_pr_head"} | READS,
@@ -134,7 +136,15 @@ TOOLS = {
         "add_timeline_entry",
         "fold_page",
     },
-    "gateway": {"list_runs", "record_run", "whose_token", "record_refusal", "factory_history"},
+    "gateway": {
+        "list_runs",
+        "record_run",
+        "whose_token",
+        "record_refusal",
+        "record_grant",
+        "list_revokes",
+        "factory_history",
+    },
 }
 RESULT: dict[str, Any] = {
     "kind": "deploy-check",
@@ -208,6 +218,18 @@ CALLS: dict[str, dict[str, Any]] = {
         "capability": "delete",
         "reason": "The press is stuck.",
     },
+    "record_grant": {
+        "grant": "press-restart-1",
+        "run": "20260101-review-01",
+        "capability": "rollout-restart",
+        "target": "widgets/deployment/press",
+        "justification": "The press is stuck.",
+        "granted_by": "policy",
+        "expires": AHEAD,
+    },
+    "list_revokes": {},
+    "list_grants": {},
+    "revoke": {"grant": "press-restart-1"},
     "factory_history": {"run": "20260101-assess-01", "since": "2026-01-01T00:00:00+00:00"},
 }
 

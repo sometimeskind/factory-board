@@ -2248,6 +2248,27 @@ RefusedTarget = Annotated[
 ]
 
 
+# --- What the tool gateway granted (homelab#4471) ------------------------------------------
+# The board's copy of a grant. Its capability and target are spelled as a refused request's
+# are, and its justification is a `Why`. The SQL's CHECKs (migrations/0042_gateway_grants.sql)
+# use the same patterns and bounds.
+
+# A grant's ID, which the gateway chooses.
+GrantId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
+# What or who decided the grant, as the gateway names it. One line.
+GrantedBy = Annotated[
+    str, StringConstraints(min_length=1, max_length=100), AfterValidator(_one_line)
+]
+
+
+class GrantEnd(StrEnum):
+    """Why a grant ended, as the gateway says."""
+
+    EXPIRED = "expired"
+    REVOKED = "revoked"
+    CLAIM_ENDED = "claim-ended"
+
+
 # --- The issue snapshot (homelab#4122) ---------------------------------------------------
 # Every open issue in the factory's repos with its state, as the reconciler computes it, for
 # the overview page and a gauge per issue. The SQL's CHECKs (migrations/0033_issue_snapshot.sql,

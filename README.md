@@ -147,6 +147,12 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   `record_gateway_refusal`, a `SECURITY DEFINER` function, inserts a row for
   `process:gateway` alone, and nothing changes or deletes one
   ([What the gateway refused](#what-the-gateway-refused)).
+- What the tool gateway granted a run (`migrations/0042_gateway_grants.sql`) has one too,
+  `gateway_grants`, a copy the gateway sends. Every tier reads it and none has a grant to write
+  it. Two `SECURITY DEFINER` functions do: `record_gateway_grant`, for `process:gateway` alone,
+  inserts a grant and marks it ended, and `revoke_gateway_grant`, for the operator alone,
+  writes the revoke. Neither changes a grant's other facts, and nothing deletes one
+  ([What the gateway granted](#what-the-gateway-granted)).
 - `closed_by` (`migrations/0026_run_records_widened_and_history_gate.sql`) says who closed an
   item: a trigger writes `board.actor` into it on the close, the board's own closes (a
   cascade, a stale claim) included, and no tier has a grant on it. It is null on an item
@@ -330,13 +336,13 @@ hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
 
 | Tier | Tools |
 |---|---|
-| Operator | `list_items`, `get_item`, `done`, `answer`, `reply`, `defer`, `reject`, `bump`, `wake`, `run`, `pause`, `resume` |
+| Operator | `list_items`, `get_item`, `done`, `answer`, `reply`, `defer`, `reject`, `bump`, `wake`, `run`, `pause`, `resume`, `list_grants`, `revoke` ([What the gateway granted](#what-the-gateway-granted)) |
 | Session | `create_item`, `list_items`, `get_item`, `update_pr_head` |
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `report_issues`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `result_schemas`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `write_work_item`; a plan run also `my_issue_items` |
-| Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)), `whose_token` ([A run's gateway token](#a-runs-gateway-token)), `record_refusal` ([What the gateway refused](#what-the-gateway-refused)), `factory_history` ([The factory's history](#the-factorys-history)) |
+| Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)), `whose_token` ([A run's gateway token](#a-runs-gateway-token)), `record_refusal` ([What the gateway refused](#what-the-gateway-refused)), `record_grant`, `list_revokes` ([What the gateway granted](#what-the-gateway-granted)), `factory_history` ([The factory's history](#the-factorys-history)) |
 
 The operator and a session also have `list_pipeline_items` and `list_assessments`: the
 pipeline's queue can be read by every caller but the nightly, a run and the
@@ -568,6 +574,57 @@ Nothing calls the tool yet: the gateway's side is a later chunk.
 - No other caller can write one, and no tool edits or deletes one. Each logs a
   `[BOARD] verb=refusal` line with the run and the caller, and no text.
 
+### What the gateway granted
+
+A grant lets one run do one thing on the cluster for a time. The tool gateway makes it, holds
+it and decides on it; the board, which claude.ai reaches, is not the authority for a write on
+the cluster (homelab#3699). It holds a copy the gateway sends, shows it, and gives the operator
+one verb, which only takes away (homelab#4471, chunk 3 of homelab#4421;
+`migrations/0042_gateway_grants.sql`). Nothing calls the gateway's tools yet: its side is a
+later chunk, and until then a revoke reaches nobody.
+
+- **`record_grant(grant, run, capability, target, justification, granted_by, expires, ended)`**
+  (the gateway) sends one:
+
+  | Field | Holds |
+  |---|---|
+  | `grant` | Its ID, which the gateway chooses: a letter or digit, then up to 63 letters, digits, `.`, `_` or `-` |
+  | `run` | The run it was made to. One that was never claimed is refused; one whose claim has ended is not |
+  | `capability` | What the run may do, by the gateway's own name, spelled as a refused one's |
+  | `target` | What it may do it on: one line, at most 200 characters |
+  | `justification` | Why it was granted: one line, at most 300 characters |
+  | `granted_by` | What or who decided it, as the gateway names it: one line, at most 100 characters |
+  | `expires` | When it ends by itself, with a UTC offset, at most 7 days from when the board first gets it (before or after) |
+  | `ended` | Left out while it has not ended; then why: `expired`, `revoked` or `claim-ended` |
+
+  An unknown field, or a value past its bound, is refused and nothing is stored. The answer
+  has a `status` (`recorded`, `ended` or `unchanged`) and the grant's `state`.
+- **A grant's facts are written once.** A second send of its ID can only mark it ended, once.
+  The same send again changes nothing (`unchanged`). One with another value in any other field
+  is refused, and so is one that would bring an ended grant back or end it for another reason.
+- **`revoke(grant)`** (the operator) takes one away: the board records who and when. An
+  unknown ID is refused. Revoking twice changes nothing (`already revoked`), and so does
+  revoking one the gateway has marked ended (`already ended`). Nothing the gateway sends later
+  undoes a revoke; the answer to its send says `revoked`.
+- **`list_revokes()`** (the gateway) answers the IDs of the revoked grants it has not marked
+  ended yet, the earliest revoke first. One is listed until `record_grant` sends its end.
+- **Where it shows**: under `grants`, each entry with `grant`, `run`, `state`, `capability`,
+  `target`, `justification`, `granted_by`, `expires` and `recorded_at`; `ended` and `ended_at`
+  once the gateway marked it ended; `revoked_by` and `revoked_at` once the operator revoked it.
+  The key is absent when there is none.
+  - On the run's claim, in `get_item` (and a run's own `my_item`), oldest first.
+  - On the item in `list_pipeline_items`, open or closed, for all its runs, the earlier
+    claim's first.
+  - In **`list_grants()`** (the operator): the live ones of every run, the one that expires
+    first first.
+- **`state`** is worked out when it is read: `revoked` once the operator revoked it, else the
+  gateway's `ended`, else `expired` past its expiry, else `live`. A revoked grant with no
+  `ended` is one the gateway has not confirmed. A live one whose claim has ended stays `live`
+  until the gateway says otherwise, since the gateway is what honours it.
+- No other caller, a run or a session included, can send, change or revoke one, and no tool
+  makes, extends or deletes one. `record_grant` and `revoke` log a `[BOARD]` line
+  (`verb=grant`, `grant-ended` or `revoke`) with the grant, the run and the caller, and no text.
+
 ### What the tick reports
 
 Two things only the tick on pilot knows reach the board for the overview page (homelab#3672,
@@ -768,7 +825,8 @@ check the caller; no tier may write the claim columns or the counters.
   superseded; `answer` names it under `also_closed`.
 - `get_item` shows a stage item's `claims`: each run, its seat and the seat's type, when it
   claimed, how the claim ended (`closed`, `released` with its reason, `expired`), and what
-  the tool gateway refused the run ([What the gateway refused](#what-the-gateway-refused)).
+  the tool gateway refused the run ([What the gateway refused](#what-the-gateway-refused))
+  and granted it ([What the gateway granted](#what-the-gateway-granted)).
 
 ### A run's tools
 
