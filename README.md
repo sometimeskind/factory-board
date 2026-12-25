@@ -54,6 +54,7 @@ renders each one's command and picks its machine, except where the writer picks:
 | `factory_board/config.py` | Settings, read from the environment |
 | `factory_board/migrate.py` | The migration runner |
 | `factory_board/store.py` | The store: items, their edges and replies, read and written as the caller's tier |
+| `factory_board/listener.py` | The MCP's listener and how it stops ([Tools](#tools)) |
 | `factory_board/hook.py` | The Alertmanager hook, on a port of its own ([The Alertmanager hook](#the-alertmanager-hook)) |
 | `factory_board/web.py`, `factory_board/templates/` | The overview page and its browser sign-in ([The overview page](#the-overview-page)) |
 | `factory_board/overview.py` | What the overview page shows, read from the store ([What the page shows](#what-the-page-shows)) |
@@ -333,6 +334,11 @@ own database and nothing else: not Prometheus, not GitHub.
 `python -m factory_board serve` serves the MCP at `/mcp`, `/healthz`, the metrics on a
 port of their own, and the Alertmanager hook on a third ([The Alertmanager
 hook](#the-alertmanager-hook)). A tool outside the caller's row is refused.
+
+Told to stop, the server gives the MCP requests that are open 2 seconds to finish. Then it ends
+them itself, a stream at the point it has reached and a call with no answer yet with a 503, and
+logs how many at INFO (`factory_board/listener.py`): a rollout logs no error for a client that
+held a stream open.
 
 | Tier | Tools |
 |---|---|

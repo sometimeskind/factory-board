@@ -40,6 +40,7 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
     from factory_board import metrics, overview
     from factory_board.auth import build_auth, identity_resolver, postgres_store
     from factory_board.hook import build_app
+    from factory_board.listener import Listener
     from factory_board.matrix import client_for
     from factory_board.rooms import RoomSender
     from factory_board.server import build_server
@@ -93,7 +94,11 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
             )
             hooking = asyncio.create_task(hook.serve())
             try:
-                await mcp.run_async(transport="http", host=settings.host, port=settings.port)
+                # The hook takes the signals first and the MCP after it, so a SIGTERM reaches the
+                # MCP: once that has stopped, the hook does.
+                await asyncio.sleep(0)
+                # Not mcp.run_async: its server cancels what is open at shutdown as an error.
+                await Listener(mcp.http_app(), settings.host, settings.port).serve()
             finally:
                 hook.should_exit = True
                 await hooking
