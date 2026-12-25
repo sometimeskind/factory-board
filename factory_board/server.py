@@ -57,6 +57,8 @@ from factory_board.kinds import (
     GrantedBy,
     GrantEnd,
     GrantId,
+    GrantOutcome,
+    GrantUndo,
     HeadSha,
     Health,
     Identifier,
@@ -173,8 +175,9 @@ The reconciler reports each open issue of the factory's repos with the state it 
 reads the factory's history (factory_history: claims with their runs' records, and closed
 items) for an assess run that holds a live claim, and records each request of a run it refused
 (record_refusal), which the run's claim and its item show under `wanted`. It sends the board a
-copy of each grant it makes a run and of its end (record_grant), which the run's claim and its
-item show under `grants`. A tool outside the caller's tier is refused.
+copy of each grant it makes a run, of its end, and of the undo of the change made under it
+(record_grant), which the run's claim and its item show under `grants`. A tool outside the
+caller's tier is refused.
 
 A stage's run signs in with the token its claim returned, and has four tools. my_item reads
 the item the run holds. close_my_item closes it with the stage's result fields: that is the
@@ -216,9 +219,12 @@ answer.
 
 A grant lets one run do one thing on the cluster for a time. The tool gateway makes it and
 decides on it; the board holds a copy and can neither make nor extend one. The operator can
-list the grants that are live (list_grants) and take one away by its ID (revoke): the gateway
-reads the revoke and ends the grant. There is no undo. Revoke only when the operator asks for
-it, and show them the answer.
+list the grants that are live or whose change can still be undone (list_grants) and take one
+away by its ID (revoke): the gateway reads the revoke, ends the grant and undoes its change
+when it has an undo, also after the grant ended. A revoke can't be taken back. When a run
+marks a change to stay, the board writes the operator a decision item that names the grant;
+answering it undoes nothing, only revoke does. Revoke only when the operator asks for it, and
+show them the answer.
 
 Every verb on an item takes the item's ID, never a position in a list, and answers with a
 confirmation that repeats the item's subject and command: show it to the operator. A closed
@@ -421,7 +427,8 @@ def refusals_view(refusals: Sequence[Refusal]) -> dict[str, Any]:
 
 def grant_view(grant: Grant) -> dict[str, Any]:
     """The board's copy of a grant, as a tool shows it. `ended` is the gateway's word and
-    `revoked_by` the operator's act; each is there only once it happened."""
+    `revoked_by` the operator's act; each is there only once it happened. `undo` is there for
+    a grant whose change has one, and `outcome` once the change is `undone` or `kept`."""
     out: dict[str, Any] = {
         "grant": grant.id,
         "run": grant.run,
@@ -437,6 +444,10 @@ def grant_view(grant: Grant) -> dict[str, Any]:
         out |= {"ended": grant.ended, "ended_at": _iso(grant.ended_at)}
     if grant.revoked_by is not None:
         out |= {"revoked_by": grant.revoked_by, "revoked_at": _iso(grant.revoked_at)}
+    if grant.undo is not None:
+        out["undo"] = grant.undo
+    if grant.outcome is not None:
+        out["outcome"] = grant.outcome
     return out
 
 
@@ -1740,15 +1751,30 @@ def build_server(
         ended: Annotated[
             GrantEnd | None, Field(description="why it ended; left out while it has not")
         ] = None,
+        undo: Annotated[
+            GrantUndo | None,
+            Field(description="what undoing the change puts back, in one line; if it has an undo"),
+        ] = None,
+        outcome: Annotated[
+            GrantOutcome | None,
+            Field(description="undone, or kept once the run marked the change to stay"),
+        ] = None,
     ) -> dict[str, Any]:
         """Send the board its copy of a grant you made, and send it again with `ended` once
         the grant has ended. The board shows it on the run's claim and its item; it gives the
         run nothing. A run that was never claimed is refused.
 
-        A grant's facts are written once: a second send of its ID can only mark it ended, once.
-        The same send again changes nothing (`unchanged`); one with another fact, or one that
-        would bring an ended grant back, is refused. `state` in the answer is `revoked` when
-        the operator took the grant away, whatever you send: end the grant then."""
+        A grant's facts are written once: a second send of its ID can mark it ended, once, and
+        add its undo and the outcome. The same send again changes nothing (`unchanged`); one
+        with another fact, or one that would bring an ended grant back, is refused. `state` in
+        the answer is `revoked` when the operator took the grant away, whatever you send: end
+        the grant then.
+
+        Send `undo` with the grant or later, also after it ended (with its `ended`). It is
+        written once: another one is refused. Send `outcome` once the change is undone or
+        kept: it needs an undo, kept may become undone, and undone is final. A send without
+        one of the two leaves it as it is. The first `kept` writes the operator an item about
+        the change."""
 
         async def go(identity: Identity) -> dict[str, Any]:
             status, kept = await store.record_grant(
@@ -1762,12 +1788,15 @@ def build_server(
                     granted_by=granted_by,
                     expires_at=expires,
                     ended=None if ended is None else ended.value,
+                    undo=undo,
+                    outcome=None if outcome is None else outcome.value,
                 ),
+                operator_identity,
             )
             if status != "unchanged":
                 log.info(
                     "[BOARD] verb=%s grant=%s run=%s actor=%s",
-                    "grant" if status == "recorded" else "grant-ended",
+                    "grant" if status == "recorded" else f"grant-{status}",
                     kept.id,
                     kept.run,
                     identity.caller.identity,
@@ -1779,35 +1808,50 @@ def build_server(
     record_grant.__doc__ = f"{record_grant.__doc__}\n\n{CONTENT_RULE}"
 
     async def list_revokes() -> dict[str, Any]:
-        """The IDs of the grants the operator revoked that you have not marked ended, the
-        earliest revoke first. End each one, then send it with record_grant and `ended`: it
-        is listed until then."""
+        """What you have to settle, as grant IDs in two lists.
+
+        `grants`: the ones the operator revoked, the earliest revoke first. End each one, undo
+        its change when it has an undo, then send it with record_grant, `ended` and the
+        outcome `undone`: it is listed until it has ended and its change, if it has an undo,
+        is undone.
+
+        `closed`: the ones made to a run whose item has closed, the earliest close first,
+        until they are marked ended and, with an undo, have an outcome. A run whose claim
+        ended while its item stays open puts none here."""
 
         async def go(identity: Identity) -> dict[str, Any]:
-            return {"grants": await store.unended_revokes(identity.caller)}
+            return {
+                "grants": await store.open_revokes(identity.caller),
+                "closed": await store.closed_item_grants(identity.caller),
+            }
 
         return await call("list_revokes", GATEWAY, go)
 
     # ---- the operator and the grants ----
 
     async def list_grants() -> dict[str, Any]:
-        """The grants that are live, of every run, the one that expires first first: what the
-        tool gateway lets a run do now, on what, why, who granted it and until when. One that
-        was revoked, has ended or is past its expiry is not listed; get_item shows it on its
-        run's claim. The board's copy only: the gateway decides."""
+        """The grants that are live, of every run, and the ones whose change can still be
+        undone, the one that expires first first: what the tool gateway lets a run do, on
+        what, why, who granted it and until when. `state` says whether one is live. One with
+        an `undo` is listed until its `outcome` is `undone`, though it was revoked, has ended
+        or was kept; any other is listed while it is live, and get_item shows it on its run's
+        claim. The board's copy only: the gateway decides."""
 
         async def go(identity: Identity) -> dict[str, Any]:
-            live = await store.live_grants(identity.caller)
-            return {"grants": [grant_view(each) for each in live]}
+            standing = await store.standing_grants(identity.caller)
+            return {"grants": [grant_view(each) for each in standing]}
 
         return await call("list_grants", OPERATOR, go)
 
     async def revoke(
         grant: Annotated[GrantId, Field(description="the grant's ID, as list_grants shows it")],
     ) -> dict[str, Any]:
-        """Take a grant away from its run. The board records who revoked it and when, and the
-        tool gateway ends it when it next reads the revokes. There is no undo. Revoking it
-        again, or one the gateway says has ended, changes nothing; an unknown ID is refused."""
+        """Take a grant away from its run, and have the change made under it undone when it has
+        an `undo`. The board records who revoked it and when, and the tool gateway ends it and
+        undoes the change when it next reads the revokes. A revoke can't be taken back. A
+        grant with an undo can be revoked until its change is undone, also after it ended or
+        the run marked the change to stay. Revoking one again, or one that has ended and
+        leaves nothing to undo, changes nothing; an unknown ID is refused."""
 
         async def go(identity: Identity) -> dict[str, Any]:
             did, kept = await store.revoke_grant(identity.caller, grant)

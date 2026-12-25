@@ -151,8 +151,9 @@ What each tier may do with a row (`migrations/0003_access.sql`):
 - What the tool gateway granted a run (`migrations/0042_gateway_grants.sql`) has one too,
   `gateway_grants`, a copy the gateway sends. Every tier reads it and none has a grant to write
   it. Two `SECURITY DEFINER` functions do: `record_gateway_grant`, for `process:gateway` alone,
-  inserts a grant and marks it ended, and `revoke_gateway_grant`, for the operator alone,
-  writes the revoke. Neither changes a grant's other facts, and nothing deletes one
+  inserts a grant, marks it ended and writes its undo and the outcome, with the operator's item
+  about a change that stays; and `revoke_gateway_grant`, for the operator alone, writes the
+  revoke. Neither changes a grant's other facts, and nothing deletes one
   ([What the gateway granted](#what-the-gateway-granted)).
 - `closed_by` (`migrations/0026_run_records_widened_and_history_gate.sql`) says who closed an
   item: a trigger writes `board.actor` into it on the close, the board's own closes (a
@@ -597,8 +598,13 @@ one verb, which only takes away (homelab#4471, chunk 3 of homelab#4421;
 `record_grant`, and reads the operator's revokes with `list_revokes`, so a revoke ends the grant
 at the gateway.
 
-- **`record_grant(grant, run, capability, target, justification, granted_by, expires, ended)`**
-  (the gateway) sends one:
+A change made under a grant may have an undo (a scale to 0, a suspend, a paused sync). The
+change outlives its grant, so the board also keeps what undoing it puts back and what became
+of it, and the operator can take it back for as long as it stands (homelab#4539, chunk 1 of
+homelab#4533; `migrations/0044_gateway_grant_undo.sql`). The gateway does the undoing.
+
+- **`record_grant(grant, run, capability, target, justification, granted_by, expires, ended,
+  undo, outcome)`** (the gateway) sends one:
 
   | Field | Holds |
   |---|---|
@@ -610,34 +616,57 @@ at the gateway.
   | `granted_by` | What or who decided it, as the gateway names it: one line, at most 100 characters |
   | `expires` | When it ends by itself, with a UTC offset, at most 7 days from when the board first gets it (before or after) |
   | `ended` | Left out while it has not ended; then why: `expired`, `revoked` or `claim-ended` |
+  | `undo` | Optional: what undoing the change puts back, one line, at most 300 characters. Left out for a change with no undo |
+  | `outcome` | Optional: what became of the change: `undone` once it was taken back, `kept` when the run marked it to stay |
 
   An unknown field, or a value past its bound, is refused and nothing is stored. The answer
-  has a `status` (`recorded`, `ended` or `unchanged`) and the grant's `state`.
-- **A grant's facts are written once.** A second send of its ID can only mark it ended, once.
-  The same send again changes nothing (`unchanged`). One with another value in any other field
-  is refused, and so is one that would bring an ended grant back or end it for another reason.
+  has a `status` (`recorded`, `ended`, `updated` for a send that added an undo or an outcome
+  and no end, or `unchanged`) and the grant's `state`.
+- **A grant's facts are written once.** A second send of its ID can mark it ended, once, and
+  add its undo and the outcome. The same send again changes nothing (`unchanged`). One with
+  another value in any other field is refused, and so is one that would bring an ended grant
+  back or end it for another reason.
+- **The undo and the outcome.** The undo is written once, on the first send or a later one,
+  also after the grant has ended; another one is refused. An outcome needs an undo. `kept` may
+  become `undone`, and `undone` is final. A send that leaves one of the two out says nothing
+  about it: what the board holds stays. An `undone` change does not end its grant: the end is
+  sent as for any other.
+- **A change that stays.** The first `kept` of a grant writes one `decision` item for the
+  operator, by `process:board` and under the key `grant-kept:<grant>`, in the same
+  transaction. It names the grant's ID, the capability, the target and the undo, and says that
+  `revoke` on that ID undoes the change. It has no ticket, so it holds no issue. Its answer
+  only closes it: the undo is the revoke's. No later send of the grant writes a second one.
 - **`revoke(grant)`** (the operator) takes one away: the board records who and when. An
-  unknown ID is refused. Revoking twice changes nothing (`already revoked`), and so does
-  revoking one the gateway has marked ended (`already ended`). Nothing the gateway sends later
-  undoes a revoke; the answer to its send says `revoked`.
-- **`list_revokes()`** (the gateway) answers the IDs of the revoked grants it has not marked
-  ended yet, the earliest revoke first. One is listed until `record_grant` sends its end.
+  unknown ID is refused. A grant whose change has an undo and is not `undone` can be revoked
+  though it has ended or was `kept`: the gateway then undoes the change. Revoking twice changes
+  nothing (`already revoked`), and so does revoking one the gateway has marked ended that
+  leaves nothing to undo (`already ended`). Nothing the gateway sends later undoes a revoke;
+  the answer to its send says `revoked`.
+- **`list_revokes()`** (the gateway) answers two lists of grant IDs:
+  - `grants`: the ones the operator revoked, the earliest revoke first. One is listed until
+    `record_grant` has sent its end and, when it has an undo, the outcome `undone`.
+  - `closed`: the ones made to a run whose item has closed, however it closed, the earliest
+    close first. One is listed until it is marked ended and, when it has an undo, has an
+    outcome, `kept` or `undone`. A claim that ended or was released while its item stays open
+    puts none here.
 - **Where it shows**: under `grants`, each entry with `grant`, `run`, `state`, `capability`,
   `target`, `justification`, `granted_by`, `expires` and `recorded_at`; `ended` and `ended_at`
-  once the gateway marked it ended; `revoked_by` and `revoked_at` once the operator revoked it.
-  The key is absent when there is none.
+  once the gateway marked it ended; `revoked_by` and `revoked_at` once the operator revoked it;
+  `undo` and `outcome` once the gateway sent them. The key is absent when there is none.
   - On the run's claim, in `get_item` (and a run's own `my_item`), oldest first.
   - On the item in `list_pipeline_items`, open or closed, for all its runs, the earlier
     claim's first.
-  - In **`list_grants()`** (the operator): the live ones of every run, the one that expires
-    first first.
+  - In **`list_grants()`** (the operator): the live ones of every run, and every one with an
+    undo whose change is not `undone` (ended, revoked and `kept` ones included), the one that
+    expires first first.
 - **`state`** is worked out when it is read: `revoked` once the operator revoked it, else the
   gateway's `ended`, else `expired` past its expiry, else `live`. A revoked grant with no
   `ended` is one the gateway has not confirmed. A live one whose claim has ended stays `live`
   until the gateway says otherwise, since the gateway is what honours it.
 - No other caller, a run or a session included, can send, change or revoke one, and no tool
   makes, extends or deletes one. `record_grant` and `revoke` log a `[BOARD]` line
-  (`verb=grant`, `grant-ended` or `revoke`) with the grant, the run and the caller, and no text.
+  (`verb=grant`, `grant-ended`, `grant-updated` or `revoke`) with the grant, the run and the
+  caller, and no text.
 
 ### What the tick reports
 
