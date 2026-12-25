@@ -505,7 +505,7 @@ async def test_the_tools_and_the_migrations_name_comment_done(board: Board) -> N
     assert "commented" in arguments["cause"]["description"]
     assert "the cause commented" in arguments["comment"]["description"]
     rows = (DEFAULT_MIGRATIONS_DIR / "README.md").read_text().splitlines()
-    row = next(line for line in rows if line.startswith("| `0042_closes_on_comment_done.sql`"))
+    row = next(line for line in rows if line.startswith("| `0043_closes_on_comment_done.sql`"))
     for name in ("`comment-done`", "`commented`", "link"):
         assert name in row
 

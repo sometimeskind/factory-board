@@ -198,6 +198,14 @@ class RecordConflict(StoreError):
     """The run's claim holds a record already, and it is not the one sent."""
 
 
+class GrantConflict(StoreError):
+    """The board holds this grant with other facts, or as ended: a send can't change that."""
+
+
+class UnknownGrant(StoreError):
+    """The gateway sent no grant with this ID, so there is nothing to revoke."""
+
+
 class NoLiveAssessClaim(NotPermitted):
     """The run the history is asked for holds no live assess claim."""
 
@@ -373,6 +381,42 @@ class Refusal:
 
 
 @dataclass(frozen=True)
+class NewGrant:
+    """A grant as the tool gateway sends it. `ended` says why it ended, once it has."""
+
+    id: str
+    run: str
+    capability: str
+    target: str
+    justification: str
+    granted_by: str
+    expires_at: datetime
+    ended: str | None = None
+
+
+@dataclass(frozen=True)
+class Grant:
+    """The board's copy of a grant (migrations/0042_gateway_grants.sql). `state` is derived
+    when it is read: `revoked` once the operator or the gateway took it away, else why the
+    gateway says it ended, else `expired` past its expiry, else `live`."""
+
+    id: str
+    run: str
+    capability: str
+    target: str
+    justification: str
+    granted_by: str
+    expires_at: datetime
+    recorded_at: datetime
+    state: str
+    # What the gateway said, and what the operator did: a grant may have both.
+    ended: str | None
+    ended_at: datetime | None
+    revoked_by: str | None
+    revoked_at: datetime | None
+
+
+@dataclass(frozen=True)
 class Claim:
     """One claim of an item for a run. `ending` is None while it runs."""
 
@@ -393,6 +437,8 @@ class Claim:
     seat_type: str | None
     # The run's requests the tool gateway refused, oldest first.
     refusals: tuple[Refusal, ...] = ()
+    # What the tool gateway granted the run, oldest first.
+    grants: tuple[Grant, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -938,15 +984,37 @@ def _gateway_run(data: dict[str, Any] | None) -> GatewayRun | None:
     )
 
 
+# The gateway_grants row `g` as one JSON object, with its state (`Grant`).
+_GRANT = sql.SQL(
+    """
+    to_jsonb(g) || jsonb_build_object('state', CASE
+        WHEN g.revoked_at IS NOT NULL THEN 'revoked'
+        WHEN g.ended IS NOT NULL THEN g.ended
+        WHEN g.expires_at <= now() THEN 'expired'
+        ELSE 'live'
+    END)
+    """
+)
+
 _CLAIM = sql.SQL(
     """
     c.run, c.item_id, i.kind AS stage, i.urgent, c.claimed_at, c.expires_at, c.ended_at,
     c.ending, c.reason, c.decision_id, c.seat, c.seat_type,
     ARRAY(
         SELECT to_jsonb(g) - 'n' FROM gateway_refusals AS g WHERE g.run = c.run ORDER BY g.n
-    ) AS refusals
+    ) AS refusals,
+    ARRAY(
+        SELECT {grant} FROM gateway_grants AS g WHERE g.run = c.run ORDER BY g.recorded_at, g.id
+    ) AS grants
     """
-)
+).format(grant=_GRANT)
+
+
+def _grant(data: dict[str, Any]) -> Grant:
+    """A grant as `_GRANT` gives it."""
+    names = ("expires_at", "recorded_at", "ended_at", "revoked_at")
+    times: dict[str, Any] = {name: _when(data[name]) for name in names}
+    return Grant(**data | times)
 
 
 def _claim(row: DictRow) -> Claim:
@@ -954,7 +1022,11 @@ def _claim(row: DictRow) -> Claim:
         Refusal(**entry | {"refused_at": datetime.fromisoformat(entry["refused_at"])})
         for entry in row["refusals"]
     )
-    return Claim(**{name: row[name] for name in _CLAIM_FIELDS}, refusals=refusals)
+    return Claim(
+        **{name: row[name] for name in _CLAIM_FIELDS},
+        refusals=refusals,
+        grants=tuple(_grant(entry) for entry in row["grants"]),
+    )
 
 
 def new_run_token() -> str:
@@ -1360,7 +1432,7 @@ class Store:
         """Close an item a person holds as done, because the fact it declared came about.
         `comment` is the link of the comment that says so, for the cause `commented` only.
         The reconciler only; the rules are close_for_fact's
-        (migrations/0042_closes_on_comment_done.sql): NotClosable says which one refused,
+        (migrations/0043_closes_on_comment_done.sql): NotClosable says which one refused,
         ItemWaiting and ItemClosed as for done."""
         async with self._as(caller) as conn:
             await conn.execute("SELECT close_for_fact(%s, %s, %s)", (item_id, cause, comment))
@@ -1904,6 +1976,104 @@ class Store:
             found: dict[str, tuple[Refusal, ...]] = {}
             for row in await cur.fetchall():
                 found[row[0]] = (*found.get(row[0], ()), Refusal(*row[1:]))
+        return found
+
+    # ---- the gateway's grants (migrations/0042_gateway_grants.sql) ----
+
+    @staticmethod
+    async def _fetch_grant(conn: Connection, grant_id: str) -> Grant:
+        cur = await conn.execute(
+            sql.SQL("SELECT {} FROM gateway_grants AS g WHERE g.id = %s").format(_GRANT),
+            (grant_id,),
+        )
+        row = await cur.fetchone()
+        assert row is not None
+        return _grant(row[0])
+
+    async def record_grant(self, caller: Caller, new: NewGrant) -> tuple[str, Grant]:
+        """Keep the board's copy of a grant the tool gateway made, or mark one it sent before
+        as ended: `recorded`, `ended`, or `unchanged` for the same send again; and the grant
+        as it is now. Raises UnknownRun for a run that was never claimed, and GrantConflict
+        for a send that would change a fact or bring an ended grant back. The gateway only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT record_gateway_grant(%s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    new.id,
+                    new.run,
+                    new.capability,
+                    new.target,
+                    new.justification,
+                    new.granted_by,
+                    new.expires_at,
+                    new.ended,
+                ),
+            )
+            row = await cur.fetchone()
+            assert row is not None
+            if row[0] == "none":
+                raise UnknownRun(f"no claim was made for run {new.run}")
+            if row[0] == "differs":
+                raise GrantConflict(f"grant {new.id} is recorded with other facts, which stay")
+            if row[0] == "over":
+                raise GrantConflict(f"grant {new.id} has ended, and that stays as it is")
+            return row[0], await self._fetch_grant(conn, new.id)
+
+    async def revoke_grant(self, caller: Caller, grant_id: str) -> tuple[str, Grant]:
+        """Take a grant away: `revoked`; or `repeat` for one revoked before and `ended` for
+        one the gateway marked ended, which change nothing; and the grant as it is now.
+        Raises UnknownGrant when the gateway sent no such grant. The operator only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute("SELECT revoke_gateway_grant(%s)", (grant_id,))
+            row = await cur.fetchone()
+            assert row is not None
+            if row[0] == "none":
+                raise UnknownGrant(f"no grant {grant_id}")
+            return row[0], await self._fetch_grant(conn, grant_id)
+
+    async def unended_revokes(self, caller: Caller) -> list[str]:
+        """The IDs of the grants the operator revoked that the gateway has not marked ended,
+        the earliest revoke first."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT id FROM gateway_grants WHERE revoked_at IS NOT NULL AND ended IS NULL "
+                "ORDER BY revoked_at, id"
+            )
+            return [row[0] for row in await cur.fetchall()]
+
+    async def live_grants(self, caller: Caller) -> list[Grant]:
+        """Every run's grants that are live: not ended, not revoked and not past their expiry.
+        The one that expires first comes first."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                sql.SQL(
+                    "SELECT {} FROM gateway_grants AS g "
+                    "WHERE g.ended IS NULL AND g.revoked_at IS NULL AND g.expires_at > now() "
+                    "ORDER BY g.expires_at, g.id"
+                ).format(_GRANT)
+            )
+            return [_grant(row[0]) for row in await cur.fetchall()]
+
+    async def list_grants(
+        self, caller: Caller, item_ids: Sequence[str]
+    ) -> dict[str, tuple[Grant, ...]]:
+        """What the tool gateway granted the runs that claimed these items, by item: the
+        earlier claim's first, then oldest first. An item with none is left out."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                sql.SQL(
+                    """
+                SELECT c.item_id, {}
+                FROM gateway_grants AS g JOIN claims AS c ON c.run = g.run
+                WHERE c.item_id = ANY(%s)
+                ORDER BY c.claimed_at, c.run, g.recorded_at, g.id
+                """
+                ).format(_GRANT),
+                (list(item_ids),),
+            )
+            found: dict[str, tuple[Grant, ...]] = {}
+            for row in await cur.fetchall():
+                found[row[0]] = (*found.get(row[0], ()), _grant(row[1]))
         return found
 
     async def record_heartbeat(self, caller: Caller) -> datetime:

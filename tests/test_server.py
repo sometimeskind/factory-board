@@ -100,6 +100,8 @@ TOOLS = {
         "run",
         "pause",
         "resume",
+        "list_grants",
+        "revoke",
     }
     | READS,
     "session": {"create_item", "list_items", "update_pr_head"} | READS,
@@ -134,7 +136,15 @@ TOOLS = {
         "add_timeline_entry",
         "fold_page",
     },
-    "gateway": {"list_runs", "record_run", "whose_token", "record_refusal", "factory_history"},
+    "gateway": {
+        "list_runs",
+        "record_run",
+        "whose_token",
+        "record_refusal",
+        "record_grant",
+        "list_revokes",
+        "factory_history",
+    },
 }
 RESULT: dict[str, Any] = {
     "kind": "deploy-check",
@@ -208,6 +218,18 @@ CALLS: dict[str, dict[str, Any]] = {
         "capability": "delete",
         "reason": "The press is stuck.",
     },
+    "record_grant": {
+        "grant": "press-restart-1",
+        "run": "20260101-review-01",
+        "capability": "rollout-restart",
+        "target": "widgets/deployment/press",
+        "justification": "The press is stuck.",
+        "granted_by": "policy",
+        "expires": AHEAD,
+    },
+    "list_revokes": {},
+    "list_grants": {},
+    "revoke": {"grant": "press-restart-1"},
     "factory_history": {"run": "20260101-assess-01", "since": "2026-01-01T00:00:00+00:00"},
 }
 
@@ -246,6 +268,15 @@ async def test_the_tools_are_the_three_rows(board: Board) -> None:
     async with Client(board.server) as client:
         names = {tool.name for tool in await client.list_tools()}
     assert names == set().union(*TOOLS.values()) == set(CALLS)
+
+
+async def test_create_item_names_only_a_pr_still_to_merge_for_pr_merged(board: Board) -> None:
+    """The reconciler closes on a merge later than the item, so a merged PR never closes one."""
+    async with Client(board.server) as client:
+        tools = {tool.name: tool.description or "" for tool in await client.list_tools()}
+    description = " ".join(tools["create_item"].split())
+    assert "a post-merge item names its PR" not in description
+    assert "only when the PR merges after the item is written" in description
 
 
 async def test_the_mcp_s_port_does_not_serve_the_alertmanager_hook(board: Board) -> None:

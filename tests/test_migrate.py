@@ -241,7 +241,8 @@ def test_0014_applies_on_a_database_at_0013(
         "0039_supersede_reconciler_decisions",
         "0040_waiting_issue_state",
         "0041_gateway_refusals",
-        "0042_closes_on_comment_done",
+        "0042_gateway_grants",
+        "0043_closes_on_comment_done",
     ]
     with as_tier(app_url, DISPATCHER) as tier:
         tier.execute(

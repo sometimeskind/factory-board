@@ -308,7 +308,7 @@ def test_close_for_fact_refuses_a_decision(
     assert state(owner) == (True, None, None)
 
 
-# ---- comment-done, on a session item with a ticket only (0042) ----
+# ---- comment-done, on a session item with a ticket only (0043) ----
 
 
 def test_comment_done_closes_with_the_comment_s_link(
@@ -409,7 +409,7 @@ def test_the_other_facts_refuse_a_link_and_close_as_before(
 
 
 def test_a_call_with_two_arguments_still_closes(app_url: str, owner: psycopg.Connection) -> None:
-    """The board that still runs while 0042 applies calls it so."""
+    """The board that still runs while 0043 applies calls it so."""
     write(app_url, closes_on=Jsonb(MERGED))
     with as_tier(app_url, RECONCILER) as conn:
         conn.execute("SELECT close_for_fact(%s, %s)", (ITEM, "merged"))

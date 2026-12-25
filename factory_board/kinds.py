@@ -903,7 +903,7 @@ PR_APPROVED = "pr-approved"
 # The cause that records a comment's link, and the only one that takes it.
 COMMENTED = "commented"
 # The link of a comment on a GitHub issue. The SQL's close_for_fact checks the same pattern
-# (migrations/0042_closes_on_comment_done.sql).
+# (migrations/0043_closes_on_comment_done.sql).
 CommentLink = Annotated[
     str,
     StringConstraints(
@@ -923,7 +923,7 @@ CLOSES_ON_CAUSES: dict[str, tuple[str, ...]] = {
 
 
 # The kinds of item each fact may close, as the SQL's board_closes_on_kinds lists them
-# (migrations/0024_closes_on_kinds.sql, comment-done in 0042). The operator chose it on
+# (migrations/0024_closes_on_kinds.sql, comment-done in 0043). The operator chose it on
 # 2026-12-11: a PR fact may close every kind a person holds but a decision, since a merge
 # can't stand in for an answer. A pr-approve item takes only its own fact, which the board
 # writes.
@@ -2271,6 +2271,27 @@ RefusedCapability = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{
 RefusedTarget = Annotated[
     str, StringConstraints(min_length=1, max_length=200), AfterValidator(_one_line)
 ]
+
+
+# --- What the tool gateway granted (homelab#4471) ------------------------------------------
+# The board's copy of a grant. Its capability and target are spelled as a refused request's
+# are, and its justification is a `Why`. The SQL's CHECKs (migrations/0042_gateway_grants.sql)
+# use the same patterns and bounds.
+
+# A grant's ID, which the gateway chooses.
+GrantId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
+# What or who decided the grant, as the gateway names it. One line.
+GrantedBy = Annotated[
+    str, StringConstraints(min_length=1, max_length=100), AfterValidator(_one_line)
+]
+
+
+class GrantEnd(StrEnum):
+    """Why a grant ended, as the gateway says."""
+
+    EXPIRED = "expired"
+    REVOKED = "revoked"
+    CLAIM_ENDED = "claim-ended"
 
 
 # --- The issue snapshot (homelab#4122) ---------------------------------------------------
