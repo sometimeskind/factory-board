@@ -30,6 +30,7 @@ from factory_board.kinds import (
     BOARD_WAIT_FACTS,
     CLOSES_ON_CAUSES,
     CLOSES_ON_KINDS,
+    COMMENTED,
     FAILED_RUN_RELEASES,
     MAX_WAIT_DAYS,
     MAX_WORK_PULL_REQUESTS,
@@ -47,6 +48,7 @@ from factory_board.kinds import (
     AssessResult,
     ClaimHash,
     ClosesOn,
+    CommentLink,
     Decision,
     DeployCheck,
     DeployOutcome,
@@ -266,7 +268,8 @@ ClosesOnArgument = Annotated[
             "the fact on GitHub that shows the step is done, for the reconciler to close the "
             "item on: pr-merged {repo, number} or pr-ready {repo, branch} (a PR from the "
             "branch out of draft, or merged) on any kind but a decision, applied "
-            "{module, pr} on a terraform-apply item"
+            "{module, pr} on a terraform-apply item, comment-done (no other field; a comment "
+            "on the item's ticket says the item is done) on a session item with a ticket"
         )
     ),
 ]
@@ -1033,6 +1036,10 @@ def build_server(
         itself. Leave it out when no fact on GitHub shows the step done. It is set here and
         never changed.
 
+        `comment-done` is the `closes_on` of a session item whose step ends in no PR: a
+        comment on the item's ticket says the item is done. It has no other field, and goes
+        on a `session` item with a ticket only.
+
         A stage's run writes only the kinds its stage may: a deploy-check run a decision. A
         run's item is urgent exactly when the item the run holds is urgent (a run woken by a
         page hands the operator an urgent decision); a session's item is never urgent. An
@@ -1364,12 +1371,22 @@ def build_server(
         item_id: ItemId,
         cause: Annotated[
             Identifier,
-            Field(description="the fact, by name: approved, merged, ready, applied, head-moved"),
+            Field(
+                description="the fact, by name: approved, merged, ready, applied, commented, "
+                "head-moved"
+            ),
         ],
         superseded: Annotated[
             bool,
             Field(description="true when the fact went away; false when it came about"),
         ] = True,
+        comment: Annotated[
+            CommentLink | None,
+            Field(
+                description="with the cause commented, and required then: the link of the GitHub "
+                "issue comment that says the item is done; refused with any other cause"
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         """Close an item because of what GitHub shows: a PR item the reconciler holds, as done
         (the approval or the merge is there) or as superseded (the head moved, the PR closed);
@@ -1379,10 +1396,12 @@ def build_server(
 
         An item the operator holds closes as done only, and only when it declared a
         closes_on whose cause this is: `merged` for pr-merged, `ready` for pr-ready,
-        `applied` for applied, and `approved` or `merged` for a session's pr-approve item
-        (its fact is pr-approved). The result records the cause and the fact. Any other close
-        of such an item is refused: it stays the operator's. A done close lets the items that
-        wait on it go ahead, as the operator's done does.
+        `applied` for applied, `commented` for comment-done, and `approved` or `merged` for a
+        session's pr-approve item (its fact is pr-approved). The result records the cause and
+        the fact. A `commented` close needs `comment`, the comment's link, and records it in
+        the result too; no other cause takes one. Any other close of such an item is refused:
+        it stays the operator's. A done close lets the items that wait on it go ahead, as the
+        operator's done does.
 
         One kind of item the operator holds closes as superseded: a decision you wrote
         yourself, when the fact it asked about went away. Its key says which causes do:
@@ -1441,14 +1460,28 @@ def build_server(
                     f"item {item.id} closes on {fact.get('type')}, with the cause "
                     f"{' or '.join(causes) or '(none)'}, not {cause}"
                 )
-            closed = await store.close_for_fact(identity.caller, item.id, cause)
+            if cause == COMMENTED and comment is None:
+                raise ToolError(
+                    f"item {item.id} closes on the cause {COMMENTED} with the comment's link "
+                    "only: name it in comment"
+                )
+            closed = await store.close_for_fact(identity.caller, item.id, cause, comment)
             record("close", closed, identity)
             return {"status": "done", "confirmation": _confirmation(closed), "fact": fact}
 
         async def run(identity: Identity) -> dict[str, Any]:
+            if comment is not None and cause != COMMENTED:
+                raise ToolError(
+                    f"comment goes with the cause {COMMENTED} only, not {cause}: leave it out"
+                )
             item = await store.get_item(identity.caller, item_id)
             if item.assignee == "operator" and _held_by_a_person(item):
                 return await close_person_s_item(identity, item)
+            if cause == COMMENTED:
+                raise ToolError(
+                    f"item {item.id} declared no comment-done, and the cause {COMMENTED} closes "
+                    "no other item"
+                )
             if item.assignee != "operator" and not superseded:
                 if item.kind != "merge":
                     raise ToolError("a stage's item is closed as done by its run only")

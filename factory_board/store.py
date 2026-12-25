@@ -1426,12 +1426,16 @@ class Store:
                 },
             )
 
-    async def close_for_fact(self, caller: Caller, item_id: str, cause: str) -> Item:
+    async def close_for_fact(
+        self, caller: Caller, item_id: str, cause: str, comment: str | None = None
+    ) -> Item:
         """Close an item a person holds as done, because the fact it declared came about.
-        The reconciler only; the rules are close_for_fact's (migrations/0022_closes_on.sql):
-        NotClosable says which one refused, ItemWaiting and ItemClosed as for done."""
+        `comment` is the link of the comment that says so, for the cause `commented` only.
+        The reconciler only; the rules are close_for_fact's
+        (migrations/0043_closes_on_comment_done.sql): NotClosable says which one refused,
+        ItemWaiting and ItemClosed as for done."""
         async with self._as(caller) as conn:
-            await conn.execute("SELECT close_for_fact(%s, %s)", (item_id, cause))
+            await conn.execute("SELECT close_for_fact(%s, %s, %s)", (item_id, cause, comment))
             item = await self._fetch(conn, item_id)
         assert item is not None
         return item

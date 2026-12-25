@@ -886,11 +886,31 @@ class Applied(_Model):
     pr: PullRequest
 
 
-ClosesOn = Annotated[PrMerged | PrReady | Applied, Field(discriminator="type")]
+class CommentDone(_Model):
+    """A comment on the item's ticket says the item is done (homelab#4463). Closes on the
+    cause `commented`, with the comment's link. On a session item with a ticket only; the
+    item's ID and ticket are all it needs."""
+
+    type: Literal["comment-done"]
+
+
+ClosesOn = Annotated[PrMerged | PrReady | Applied | CommentDone, Field(discriminator="type")]
 
 # The fact the board writes itself on a pr-approve item a person holds: its own PR's
 # approval at its head, or its merge. No writer names it.
 PR_APPROVED = "pr-approved"
+
+# The cause that records a comment's link, and the only one that takes it.
+COMMENTED = "commented"
+# The link of a comment on a GitHub issue. The SQL's close_for_fact checks the same pattern
+# (migrations/0043_closes_on_comment_done.sql).
+CommentLink = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}"
+        r"/issues/[1-9][0-9]{0,9}#issuecomment-[1-9][0-9]{0,15}$"
+    ),
+]
 
 # The causes each fact closes on, as the SQL's board_closes_on_causes lists them.
 CLOSES_ON_CAUSES: dict[str, tuple[str, ...]] = {
@@ -898,13 +918,15 @@ CLOSES_ON_CAUSES: dict[str, tuple[str, ...]] = {
     "pr-ready": ("ready",),
     "applied": ("applied",),
     PR_APPROVED: ("approved", "merged"),
+    "comment-done": (COMMENTED,),
 }
 
 
 # The kinds of item each fact may close, as the SQL's board_closes_on_kinds lists them
-# (migrations/0024_closes_on_kinds.sql). The operator chose it on 2026-12-11: a PR fact may
-# close every kind a person holds but a decision, since a merge can't stand in for an
-# answer. A pr-approve item takes only its own fact, which the board writes.
+# (migrations/0024_closes_on_kinds.sql, comment-done in 0043). The operator chose it on
+# 2026-12-11: a PR fact may close every kind a person holds but a decision, since a merge
+# can't stand in for an answer. A pr-approve item takes only its own fact, which the board
+# writes.
 _PR_FACT_KINDS: tuple[str, ...] = tuple(
     kind.value
     for kind in OperatorKind
@@ -915,6 +937,7 @@ CLOSES_ON_KINDS: dict[str, tuple[str, ...]] = {
     "pr-ready": _PR_FACT_KINDS,
     "applied": (OperatorKind.TERRAFORM_APPLY.value,),
     PR_APPROVED: (OperatorKind.PR_APPROVE.value,),
+    "comment-done": (OperatorKind.SESSION.value,),
 }
 
 # The keys of the decisions the reconciler writes for the operator, and the causes that
@@ -978,6 +1001,8 @@ def closes_on_refusal(item: OperatorItem, closes_on: ClosesOn) -> str | None:
         and (closes_on.module, closes_on.pr) != (item.module, item.pr)
     ):
         return "an applied fact names the item's own module and PR"
+    if isinstance(closes_on, CommentDone) and item.ticket is None:
+        return "a comment-done fact needs an item with a ticket: the comment is on that issue"
     return None
 
 

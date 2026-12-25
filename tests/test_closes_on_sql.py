@@ -16,8 +16,10 @@ from typing import Any, cast
 import psycopg
 import pytest
 from helpers import (
+    COMMENT,
     DISPATCHER,
     NIGHTLY,
+    NOT_COMMENTS,
     NOT_SUPERSEDED_KEYS,
     NOT_SUPERSEDED_ON,
     OPERATOR,
@@ -46,7 +48,8 @@ APPLIED: dict[str, Any] = {
     "pr": {"repo": REPO, "number": 304},
 }
 APPROVED: dict[str, Any] = {"type": "pr-approved", "repo": REPO, "number": 202}
-CLOSE = "SELECT close_for_fact(%s, %s)"
+COMMENT_DONE: dict[str, Any] = {"type": "comment-done"}
+CLOSE = "SELECT close_for_fact(%s, %s, %s)"
 
 
 @pytest.fixture
@@ -80,9 +83,15 @@ def state(owner: psycopg.Connection, item_id: str = ITEM) -> tuple[Any, ...]:
     return found
 
 
-def close(app_url: str, cause: str, item_id: str = ITEM, caller: Caller = RECONCILER) -> Any:
+def close(
+    app_url: str,
+    cause: str,
+    item_id: str = ITEM,
+    caller: Caller = RECONCILER,
+    link: str | None = None,
+) -> Any:
     with as_tier(app_url, caller) as conn:
-        found = conn.execute(CLOSE, (item_id, cause)).fetchone()
+        found = conn.execute(CLOSE, (item_id, cause, link)).fetchone()
     assert found is not None
     return found[0]
 
@@ -299,6 +308,114 @@ def test_close_for_fact_refuses_a_decision(
     assert state(owner) == (True, None, None)
 
 
+# ---- comment-done, on a session item with a ticket only (0043) ----
+
+
+def test_comment_done_closes_with_the_comment_s_link(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    write(app_url, closes_on=Jsonb(COMMENT_DONE))
+    assert close(app_url, "commented", link=COMMENT) == COMMENT_DONE
+    assert state(owner) == (
+        False,
+        "done",
+        {"cause": "commented", "fact": COMMENT_DONE, "comment": COMMENT},
+    )
+
+
+@pytest.mark.parametrize(
+    "row",
+    [row for row in PR_FACT_KINDS if row["kind"] != "session"] + [{"kind": "decision"}],
+    ids=lambda row: row["kind"],
+)
+def test_comment_done_is_refused_on_any_other_kind(
+    app_url: str, owner: psycopg.Connection, row: dict[str, Any]
+) -> None:
+    refusal = f"a {row['kind']} item takes no comment-done fact"
+    for caller in (SESSION, RECONCILER):
+        with pytest.raises(errors.CheckViolation, match=refusal):
+            write(app_url, caller=caller, closes_on=Jsonb(COMMENT_DONE), **row)
+    assert owner.execute("SELECT count(*) FROM items").fetchone() == (0,)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"subject_type": "finding", "subject_ref": "finding:press", "subject_repo": None},
+        {"subject_type": None, "subject_ref": None, "subject_repo": None},
+    ],
+    ids=["a-finding", "a-key-only"],
+)
+def test_comment_done_is_refused_on_a_session_item_with_no_ticket(
+    app_url: str, owner: psycopg.Connection, row: dict[str, Any]
+) -> None:
+    with pytest.raises(errors.CheckViolation, match="items_closes_on_comment_done_on_ticket"):
+        write(app_url, key="finding:press", closes_on=Jsonb(COMMENT_DONE), **row)
+    assert owner.execute("SELECT count(*) FROM items").fetchone() == (0,)
+
+
+def test_comment_done_refuses_any_other_cause(app_url: str, owner: psycopg.Connection) -> None:
+    write(app_url, closes_on=Jsonb(COMMENT_DONE))
+    for cause in ("merged", "ready", "approved", "applied"):
+        with pytest.raises(psycopg.Error) as exc:
+            close(app_url, cause)
+        assert f"with the cause commented, not {cause}" in refused(exc)
+    assert state(owner) == (True, None, None)
+
+
+@pytest.mark.parametrize("link", [None, *NOT_COMMENTS])
+def test_commented_needs_an_issue_comment_s_link(
+    app_url: str, owner: psycopg.Connection, link: str | None
+) -> None:
+    write(app_url, closes_on=Jsonb(COMMENT_DONE))
+    with pytest.raises(psycopg.Error) as exc:
+        close(app_url, "commented", link=link)
+    assert "with the link of a GitHub issue comment only" in refused(exc)
+    assert state(owner) == (True, None, None)
+
+
+def test_commented_is_refused_on_an_item_that_did_not_declare_it(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    write(app_url, closes_on=Jsonb(MERGED))
+    write(app_url, OTHER)
+    for item_id, refusal in ((ITEM, "not commented"), (OTHER, "declared no closes_on")):
+        with pytest.raises(psycopg.Error) as exc:
+            close(app_url, "commented", item_id, link=COMMENT)
+        assert refusal in refused(exc)
+        assert state(owner, item_id) == (True, None, None)
+
+
+@pytest.mark.parametrize(
+    ("row", "fact", "cause"),
+    [
+        ({}, MERGED, "merged"),
+        ({}, READY, "ready"),
+        ({"kind": "terraform-apply"}, APPLIED, "applied"),
+        ({"kind": "pr-approve", "subject_type": "pr", "subject_ref": "202"}, APPROVED, "approved"),
+    ],
+    ids=["pr-merged", "pr-ready", "applied", "pr-approved"],
+)
+def test_the_other_facts_refuse_a_link_and_close_as_before(
+    app_url: str, owner: psycopg.Connection, row: dict[str, Any], fact: dict[str, Any], cause: str
+) -> None:
+    write(app_url, closes_on=Jsonb(fact), **row)
+    with pytest.raises(psycopg.Error) as exc:
+        close(app_url, cause, link=COMMENT)
+    assert f"goes with the cause commented only, not {cause}" in refused(exc)
+    assert state(owner) == (True, None, None)
+    close(app_url, cause)
+    assert state(owner) == (False, "done", {"cause": cause, "fact": fact})
+
+
+def test_a_call_with_two_arguments_still_closes(app_url: str, owner: psycopg.Connection) -> None:
+    """The board that still runs while 0043 applies calls it so."""
+    write(app_url, closes_on=Jsonb(MERGED))
+    with as_tier(app_url, RECONCILER) as conn:
+        conn.execute("SELECT close_for_fact(%s, %s)", (ITEM, "merged"))
+    assert state(owner) == (False, "done", {"cause": "merged", "fact": MERGED})
+
+
 # ---- the reconciler's own decisions, superseded when their fact goes away (0039) ----
 
 SUPERSEDE = "SELECT supersede_decision(%s, %s)"
@@ -498,6 +615,7 @@ def test_a_stage_item_carries_no_fact(migrated: None, app_url: str) -> None:
         {"type": "applied", "module": "desec", "pr": 304},
         {"type": "applied", "module": "Desec!", "pr": {"repo": REPO, "number": 304}},
         {"type": "applied", "module": "desec", "pr": {"repo": REPO}},
+        {"type": "comment-done", "number": 101},
         ["pr-merged"],
     ],
 )

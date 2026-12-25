@@ -26,6 +26,20 @@ REPO = "example/repo"
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 
+# The link of a comment on an issue, which a `commented` close records (homelab#4463), and
+# texts near one that are none: the server and the database refuse each.
+COMMENT = f"https://github.com/{REPO}/issues/101#issuecomment-4400000001"
+NOT_COMMENTS = [
+    "",
+    f"https://github.com/{REPO}/issues/101",
+    f"https://github.com/{REPO}/pull/202#discussion_r4400000001",
+    f"http://github.com/{REPO}/issues/101#issuecomment-4400000001",
+    f"https://github.example.com/{REPO}/issues/101#issuecomment-4400000001",
+    f"see {COMMENT}",
+    f"{COMMENT} and more",
+    f"{COMMENT}\n",
+]
+
 # A key of each kind the reconciler gives its own decisions, and the causes that supersede the
 # decision though the operator holds it (homelab#4376). Written out here and not read from
 # kinds.py, so the server and the database are each held to the issue's table.
