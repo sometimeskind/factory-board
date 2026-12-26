@@ -94,6 +94,7 @@ def test_the_exported_names() -> None:
         "merge",
         "incident",
         "plan",
+        "approver",
     )
     assert kinds.KINDS == kinds.OPERATOR_KINDS + kinds.STAGE_KINDS
     assert kinds.ALERT_STAGES == ("assess", "incident")

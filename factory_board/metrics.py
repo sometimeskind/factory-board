@@ -69,6 +69,7 @@ ISSUE_DONE_WHEN = Gauge(
 # The queue the dispatcher reads: what a run may be started on now. Every stage of the order
 # has both series, at 0 when its queue is empty, so a rule never sees "no data".
 QUEUE_STAGES = (
+    "approver",
     "incident",
     "health",
     "digest",

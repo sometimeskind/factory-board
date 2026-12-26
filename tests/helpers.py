@@ -267,6 +267,17 @@ RUN_SEATS = {
         "maseru",
         "mbabane",
     ],
+    "approver": [
+        "singapore",
+        "vientiane",
+        "tashkent",
+        "astana",
+        "bishkek",
+        "dushanbe",
+        "ashgabat",
+        "monrovia",
+        "male",
+    ],
 }
 
 # The seats free_seat hands out: none is a run's, so the two never meet.

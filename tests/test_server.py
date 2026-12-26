@@ -143,6 +143,8 @@ TOOLS = {
         "record_refusal",
         "record_grant",
         "list_revokes",
+        "open_approver",
+        "withdraw_approver",
         "factory_history",
     },
 }
@@ -228,6 +230,8 @@ CALLS: dict[str, dict[str, Any]] = {
         "expires": AHEAD,
     },
     "list_revokes": {},
+    "open_approver": {"request": "press-restart-1", "run": "20260101-review-01"},
+    "withdraw_approver": {"item_id": "abcdefgh"},
     "list_grants": {},
     "revoke": {"grant": "press-restart-1"},
     "factory_history": {"run": "20260101-assess-01", "since": "2026-01-01T00:00:00+00:00"},

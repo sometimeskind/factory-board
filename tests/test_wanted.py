@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from factory_board.kinds import STAGE_RESULTS, Capability, Want, WantEffect
+from factory_board.kinds import STAGE_RESULTS, Capability, Want, WantEffect, WorkResult
 
 WANT = {
     "capability": "metrics",
@@ -12,9 +12,12 @@ WANT = {
 }
 
 
-def test_every_stage_s_result_takes_the_list_and_none_needs_it() -> None:
-    assert len(STAGE_RESULTS) == 6
-    for stage, model in STAGE_RESULTS.items():
+def test_every_stage_s_result_but_an_approver_s_takes_the_list_and_none_needs_it() -> None:
+    # An approver's close has no text of the run's own (homelab#4538).
+    assert "wanted" not in STAGE_RESULTS["approver"].model_fields
+    models = {stage: model for stage, model in STAGE_RESULTS.items() if stage != "approver"}
+    assert len(models) == 6
+    for stage, model in models.items():
         field = model.model_fields["wanted"]
         assert not field.is_required() and field.default == (), stage
         schema = model.model_json_schema()["properties"]["wanted"]
@@ -37,7 +40,7 @@ def test_a_want_is_a_listed_capability_an_effect_and_one_line() -> None:
 
 
 def test_a_capability_is_wanted_once_and_at_most_five_are() -> None:
-    work = STAGE_RESULTS["work"]
+    work = WorkResult
     base = {"kind": "work", "outcome": "gave-up", "summary": "CI can't be read"}
     assert work.model_validate(base).wanted == ()
     assert (
