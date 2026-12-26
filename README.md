@@ -576,7 +576,7 @@ The gateway records a refused request with `record_refusal`.
   | `run` | The run that asked. One that was never claimed is refused; one whose claim has ended is not |
   | `capability` | What it asked for, by the gateway's own name: a lower-case letter, then up to 39 lower-case letters, digits, `-` or `_` (`delete`, `rollout-restart`). It is not a `Capability` of a result's `wanted`: the board does not know the gateway's actions |
   | `reason` | The reason the run gave: one line, at most 300 characters |
-  | `target` | Optional: what the request was on, one line of at most 200 characters |
+  | `target` | Optional: what the request was on, one line of at most 2,000 characters, so a URL or a search query is kept whole (`migrations/0046_gateway_target_length.sql`) |
 
   An unknown field, or a text past its bound, is refused and nothing is stored. The answer's
   `status` is `recorded`, or `full` when the run has 20 already: then nothing is stored.
@@ -616,7 +616,7 @@ homelab#4533; `migrations/0045_gateway_grant_undo.sql`). The gateway does the un
   | `grant` | Its ID, which the gateway chooses: a letter or digit, then up to 63 letters, digits, `.`, `_` or `-` |
   | `run` | The run it was made to. One that was never claimed is refused; one whose claim has ended is not |
   | `capability` | What the run may do, by the gateway's own name, spelled as a refused one's |
-  | `target` | What it may do it on: one line, at most 200 characters |
+  | `target` | What it may do it on: one line, at most 2,000 characters, as a refused one's |
   | `justification` | Why it was granted: one line, at most 300 characters |
   | `granted_by` | What or who decided it, as the gateway names it: one line, at most 100 characters |
   | `expires` | When it ends by itself, with a UTC offset, at most 7 days from when the board first gets it (before or after) |
@@ -639,8 +639,10 @@ homelab#4533; `migrations/0045_gateway_grant_undo.sql`). The gateway does the un
 - **A change that stays.** The first `kept` of a grant writes one `decision` item for the
   operator, by `process:board` and under the key `grant-kept:<grant>`, in the same
   transaction. It names the grant's ID, the capability, the target and the undo, and says that
-  `revoke` on that ID undoes the change. It has no ticket, so it holds no issue. Its answer
-  only closes it: the undo is the revoke's. No later send of the grant writes a second one.
+  `revoke` on that ID undoes the change. A target of more than 200 characters is cut there and
+  ends with `...`; `list_grants` shows it whole. The item has no ticket, so it holds no issue.
+  Its answer only closes it: the undo is the revoke's. No later send of the grant writes a
+  second one.
 - **`revoke(grant)`** (the operator) takes one away: the board records who and when. An
   unknown ID is refused. A grant whose change has an undo and is not `undone` can be revoked
   though it has ended or was `kept`: the gateway then undoes the change. Revoking twice changes

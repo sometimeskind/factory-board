@@ -312,7 +312,7 @@ BAD: dict[str, dict[str, Any]] = {
     "a run outside its pattern": {"run": "../x"},
     "a capability in capitals": {"capability": "Delete"},
     "a capability past its bound": {"capability": "a" * 41},
-    "a target past its bound": {"target": "a" * 201},
+    "a target past its bound": {"target": "a" * 2001},
     "an empty target": {"target": ""},
     "a target on two lines": {"target": "one\ntwo"},
     "no target": {"target": None},
@@ -347,11 +347,11 @@ async def test_what_is_not_typed_and_bounded_is_refused(
 
 
 async def test_a_text_at_its_bound_is_stored(board: Board, owner: psycopg.Connection) -> None:
-    await running(board)
+    _, item_id, _ = await running(board)
     longest = {
         "grant": "a" * 64,
         "capability": "b" * 40,
-        "target": "c" * 200,
+        "target": "c" * 2000,
         "justification": "d" * 300,
         "granted_by": "e" * 100,
         "undo": "f" * 300,
@@ -360,6 +360,48 @@ async def test_a_text_at_its_bound_is_stored(board: Board, owner: psycopg.Connec
     assert owner.execute(
         "SELECT id, capability, target, justification, granted_by, undo FROM gateway_grants"
     ).fetchall() == [tuple(longest.values())]
+    # And it is read back whole.
+    entries = (await on_the_claims(board, item_id, AS_OPERATOR))[RUN_ID]
+    assert shown(entries) == [LIVE | longest]
+
+
+async def test_the_tool_s_input_check_refuses_a_target_past_its_bound(board: Board) -> None:
+    """Before the database does, whose refusal names its constraint."""
+    await running(board)
+    with pytest.raises(ToolError, match="at most 2000 characters"):
+        await send(board, target="a" * 2001)
+
+
+def insert(owner: psycopg.Connection, **change: Any) -> None:
+    """A row the owner writes, past the tool: only the table's own checks hold it."""
+    row = {
+        "id": ID,
+        "run": RUN_ID,
+        "capability": GRANT["capability"],
+        "target": GRANT["target"],
+        "justification": GRANT["justification"],
+        "granted_by": GRANT["granted_by"],
+        "expires_at": EXPIRES,
+        "ended": None,
+        "revoked_by": None,
+        "undo": None,
+        "outcome": None,
+    }
+    owner.execute(
+        "INSERT INTO gateway_grants (id, run, capability, target, justification, "
+        "granted_by, expires_at, ended, revoked_by, undo, outcome) "
+        "VALUES (%(id)s, %(run)s, %(capability)s, %(target)s, %(justification)s, "
+        "%(granted_by)s, %(expires_at)s, %(ended)s, %(revoked_by)s, %(undo)s, %(outcome)s)",
+        row | change,
+    )
+
+
+async def test_the_table_takes_a_target_at_its_bound(
+    board: Board, owner: psycopg.Connection
+) -> None:
+    await running(board)
+    insert(owner, target="a" * 2000)
+    assert owner.execute("SELECT target FROM gateway_grants").fetchall() == [("a" * 2000,)]
 
 
 @pytest.mark.parametrize(
@@ -370,7 +412,7 @@ async def test_a_text_at_its_bound_is_stored(board: Board, owner: psycopg.Connec
         ("capability", "Delete"),
         ("capability", "a" * 41),
         ("target", ""),
-        ("target", "a" * 201),
+        ("target", "a" * 2001),
         ("target", "one\ntwo"),
         ("justification", ""),
         ("justification", "a" * 301),
@@ -397,27 +439,8 @@ async def test_the_table_holds_the_same_bounds(
     board: Board, owner: psycopg.Connection, column: str, value: Any
 ) -> None:
     await running(board)
-    row = {
-        "id": ID,
-        "run": RUN_ID,
-        "capability": GRANT["capability"],
-        "target": GRANT["target"],
-        "justification": GRANT["justification"],
-        "granted_by": GRANT["granted_by"],
-        "expires_at": EXPIRES,
-        "ended": None,
-        "revoked_by": None,
-        "undo": None,
-        "outcome": None,
-    }
     with pytest.raises(errors.CheckViolation):
-        owner.execute(
-            "INSERT INTO gateway_grants (id, run, capability, target, justification, "
-            "granted_by, expires_at, ended, revoked_by, undo, outcome) "
-            "VALUES (%(id)s, %(run)s, %(capability)s, %(target)s, %(justification)s, "
-            "%(granted_by)s, %(expires_at)s, %(ended)s, %(revoked_by)s, %(undo)s, %(outcome)s)",
-            row | {column: value},
-        )
+        insert(owner, **{column: value})
 
 
 # ---- a grant's facts don't change ----
@@ -587,16 +610,26 @@ async def test_kept_may_become_undone_and_undone_is_final(
 LONGEST = {
     "grant": "a" * 64,
     "capability": "b" * 40,
-    "target": "c" * 200,
+    "target": "c" * 2000,
     "undo": "d" * 300,
 }
 SCALED = {"grant": ID, "capability": "scale", "target": GRANT["target"], "undo": UNDO}
 
 
-@pytest.mark.parametrize("facts", [SCALED, LONGEST], ids=["short", "at the bounds"])
+# With each, the target as the item's summary names it: whole up to 200 characters.
+@pytest.mark.parametrize(
+    "facts, named",
+    [
+        (SCALED, SCALED["target"]),
+        (LONGEST | {"target": "c" * 200}, "c" * 200),
+        (LONGEST | {"target": "c" * 201}, "c" * 197 + "..."),
+        (LONGEST, "c" * 197 + "..."),
+    ],
+    ids=["short", "the longest named whole", "the shortest cut", "at the bounds"],
+)
 @pytest.mark.parametrize("first", [True, False], ids=["the first send", "a later send"])
 async def test_a_change_that_stays_writes_the_operator_one_item(
-    board: Board, facts: dict[str, Any], first: bool
+    board: Board, facts: dict[str, Any], named: str, first: bool
 ) -> None:
     await running(board)
     if not first:
@@ -609,8 +642,11 @@ async def test_a_change_that_stays_writes_the_operator_one_item(
     assert (item["held_by"], item["created_by"]) == (OPERATOR.identity, "process:board")
     assert item["urgent"] is False
     # The grant, what it did on what, and the way back.
-    assert all(facts[name] in item["summary"] for name in ("grant", "capability", "target"))
+    assert f"grant {facts['grant']}, {facts['capability']} on {named}. " in item["summary"]
     assert "`revoke` on that grant ID undoes it" in item["summary"]
+    # The grant itself has the target whole.
+    [listed] = (await board.call(AS_OPERATOR, "list_grants"))["grants"]
+    assert listed["target"] == facts["target"]
     [_, undoing] = item["fields"]["options"]
     assert f"`revoke` on grant {facts['grant']}" in undoing and facts["undo"] in undoing
 

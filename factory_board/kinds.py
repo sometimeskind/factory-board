@@ -2303,21 +2303,23 @@ class RunRecord(_Model):
 
 # --- What the tool gateway refused (homelab#4451) ------------------------------------------
 # A request of a run the gateway refused, kept against the run. Its reason is a `Why`. The
-# SQL's CHECKs (migrations/0041_gateway_refusals.sql) use the same pattern and bounds.
+# SQL's CHECKs (migrations/0041_gateway_refusals.sql, the target's in
+# 0046_gateway_target_length.sql) use the same pattern and bounds.
 
 # What the run asked for, by the gateway's own name (`delete`, `rollout-restart`). Not a
 # `Capability`: the board does not know the gateway's actions.
 RefusedCapability = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,39}$")]
-# What the request was on (`widgets/deployment/press`). One line.
+# What the request was on (`widgets/deployment/press`, a URL, a search query). One line, long
+# enough to keep a URL whole.
 RefusedTarget = Annotated[
-    str, StringConstraints(min_length=1, max_length=200), AfterValidator(_one_line)
+    str, StringConstraints(min_length=1, max_length=2000), AfterValidator(_one_line)
 ]
 
 
 # --- What the tool gateway granted (homelab#4471) ------------------------------------------
 # The board's copy of a grant. Its capability and target are spelled as a refused request's
-# are, and its justification is a `Why`. The SQL's CHECKs (migrations/0042_gateway_grants.sql)
-# use the same patterns and bounds.
+# are, and its justification is a `Why`. The SQL's CHECKs (migrations/0042_gateway_grants.sql,
+# the target's in 0046_gateway_target_length.sql) use the same patterns and bounds.
 
 # A grant's ID, which the gateway chooses.
 GrantId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
