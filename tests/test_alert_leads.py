@@ -1,5 +1,6 @@
-"""Leads on a page (homelab#3697): the reconciler records a factory merge on an open assess
-item about an alert, once per PR, and the run working the page reads it. Nothing is paused.
+"""Leads on a page (homelab#3697): the reconciler records a factory merge or an operator's
+apply on an open assess or incident item about an alert, once per PR, and the run working the
+page reads it. Nothing is paused.
 
 Every alert, namespace, repo and number here is invented.
 """

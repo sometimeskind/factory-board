@@ -334,8 +334,9 @@ class Item:
     # On an `assess` or `incident` item about an alert that a run held: when its group
     # resolved (migrations/0019_alert_hook.sql, 0028). None otherwise.
     alert_resolved_at: datetime | None = None
-    # On an `assess` or `incident` item about an alert: the factory merges the reconciler
-    # matched to it, one per PR (migrations/0023_alert_leads.sql, 0028). Empty otherwise.
+    # On an `assess` or `incident` item about an alert: the factory merges and the operator's
+    # applies the reconciler matched to it, one per PR (migrations/0023_alert_leads.sql,
+    # 0028). Empty otherwise.
     alert_leads: tuple[dict[str, Any], ...] = ()
     # On an `incident` item: its timeline, oldest first, each entry `{"at", "by", "kind",
     # "text"}` (migrations/0029_incident_timeline.sql). Empty on every other item.

@@ -162,8 +162,8 @@ from Alertmanager's webhook, whose fields name `alert` (the group's key and its 
 namespace and severity) and no issue or PR; it closes when the group resolves before a run
 claims it. When the board is set to, the hook writes an incident item instead, with the
 same fields under the same key: the incident stage owns the page, and its runs work it one
-after another. When a factory merge deployed to the alert's namespace shortly before it
-paged, the reconciler records the merge on
+after another. When a PR went live in the alert's namespace shortly before it paged, by a
+factory merge or by an operator's apply, the reconciler records the PR on
 that item, of either kind, as a lead (leads), for the run working the page; a page never
 pauses the factory. When a
 stage's run closes its item as done with a bug-seen entry in its friction, the board writes an
@@ -565,7 +565,8 @@ def view(
             # The alert group resolved while a run held its assess item: the run finishes.
             out["resolved_at"] = _iso(item.alert_resolved_at)
         if item.alert_leads:
-            # The factory merges the reconciler matched to the page: leads, not causes.
+            # The factory merges and the operator's applies the reconciler matched to the page:
+            # leads, not causes.
             out["leads"] = list(item.alert_leads)
         if item.kind == StageKind.INCIDENT.value:
             # What the runs on the page and the board recorded, oldest first.
@@ -1524,9 +1525,11 @@ def build_server(
         return await call("close_for_fact", RECONCILER, run)
 
     async def record_lead(item_id: ItemId, lead: AlertLead) -> dict[str, Any]:
-        """Record a lead on an open assess or incident item about an alert: a factory merge
-        that deployed to the alert's namespace shortly before it paged (homelab#3697). The run
-        working the page reads it under `leads` and decides whether the merge caused the
+        """Record a lead on an open assess or incident item about an alert: a PR that went
+        live in the alert's namespace shortly before it paged (homelab#3697), by a factory
+        merge or by an operator's apply. `merged_at` is GitHub's merge time for a merge, and
+        when the apply's item closed as done for an apply. The run
+        working the page reads it under `leads` and decides whether the change caused the
         page; nothing is paused for it. One lead per PR: a second record of the same PR
         changes nothing (`repeat`). A closed item is left as it is (`closed`), and an item
         with ten leads takes no more (`full`). Any other item is refused."""
@@ -1927,7 +1930,7 @@ def build_server(
         finish, and items are still written and closed. A pause that already stands is
         kept, with its own time and reason. The reconciler calls it when its tripwire
         trips; only the operator lifts a pause. A page never pauses the factory: its match
-        to a recent merge is a lead (record_lead)."""
+        to a recent merge or apply is a lead (record_lead)."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             standing, is_new = await store.set_pause(identity.caller, reason)
@@ -2492,8 +2495,10 @@ def build_server(
         """The item this run holds, as get_item shows it: its inputs under `fields`, the
         operator's replies on it, and the runs that claimed it. On an assess or an incident
         item about an alert, `resolved_at` says when the alert group resolved while the run
-        held it, and `leads` lists the factory merges that deployed to its namespace shortly
-        before it paged: leads to check, not causes. An incident item shows its `timeline`,
+        held it, and `leads` lists the PRs that went live in its namespace shortly before it
+        paged, by a factory merge (`merged_at` is GitHub's merge time) or by an operator's
+        apply (`merged_at` is when the operator marked the apply done, not the merge): leads
+        to check, not causes. An incident item shows its `timeline`,
         oldest first: each entry's time, writer, kind and text."""
 
         async def run(identity: Identity) -> dict[str, Any]:
