@@ -1099,13 +1099,15 @@ class AlertGroup(_Model):
 
 
 class AlertLead(_Model):
-    """A lead on a page (homelab#3697): a factory merge that deployed to the alert's
-    namespace shortly before it paged, as the reconciler matched it. The run working the page
-    reads it and decides whether the merge caused the page; nothing is paused for it."""
+    """A lead on a page (homelab#3697): a PR that went live in the alert's namespace shortly
+    before it paged, as the reconciler matched it, by a factory merge or by an operator's
+    apply (homelab#4571), whoever merged that one. The run working the page reads it and
+    decides whether the change caused the page; nothing is paused for it."""
 
     repo: Repo
     number: Number
-    # GitHub's merge time, not a go-live time.
+    # For a factory merge, GitHub's merge time, not a go-live time. For an operator's apply,
+    # when its `terraform-apply` item closed as done, not the merge.
     merged_at: AwareDatetime
     # The namespaces the PR's changed paths deploy to that the page shares.
     namespaces: list[LabelValue] = Field(min_length=1, max_length=20)

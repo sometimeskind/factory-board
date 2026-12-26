@@ -411,9 +411,10 @@ the operator's is not orphaned.
   itself, when the key and the cause are in one table
   ([The decisions the reconciler takes back](#the-decisions-the-reconciler-takes-back)).
 - `write_operator_item` and `create_item` take `closes_on`, for an item the operator holds.
-- `record_lead` records a lead on an open `assess` item about an alert: a factory merge
-  that deployed to the alert's namespace shortly before it paged (homelab#3697,
-  [Leads on a page](#leads-on-a-page)).
+- `record_lead` records a lead on an open `assess` or `incident` item about an alert: a PR
+  that went live in the alert's namespace shortly before it paged, by a factory merge or by
+  an operator's apply. The lead's `merged_at` is GitHub's merge time for the first and the
+  apply item's close for the second (homelab#3697, [Leads on a page](#leads-on-a-page)).
 - `report_issues` replaces the issue snapshot of the repos it names: every open issue with
   the state the reconciler computed ([The issue snapshot](#the-issue-snapshot)).
 - `heartbeat` records that a pass finished, at the database's time (`record_heartbeat`,
@@ -797,7 +798,7 @@ The tool gateway (`process:gateway`) serves the factory's history to assess runs
 The operator stops the factory from starting work with `pause` (a reason of at most 500
 characters) and lifts the stop with `resume`. The reconciler may `pause` too, for its
 tripwire; it cannot `resume`. A page never pauses the factory: its match to a recent
-factory merge is a lead on the page's item ([Leads on a page](#leads-on-a-page)). The flag is the one row of the `pause` table
+factory merge or operator's apply is a lead on the page's item ([Leads on a page](#leads-on-a-page)). The flag is the one row of the `pause` table
 (`migrations/0010_pause.sql`): there while the factory is paused, with since when, by whom
 and why.
 
@@ -1332,15 +1333,19 @@ it can't make a grant.
 
 ### Leads on a page
 
-The reconciler matches a page to a factory merge that deployed to the alert's namespace in
-the two hours before it (homelab's `factory/orchestrator/selfstop.py`). The match is a lead
+The reconciler matches a page to a PR that went live in the alert's namespace in the two
+hours before it (`factory/orchestrator/selfstop.py` in `sometimeskind/factory`), in one of two
+ways: by a factory merge, or by an operator's apply (homelab#4571), whose `terraform-apply`
+item closed as done in those two hours, whoever merged the PR. The match is a lead
 for the run working the page, not a cause: that run decides, after diagnosis, whether the
-merge caused the page. Nothing is paused for it (homelab#3697, which replaced the self-stop's
+change caused the page. Nothing is paused for it (homelab#3697, which replaced the self-stop's
 pause of homelab#3475).
 
 - **`record_lead`** (the reconciler) appends a lead to an open `assess` or `incident` item about an alert:
-  `{"repo", "number", "merged_at", "namespaces"}`, the PR, GitHub's merge time (with its UTC
-  offset) and the namespaces it deployed to that the page shares (1 to 20). It answers
+  `{"repo", "number", "merged_at", "namespaces"}`, the PR, its time (with its UTC offset) and
+  the namespaces it deployed to that the page shares (1 to 20). For a factory merge,
+  `merged_at` is GitHub's merge time, not a go-live time; for an operator's apply it is when
+  the apply item closed, which may be days after the merge. It answers
   `recorded`; `repeat` when the item has a lead on the same PR already (nothing changes),
   `closed` when the item has closed (a closed item is final, so nothing changes), and `full`
   when it has ten leads. An item that is not an `assess` or an `incident` item about an alert is refused, and
