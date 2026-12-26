@@ -420,7 +420,7 @@ class Grant:
     revoked_by: str | None
     revoked_at: datetime | None
     # What undoing its change puts back, and what became of the change: `undone` or `kept`
-    # (migrations/0044_gateway_grant_undo.sql). Apart from `state`: a grant ends, and its
+    # (migrations/0045_gateway_grant_undo.sql). Apart from `state`: a grant ends, and its
     # change stands until it is undone.
     undo: str | None
     outcome: str | None
@@ -1678,7 +1678,8 @@ class Store:
         dispatcher only.
 
         The claim runs out ten minutes after `cap_minutes`. `seat` is a seat no run sits
-        in, and `seat_type` its type: an urgent seat takes an urgent item only. `input_hash`
+        in, and `seat_type` its type: an urgent seat takes an urgent item only, and an
+        approver seat, and no other, an `approver` item. `input_hash`
         is the issue's current staleness hash: an `assess` item is stamped with it, and a
         `work` item assessed under another one is closed as superseded instead
         (`Claimed.stale`). Raises NotClaimable for an item that is held, deferred, waiting
@@ -1717,7 +1718,8 @@ class Store:
         `usage-limit-repeat` release counts toward the decision item as an expiry does, and
         needs `holder`, the person
         the decision is for: the second failed run in a row writes it, and the item then
-        waits on it.
+        waits on it. An `approver` item closes instead, whatever the reason, and only the
+        dispatcher releases it.
         """
         async with self._as(caller) as conn:
             cur = await conn.execute(
@@ -1732,7 +1734,8 @@ class Store:
     async def expire_claims(self, caller: Caller, holder: str) -> list[Expired]:
         """Count the claims that ran out: each item is open and unclaimed again. The
         dispatcher only. Two failed runs in a row on one item (an expiry, a `result-refused`
-        or a `usage-limit-repeat` release each) write a decision item, held by `holder`."""
+        or a `usage-limit-repeat` release each) write a decision item, held by `holder`. An
+        `approver` item closes at its first, with no decision."""
         async with self._as(caller) as conn:
             cur = await conn.execute("SELECT * FROM expire_claims(%s)", (holder,))
             return [Expired(*row) for row in await cur.fetchall()]
@@ -1988,7 +1991,7 @@ class Store:
                 found[row[0]] = (*found.get(row[0], ()), Refusal(*row[1:]))
         return found
 
-    # ---- the gateway's grants (migrations/0042_gateway_grants.sql, 0044) ----
+    # ---- the gateway's grants (migrations/0042_gateway_grants.sql, 0045) ----
 
     @staticmethod
     async def _fetch_grant(conn: Connection, grant_id: str) -> Grant:
@@ -2125,6 +2128,41 @@ class Store:
             for row in await cur.fetchall():
                 found[row[0]] = (*found.get(row[0], ()), _grant(row[1]))
         return found
+
+    # ---- the gateway's approver items (migrations/0044_approver_kind.sql) ----
+
+    async def open_approver(
+        self, caller: Caller, request: str, run: str
+    ) -> tuple[str, Item, dict[str, str]]:
+        """Open the `approver` item of a request `run` made: `opened`; or `repeat` when it is
+        open already and `closed` when it was open once, which open nothing. With it the item
+        as it is now, and the alert labels of the `incident` item `run` holds, or none.
+        Raises UnknownRun for a run that was never claimed. The gateway only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT action, item, labels FROM open_approver(%s, %s)", (request, run)
+            )
+            row = await cur.fetchone()
+            assert row is not None
+            if row[0] == "none":
+                raise UnknownRun(f"no claim was made for run {run}")
+            item = await self._fetch(conn, row[1])
+        assert item is not None
+        return row[0], item, row[2]
+
+    async def withdraw_approver(self, caller: Caller, item_id: str) -> tuple[bool, Item]:
+        """Close an `approver` item as superseded, whether or not a run holds it: whether this
+        closed it (False when it was closed before), and the item as it is now. Raises
+        NotClosable for an item of another kind. The gateway only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute("SELECT withdraw_approver(%s)", (item_id,))
+            row = await cur.fetchone()
+            assert row is not None
+            if row[0] == "none":
+                raise ItemNotFound(f"no item {item_id}")
+            item = await self._fetch(conn, item_id)
+        assert item is not None
+        return row[0] == "withdrawn", item
 
     async def record_heartbeat(self, caller: Caller) -> datetime:
         """Record that the reconciler finished a pass, at the database's time. The

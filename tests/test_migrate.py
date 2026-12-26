@@ -243,7 +243,8 @@ def test_0014_applies_on_a_database_at_0013(
         "0041_gateway_refusals",
         "0042_gateway_grants",
         "0043_closes_on_comment_done",
-        "0044_gateway_grant_undo",
+        "0044_approver_kind",
+        "0045_gateway_grant_undo",
     ]
     with as_tier(app_url, DISPATCHER) as tier:
         tier.execute(

@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from test_run_tools import running
 from test_server import AS_OPERATOR, RESULT
 
-from factory_board.kinds import STAGE_RESULTS, Friction, FrictionCost, FrictionKind
+from factory_board.kinds import STAGE_RESULTS, Friction, FrictionCost, FrictionKind, WorkResult
 
 if TYPE_CHECKING:
     from test_server import Board
@@ -26,9 +26,12 @@ FRICTION = {
 BASE = {"kind": "work", "outcome": "gave-up", "summary": "CI can't be read"}
 
 
-def test_every_stage_s_result_takes_the_list_and_none_needs_it() -> None:
-    assert len(STAGE_RESULTS) == 6
-    for stage, model in STAGE_RESULTS.items():
+def test_every_stage_s_result_but_an_approver_s_takes_the_list_and_none_needs_it() -> None:
+    # An approver's close has no text of the run's own (homelab#4538).
+    assert "friction" not in STAGE_RESULTS["approver"].model_fields
+    models = {stage: model for stage, model in STAGE_RESULTS.items() if stage != "approver"}
+    assert len(models) == 6
+    for stage, model in models.items():
         field = model.model_fields["friction"]
         assert not field.is_required() and field.default == (), stage
         schema = model.model_json_schema()["properties"]["friction"]
@@ -57,7 +60,7 @@ def test_an_entry_is_a_listed_kind_a_pointer_a_cost_and_one_line() -> None:
 
 
 def test_at_most_five_entries_and_the_same_place_may_come_twice() -> None:
-    work = STAGE_RESULTS["work"]
+    work = WorkResult
     assert work.model_validate(BASE).friction == ()
     assert len(work.model_validate(BASE | {"friction": [FRICTION, FRICTION]}).friction) == 2
     assert len(work.model_validate(BASE | {"friction": [FRICTION] * 5}).friction) == 5
