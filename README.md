@@ -570,7 +570,7 @@ The gateway records a refused request with `record_refusal`.
   | `run` | The run that asked. One that was never claimed is refused; one whose claim has ended is not |
   | `capability` | What it asked for, by the gateway's own name: a lower-case letter, then up to 39 lower-case letters, digits, `-` or `_` (`delete`, `rollout-restart`). It is not a `Capability` of a result's `wanted`: the board does not know the gateway's actions |
   | `reason` | The reason the run gave: one line, at most 300 characters |
-  | `target` | Optional: what the request was on, one line of at most 200 characters |
+  | `target` | Optional: what the request was on, one line of at most 2,000 characters, so a URL or a search query is kept whole (`migrations/0044_gateway_target_length.sql`) |
 
   An unknown field, or a text past its bound, is refused and nothing is stored. The answer's
   `status` is `recorded`, or `full` when the run has 20 already: then nothing is stored.
@@ -605,7 +605,7 @@ at the gateway.
   | `grant` | Its ID, which the gateway chooses: a letter or digit, then up to 63 letters, digits, `.`, `_` or `-` |
   | `run` | The run it was made to. One that was never claimed is refused; one whose claim has ended is not |
   | `capability` | What the run may do, by the gateway's own name, spelled as a refused one's |
-  | `target` | What it may do it on: one line, at most 200 characters |
+  | `target` | What it may do it on: one line, at most 2,000 characters, as a refused one's |
   | `justification` | Why it was granted: one line, at most 300 characters |
   | `granted_by` | What or who decided it, as the gateway names it: one line, at most 100 characters |
   | `expires` | When it ends by itself, with a UTC offset, at most 7 days from when the board first gets it (before or after) |

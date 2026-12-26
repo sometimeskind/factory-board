@@ -222,7 +222,7 @@ BAD: dict[str, dict[str, Any]] = {
     "a capability with a space": {"capability": "rollout restart"},
     "a capability past its bound": {"capability": "a" * 41},
     "an empty capability": {"capability": ""},
-    "a target past its bound": {"target": "a" * 201},
+    "a target past its bound": {"target": "a" * 2001},
     "an empty target": {"target": ""},
     "a target on two lines": {"target": "one\ntwo"},
     "a reason past its bound": {"reason": "a" * 301},
@@ -243,10 +243,20 @@ async def test_what_is_not_typed_and_bounded_is_refused(
 
 
 async def test_a_text_at_its_bound_is_stored(board: Board, owner: psycopg.Connection) -> None:
-    await running(board)
-    longest = {"capability": "a" * 40, "target": "b" * 200, "reason": "c" * 300}
+    _, item_id, _ = await running(board)
+    longest = {"capability": "a" * 40, "target": "b" * 2000, "reason": "c" * 300}
     assert (await refuse(board, **longest))["status"] == "recorded"
     assert stored(owner) == [(RUN_ID, 1, *longest.values())]
+    # And it is read back whole.
+    entries = (await on_the_claims(board, item_id, AS_OPERATOR))[RUN_ID]
+    assert shown(entries) == [FROM_GATEWAY | longest]
+
+
+async def test_the_tool_s_input_check_refuses_a_target_past_its_bound(board: Board) -> None:
+    """Before the database does, whose refusal names its constraint."""
+    await running(board)
+    with pytest.raises(ToolError, match="at most 2000 characters"):
+        await refuse(board, target="a" * 2001)
 
 
 async def test_at_most_twenty_are_kept_for_one_run(
@@ -267,6 +277,23 @@ async def test_at_most_twenty_are_kept_for_one_run(
     assert len(stored(owner)) == 21
 
 
+def insert(owner: psycopg.Connection, **change: Any) -> None:
+    """A row the owner writes, past the tool: only the table's own checks hold it."""
+    owner.execute(
+        "INSERT INTO gateway_refusals (run, n, capability, target, reason) "
+        "VALUES (%(run)s, %(n)s, %(capability)s, %(target)s, %(reason)s)",
+        {"n": 1} | REFUSED | change,
+    )
+
+
+async def test_the_table_takes_a_target_at_its_bound(
+    board: Board, owner: psycopg.Connection
+) -> None:
+    await running(board)
+    insert(owner, target="a" * 2000)
+    assert [row[3] for row in stored(owner)] == ["a" * 2000]
+
+
 @pytest.mark.parametrize(
     "column, value",
     [
@@ -275,7 +302,7 @@ async def test_at_most_twenty_are_kept_for_one_run(
         ("capability", "Delete"),
         ("capability", "a" * 41),
         ("target", ""),
-        ("target", "a" * 201),
+        ("target", "a" * 2001),
         ("target", "one\ntwo"),
         ("reason", ""),
         ("reason", "a" * 301),
@@ -287,11 +314,7 @@ async def test_the_table_holds_the_same_bounds(
 ) -> None:
     await running(board)
     with pytest.raises(errors.CheckViolation):
-        owner.execute(
-            "INSERT INTO gateway_refusals (run, n, capability, target, reason) "
-            "VALUES (%(run)s, %(n)s, %(capability)s, %(target)s, %(reason)s)",
-            {"n": 1} | REFUSED | {column: value},
-        )
+        insert(owner, **{column: value})
 
 
 # ---- where it shows ----
