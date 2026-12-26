@@ -69,6 +69,10 @@ class StageKind(StrEnum):
     # An issue too large for one repository's few PRs, to be cut into chunks (homelab#4046,
     # chunk 1 of homelab#4039). The board writes it from an assess close that names `plan`.
     PLAN = "plan"
+    # One pending request of the tool gateway's, for a run with a fresh context to decide
+    # (homelab#4538, chunk 1 of homelab#4532). The gateway opens it; the verdict goes to the
+    # gateway and never to the board.
+    APPROVER = "approver"
 
 
 # The stages an alert-born item may go to: the hook writes the one the board's setting names
@@ -95,10 +99,12 @@ class SubjectType(StrEnum):
 
 
 class SeatType(StrEnum):
-    """A seat's type: an urgent seat takes an urgent item only, a normal one any item."""
+    """A seat's type: an urgent seat takes an urgent item only, an approver seat an approver
+    item only, and a normal one any item but an approver's."""
 
     NORMAL = "normal"
     URGENT = "urgent"
+    APPROVER = "approver"
 
 
 class TerraformModule(StrEnum):
@@ -1334,6 +1340,21 @@ class Plan(Planning):
         return Subject(repo=self.issue.repo, type=SubjectType.ISSUE, ref=self.issue.number)
 
 
+# The ID of a request pending at the tool gateway, which the gateway chooses.
+RequestId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
+
+
+class Approver(_Model):
+    """A pending request's `approver` item (homelab#4538): its fields name the request by ID
+    and nothing else. The board writes it when the tool gateway opens it
+    (migrations/0044_approver_kind.sql), about no subject, under the key
+    `approver:<request>`, once per request. It is no member of StageItem: the reconciler
+    writes none."""
+
+    kind: Literal["approver"] = "approver"
+    request: RequestId
+
+
 class _DailyItem(_Model):
     """An item the reconciler writes once a day (homelab#3975): the board has no clock. It is
     about no issue and no PR: its key names the day, `<kind>:<YYYY-MM-DD>`, and is all a run
@@ -1990,11 +2011,29 @@ class PlanResult(_Model):
         return self
 
 
+class ApproverResult(_Model):
+    """An approver run's close (homelab#4538): it is finished, and nothing else. The verdict
+    went to the tool gateway, and the board has no place for one: there is no summary, and no
+    `wanted` or `friction`, whose text is the run's own
+    (migrations/0044_approver_kind.sql holds the stored result to this)."""
+
+    kind: Literal["approver"] = "approver"
+    # No other stage's result has this one, so a close that leaves `kind` out still fits one
+    # model only.
+    outcome: Literal["finished"]
+
+
 # Not discriminated by `kind`: a run's close may leave `kind` out. Each model forbids a
 # field it does not know and needs one the others lack, so one fits at most. close_my_item
 # then holds the result to the run's own stage.
 StageResult = (
-    DeployCheckResult | ReviewResult | AssessResult | WorkResult | IncidentResult | PlanResult
+    DeployCheckResult
+    | ReviewResult
+    | AssessResult
+    | WorkResult
+    | IncidentResult
+    | PlanResult
+    | ApproverResult
 )
 
 # A stage's result model. A stage that is not here has no run's close yet.
@@ -2005,9 +2044,11 @@ STAGE_RESULTS: dict[str, type[StageResult]] = {
     StageKind.WORK.value: WorkResult,
     StageKind.INCIDENT.value: IncidentResult,
     StageKind.PLAN.value: PlanResult,
+    StageKind.APPROVER.value: ApproverResult,
 }
 
-# The operator kinds a stage's run may write. A stage that is not here writes none. An
+# The operator kinds a stage's run may write. A stage that is not here writes none: an
+# approver run among them, whose item could carry its verdict (homelab#4538). An
 # assess run reads issue text, which is not all its author's (comments, quoted logs), so it
 # writes no item whose command the operator would run: a step for the operator's hands is
 # proposed inside a `decision` item (the operator's answer to item d4q67aga, 2026-11-28).
@@ -2263,7 +2304,7 @@ class RunRecord(_Model):
 # --- What the tool gateway refused (homelab#4451) ------------------------------------------
 # A request of a run the gateway refused, kept against the run. Its reason is a `Why`. The
 # SQL's CHECKs (migrations/0041_gateway_refusals.sql, the target's in
-# 0044_gateway_target_length.sql) use the same pattern and bounds.
+# 0045_gateway_target_length.sql) use the same pattern and bounds.
 
 # What the run asked for, by the gateway's own name (`delete`, `rollout-restart`). Not a
 # `Capability`: the board does not know the gateway's actions.
@@ -2278,7 +2319,7 @@ RefusedTarget = Annotated[
 # --- What the tool gateway granted (homelab#4471) ------------------------------------------
 # The board's copy of a grant. Its capability and target are spelled as a refused request's
 # are, and its justification is a `Why`. The SQL's CHECKs (migrations/0042_gateway_grants.sql,
-# the target's in 0044_gateway_target_length.sql) use the same patterns and bounds.
+# the target's in 0045_gateway_target_length.sql) use the same patterns and bounds.
 
 # A grant's ID, which the gateway chooses.
 GrantId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]

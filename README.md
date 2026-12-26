@@ -19,7 +19,7 @@ page](#the-overview-page), homelab#3090).
 An item is one row of `items` (`migrations/0001_items.sql`):
 
 - **Who and what.** `assignee` is `operator`, a stage (`assess`, `work`, `review`,
-  `deploy-check`, `retro`, `health`, `digest`, `incident`, `plan`) or `merge`. The subject is an `issue` or a `pr`
+  `deploy-check`, `retro`, `health`, `digest`, `incident`, `plan`, `approver`) or `merge`. The subject is an `issue` or a `pr`
   (a repo and a number), or an `alert` or a `finding` (a repo optional), or nothing for an item
   that has only a `key`. `kind` fixes the typed `fields`, checked by one model per kind
   (`kinds.py`).
@@ -154,6 +154,11 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   inserts a grant and marks it ended, and `revoke_gateway_grant`, for the operator alone,
   writes the revoke. Neither changes a grant's other facts, and nothing deletes one
   ([What the gateway granted](#what-the-gateway-granted)).
+- An `approver` item (`migrations/0044_approver_kind.sql`) is written by no tier: restrictive
+  policies refuse every tier's insert of one, every reply on one, and every update but its
+  own run's, the operator's included. Two `SECURITY DEFINER` functions, for `process:gateway`
+  alone, open one (`open_approver`) and withdraw one (`withdraw_approver`)
+  ([The approver stage](#the-approver-stage)).
 - `closed_by` (`migrations/0026_run_records_widened_and_history_gate.sql`) says who closed an
   item: a trigger writes `board.actor` into it on the close, the board's own closes (a
   cascade, a stale claim) included, and no tier has a grant on it. It is null on an item
@@ -348,7 +353,7 @@ held a stream open.
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `report_issues`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `result_schemas`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `write_work_item`; a plan run also `my_issue_items` |
-| Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)), `whose_token` ([A run's gateway token](#a-runs-gateway-token)), `record_refusal` ([What the gateway refused](#what-the-gateway-refused)), `record_grant`, `list_revokes` ([What the gateway granted](#what-the-gateway-granted)), `factory_history` ([The factory's history](#the-factorys-history)) |
+| Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)), `whose_token` ([A run's gateway token](#a-runs-gateway-token)), `record_refusal` ([What the gateway refused](#what-the-gateway-refused)), `record_grant`, `list_revokes` ([What the gateway granted](#what-the-gateway-granted)), `open_approver`, `withdraw_approver` ([The approver stage](#the-approver-stage)), `factory_history` ([The factory's history](#the-factorys-history)) |
 
 The operator and a session also have `list_pipeline_items` and `list_assessments`: the
 pipeline's queue can be read by every caller but the nightly, a run and the
@@ -570,7 +575,7 @@ The gateway records a refused request with `record_refusal`.
   | `run` | The run that asked. One that was never claimed is refused; one whose claim has ended is not |
   | `capability` | What it asked for, by the gateway's own name: a lower-case letter, then up to 39 lower-case letters, digits, `-` or `_` (`delete`, `rollout-restart`). It is not a `Capability` of a result's `wanted`: the board does not know the gateway's actions |
   | `reason` | The reason the run gave: one line, at most 300 characters |
-  | `target` | Optional: what the request was on, one line of at most 2,000 characters, so a URL or a search query is kept whole (`migrations/0044_gateway_target_length.sql`) |
+  | `target` | Optional: what the request was on, one line of at most 2,000 characters, so a URL or a search query is kept whole (`migrations/0045_gateway_target_length.sql`) |
 
   An unknown field, or a text past its bound, is refused and nothing is stored. The answer's
   `status` is `recorded`, or `full` when the run has 20 already: then nothing is stored.
@@ -785,8 +790,8 @@ check the caller; no tier may write the claim columns or the counters.
 
 - `list_claimable` first counts the claims that ran out, then lists the queue: every open
   item of a stage that nobody holds, whose `not_before` has come and that waits on no open
-  item, without `merge` items. The order is the `claimable` view's rank (1 anything urgent
-  and any `incident` item, then `health`, `digest`, `review`, `deploy-check`, `assess`,
+  item, without `merge` items. The order is the `claimable` view's rank (1 anything urgent,
+  which every `approver` item is, and any `incident` item, then `health`, `digest`, `review`, `deploy-check`, `assess`,
   `plan`, `work`, `retro`), then the
   oldest. `last_claims` are the two claims made last, for the dispatcher's alternation rule.
   `running` are the claims that have not ended, oldest first, each with its seat and the
@@ -800,13 +805,14 @@ check the caller; no tier may write the claim columns or the counters.
   ([A run's tools](#a-runs-tools)). The answer also carries `gateway_token`, the run's token
   for the tool gateway ([A run's gateway token](#a-runs-gateway-token)).
 - **A seat** (`migrations/0011_seats_and_pause.sql`) is a capital city's name, unique
-  across the factory (`lisbon`, `buenos-aires`), and has a type of its own, `normal` or
-  `urgent` (`seat_type`). The board checks only the spelling: up to 40 lower-case letters,
+  across the factory (`lisbon`, `buenos-aires`), and has a type of its own, `normal`,
+  `urgent` or `approver` (`seat_type`; the last from `migrations/0044_approver_kind.sql`). The board checks only the spelling: up to 40 lower-case letters,
   with single hyphens between words. Which seats there are, and at which stage each sits,
   is the dispatcher's to know (the factory definition); the board neither checks that a
   name is a real capital nor that the seat is at the item's stage. A seat is a name on the
-  claim and nothing else: no token and no tier belongs to it. The board holds two rules: an
-  urgent seat takes an urgent item only (a normal seat takes either), and one running claim
+  claim and nothing else: no token and no tier belongs to it. The board holds three rules: an
+  urgent seat takes an urgent item only (a normal seat takes either), an approver seat takes
+  an `approver` item and no other seat does, and one running claim
   sits in a seat at a time (a claim that ran out keeps its seat until `list_claimable`
   counts the expiry). A seat that is taken is refused like an item that is held. A claim
   made before the migration has neither a seat nor a type.
@@ -816,7 +822,9 @@ check the caller; no tier may write the claim columns or the counters.
 - `release` gives a claim back with a reason (`start-failed`, `infra-window`, `usage-limit`,
   `stopped`, `not-live`, `result-refused`, `usage-limit-repeat`). The item returns to the queue at once and
   `releases` goes up; a `deploy-check` may name a `not_before`, at most a day ahead. In the
-  database a run may release its own claim too.
+  database a run may release its own claim too, but not an approver's run. An `approver` item
+  does not return to the queue: whatever the reason, it closes
+  ([The approver stage](#the-approver-stage)).
 - `result-refused` is the runner's, for a run whose result can't be accepted: the board
   refused it on close, it failed the schema check, or what the run left could not be
   collected. It is still a release (`releases` goes up, `expiries` does not), and it counts
@@ -825,7 +833,8 @@ check the caller; no tier may write the claim columns or the counters.
   second one on the item within a day, or one past its daily maximum): it is released at
   once, so the seat is free, and it counts toward the decision item like `result-refused`.
   No other reason counts; `usage-limit`, the end the runner believes, among them.
-- A claim that runs out leaves the item open and unclaimed, with `expiries` one up. A run
+- A claim that runs out leaves the item open and unclaimed, with `expiries` one up, but an
+  `approver` item closes, with no decision item. A run
   whose claim has run out can no longer close its item, counted or not.
 - **Two failed runs in a row** on one item, each an expiry, a `result-refused` or a
   `usage-limit-repeat` release
@@ -851,7 +860,7 @@ run holds.
 - `add_timeline_entry(text, kind)`, an `incident` run's only, adds a `note`, an `action` or
   a `severity` to the timeline of the item it holds, and `fold_page(group_key_ref)` folds
   another page into it ([The incident stage](#the-incident-stage)).
-- Every stage's result takes an optional `wanted`: at most five entries, each a
+- Every stage's result but an approver's takes an optional `wanted`: at most five entries, each a
   `capability` off a fixed list (`Capability` in `factory_board/kinds.py`: `metrics`,
   `library-docs`, `web`, `run-code`, `render`, `cluster`, `music`, `other-repos`,
   `subagents`, `github`, `other`), an `effect` (`blocked`: the result is worse for the lack;
@@ -859,7 +868,7 @@ run holds.
   and this is how a run says which one it needed. It grants nothing and the board does
   nothing with it: the orchestrator logs it per run, and the operator decides what a role
   gets.
-- Every stage's result also takes an optional `friction` (homelab#3579): at most five
+- Every stage's result but an approver's also takes an optional `friction` (homelab#3579): at most five
   entries, each a `kind` (`slow`, `misleading`, `flaky`, `toil`, `bug-seen`), a `where`
   (a one-line pointer: a repo and path, a check, a script or a command, never a quote), a
   `cost` (`minutes`, `wrong-turn`) and a one-line `why`. It is what in the code or the
@@ -868,7 +877,7 @@ run holds.
 - `close_my_item` closes it as done, with the stage's result fields as the item's `result`.
   It is the run's last act. The fields are a model per stage (`STAGE_RESULTS` in
   `factory_board/kinds.py`); a stage without one can't close yet. `deploy-check`,
-  `review`, `assess`, `work`, `incident` and `plan` have one. A deploy-check's:
+  `review`, `assess`, `work`, `incident`, `plan` and `approver` have one. A deploy-check's:
 
   | Field | Holds |
   |---|---|
@@ -934,6 +943,13 @@ run holds.
   | `summary` | What was planned, or why not, in a line |
   | `decision` | For `operator` only: the `decision` item the run wrote. The board checks that this run wrote it |
 
+  An approver run's, for an `approver` item ([The approver stage](#the-approver-stage)). It
+  has no text of the run's own, and nothing in it says what the run decided.
+
+  | Field | Holds |
+  |---|---|
+  | `outcome` | `finished`, always: the run gave its verdict to the tool gateway |
+
 - `release_my_item` gives the item back with a reason the stage may give (`RUN_RELEASES`).
   A `deploy-check` whose change is not live yet releases with `not-live` and a `not_before`,
   at most a day ahead. The other reasons are the dispatcher's. A release ends the run too.
@@ -944,7 +960,7 @@ run holds.
   would run, and proposes a step for the operator's hands inside a `decision`. A `work`
   run writes a `decision`, for a fork, under the same rule, and an `incident` run a
   `decision` or a `session`, since it reads log lines and alert state. A `plan` run writes
-  a `decision`, for a choice the plan needs. The item
+  a `decision`, for a choice the plan needs. An `approver` run writes none. The item
   is the run's (`created_by`, `created_run`) and the operator holds it. It is urgent
   exactly when the item the run holds is urgent (homelab#3556), read from that item at the
   write, so a bump during the run counts; an open item returned in place of a new one keeps
@@ -1227,6 +1243,43 @@ run instead of a `session` item for the operator (homelab#4046, chunk 1 of homel
   operator closes that item. No run inserts a `plan` item: the insert policy
   `items_insert_no_run_stage_item` is unchanged.
 
+### The approver stage
+
+The tool gateway can leave a run's request to an agent with a fresh context: it opens an
+`approver` item, the dispatcher starts a run on it, and that run gives its verdict to the
+gateway (homelab#4538, chunk 1 of homelab#4532; `migrations/0044_approver_kind.sql`). The board
+carries the request's ID and nothing else. It never sees what was asked for or the verdict, so
+it can't make a grant.
+
+- **`open_approver(request, run)`** (the gateway) opens the item for the request `run` made.
+  `request` is the gateway's ID for it: a letter or digit, then up to 63 letters, digits, `.`,
+  `_` or `-`. The item has no subject; its key is `approver:<request>`, it is urgent, held by
+  nobody, and its fields are `{"kind": "approver", "request": <the ID>}` and no more (a CHECK).
+  The asking run is not kept on it.
+  - The answer has the item and `labels`: the `alertname`, `namespace` and `severity` of the
+    `incident` item the asking run holds while its claim runs, or `{}` when it holds none.
+  - **A request has one item, ever.** The `status` is `opened`; `already open` for the same
+    call again; or `closed` when its item has closed, which opens nothing. A run that was never
+    claimed is refused.
+- **`withdraw_approver(item_id)`** (the gateway) closes the item as superseded
+  (`{"cause": "withdrawn"}`), claimed or not. The close ends the claim, and with it the run's
+  two tokens. A closed one is left as it is (`already closed`), and an item of another kind is
+  refused.
+- **Nobody else writes one.** No other caller opens one, withdraws one or takes a request's key
+  for another item. The operator's `reject`, `bump`, `wake` and `reply` are refused on it too: a
+  reply is text its run would read. The run that holds it closes it.
+- **A seat of its own.** It is claimed from a seat of the type `approver`, which takes nothing
+  else, so an approver starts while the runs that wait on it hold the normal and the urgent
+  seats. It ranks with the urgent items. A pause holds it back like any other stage's item.
+  `whose_token` answers its run's gateway token with the stage `approver`.
+- **A failed approver is not tried again.** When its claim runs out or is released, whatever the
+  reason, the item closes as superseded (`{"cause": "expired"}` or `{"cause": "released"}`; the
+  claim keeps the release's reason) and no `decision` item is written.
+- **A run** on it writes no item and can't release its own. It closes with
+  `{"kind": "approver", "outcome": "finished"}`, its stage's only result
+  ([A run's tools](#a-runs-tools)). A CHECK holds the stored result to that text and the three
+  causes above.
+
 ### Leads on a page
 
 The reconciler matches a page to a factory merge that deployed to the alert's namespace in
@@ -1285,7 +1338,8 @@ wake assess.
 
 - `done`, `answer` and `defer` work on an item a person holds. `reply` closes such an item
   as replied; on an item someone else holds it attaches the reply and leaves it open.
-  `reject`, `bump` and `wake` work on any open item. `bump` makes the item urgent and, when
+  `reject`, `bump` and `wake` work on any open item but an `approver` one, which takes no
+  reply either ([The approver stage](#the-approver-stage)). `bump` makes the item urgent and, when
   its `not_before` is still ahead, sets it to now in the same update: a deferred item, a
   stage's included, is due at once, and the status says until when it was deferred. An
   item with no `not_before`, or one already past, keeps it (homelab#4112).

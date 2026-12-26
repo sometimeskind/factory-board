@@ -589,8 +589,8 @@ async def test_a_seat_is_a_city_s_name_and_a_type(store: Store) -> None:
         ("buenos--aires", "normal", "a seat is a city's name"),
         ("a" * 41, "normal", "a seat is a city's name"),
         ("", "normal", "a seat is a city's name"),
-        ("lisbon", "first", "a seat's type is normal or urgent"),
-        ("lisbon", "", "a seat's type is normal or urgent"),
+        ("lisbon", "first", "a seat's type is normal, urgent or approver"),
+        ("lisbon", "", "a seat's type is normal, urgent or approver"),
     ):
         with pytest.raises(InvalidItem, match=why):
             await store.claim_item(

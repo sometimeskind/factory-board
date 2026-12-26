@@ -1517,6 +1517,16 @@ def test_an_agent_s_item_with_no_end_is_closed_as_before(
         assert conn.execute(CLOSE, (ITEM,)).rowcount == 1
     policies = owner.execute(
         "SELECT policyname, permissive, roles::text, cmd FROM pg_policies "
-        "WHERE tablename = 'items' AND permissive = 'RESTRICTIVE' AND cmd = 'UPDATE'"
+        "WHERE tablename = 'items' AND permissive = 'RESTRICTIVE' AND cmd = 'UPDATE' "
+        "ORDER BY policyname"
     ).fetchall()
-    assert policies == [("items_update_within_claim", "RESTRICTIVE", "{board_agent}", "UPDATE")]
+    assert policies == [
+        # An approver item, which its own run alone closes (homelab#4538).
+        (
+            "items_update_approver_by_its_run",
+            "RESTRICTIVE",
+            "{board_agent,board_operator,board_process}",
+            "UPDATE",
+        ),
+        ("items_update_within_claim", "RESTRICTIVE", "{board_agent}", "UPDATE"),
+    ]
