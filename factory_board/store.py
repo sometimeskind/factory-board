@@ -1718,8 +1718,9 @@ class Store:
         `usage-limit-repeat` release counts toward the decision item as an expiry does, and
         needs `holder`, the person
         the decision is for: the second failed run in a row writes it, and the item then
-        waits on it. An `approver` item closes instead, whatever the reason, and only the
-        dispatcher releases it.
+        waits on it, except an urgent `incident` item, which returns after a back-off
+        (migrations/0047_incident_retry_backoff.sql). An `approver` item closes instead,
+        whatever the reason, and only the dispatcher releases it.
         """
         async with self._as(caller) as conn:
             cur = await conn.execute(
@@ -1734,7 +1735,9 @@ class Store:
     async def expire_claims(self, caller: Caller, holder: str) -> list[Expired]:
         """Count the claims that ran out: each item is open and unclaimed again. The
         dispatcher only. Two failed runs in a row on one item (an expiry, a `result-refused`
-        or a `usage-limit-repeat` release each) write a decision item, held by `holder`. An
+        or a `usage-limit-repeat` release each) write a decision item, held by `holder`,
+        which the item waits on; an urgent `incident` item returns after a back-off instead,
+        and its further failed runs write no second decision while the first is open. An
         `approver` item closes at its first, with no decision."""
         async with self._as(caller) as conn:
             cur = await conn.execute("SELECT * FROM expire_claims(%s)", (holder,))
