@@ -199,7 +199,8 @@ class RecordConflict(StoreError):
 
 
 class GrantConflict(StoreError):
-    """The board holds this grant with other facts, or as ended: a send can't change that."""
+    """The send does not fit the grant as the board holds it: its facts, its end, its undo and
+    an `undone` outcome stay as they are, and an outcome needs an undo."""
 
 
 class UnknownGrant(StoreError):
@@ -382,7 +383,9 @@ class Refusal:
 
 @dataclass(frozen=True)
 class NewGrant:
-    """A grant as the tool gateway sends it. `ended` says why it ended, once it has."""
+    """A grant as the tool gateway sends it. `ended` says why it ended, once it has; `undo`
+    what undoing its change puts back and `outcome` what became of the change (`undone` or
+    `kept`), each None when the send does not say."""
 
     id: str
     run: str
@@ -392,6 +395,8 @@ class NewGrant:
     granted_by: str
     expires_at: datetime
     ended: str | None = None
+    undo: str | None = None
+    outcome: str | None = None
 
 
 @dataclass(frozen=True)
@@ -414,6 +419,11 @@ class Grant:
     ended_at: datetime | None
     revoked_by: str | None
     revoked_at: datetime | None
+    # What undoing its change puts back, and what became of the change: `undone` or `kept`
+    # (migrations/0045_gateway_grant_undo.sql). Apart from `state`: a grant ends, and its
+    # change stands until it is undone.
+    undo: str | None
+    outcome: str | None
 
 
 @dataclass(frozen=True)
@@ -1981,7 +1991,7 @@ class Store:
                 found[row[0]] = (*found.get(row[0], ()), Refusal(*row[1:]))
         return found
 
-    # ---- the gateway's grants (migrations/0042_gateway_grants.sql) ----
+    # ---- the gateway's grants (migrations/0042_gateway_grants.sql, 0045) ----
 
     @staticmethod
     async def _fetch_grant(conn: Connection, grant_id: str) -> Grant:
@@ -1993,14 +2003,16 @@ class Store:
         assert row is not None
         return _grant(row[0])
 
-    async def record_grant(self, caller: Caller, new: NewGrant) -> tuple[str, Grant]:
-        """Keep the board's copy of a grant the tool gateway made, or mark one it sent before
-        as ended: `recorded`, `ended`, or `unchanged` for the same send again; and the grant
-        as it is now. Raises UnknownRun for a run that was never claimed, and GrantConflict
-        for a send that would change a fact or bring an ended grant back. The gateway only."""
+    async def record_grant(self, caller: Caller, new: NewGrant, holder: str) -> tuple[str, Grant]:
+        """Keep the board's copy of a grant the tool gateway made, or add to one it sent
+        before: `recorded`; `ended` when this marked it ended; `updated` when this wrote its
+        undo or its outcome alone; or `unchanged`; and the grant as it is now. Its first
+        `kept` writes the operator's item about the change, held by `holder`. Raises
+        UnknownRun for a run that was never claimed, and GrantConflict for a send that does
+        not fit the grant as it is held. The gateway only."""
         async with self._as(caller) as conn:
             cur = await conn.execute(
-                "SELECT record_gateway_grant(%s, %s, %s, %s, %s, %s, %s, %s)",
+                "SELECT record_gateway_grant(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (
                     new.id,
                     new.run,
@@ -2010,22 +2022,31 @@ class Store:
                     new.granted_by,
                     new.expires_at,
                     new.ended,
+                    new.undo,
+                    new.outcome,
+                    holder,
                 ),
             )
             row = await cur.fetchone()
             assert row is not None
             if row[0] == "none":
                 raise UnknownRun(f"no claim was made for run {new.run}")
-            if row[0] == "differs":
-                raise GrantConflict(f"grant {new.id} is recorded with other facts, which stay")
-            if row[0] == "over":
-                raise GrantConflict(f"grant {new.id} has ended, and that stays as it is")
+            refused = {
+                "differs": f"grant {new.id} is recorded with other facts, which stay",
+                "over": f"grant {new.id} has ended, and that stays as it is",
+                "undo-differs": f"grant {new.id} is recorded with another undo, which stays",
+                "no-undo": f"grant {new.id} has no undo, and an outcome needs one",
+                "undone": f"the change of grant {new.id} is undone, and that stays as it is",
+            }.get(row[0])
+            if refused is not None:
+                raise GrantConflict(refused)
             return row[0], await self._fetch_grant(conn, new.id)
 
     async def revoke_grant(self, caller: Caller, grant_id: str) -> tuple[str, Grant]:
-        """Take a grant away: `revoked`; or `repeat` for one revoked before and `ended` for
-        one the gateway marked ended, which change nothing; and the grant as it is now.
-        Raises UnknownGrant when the gateway sent no such grant. The operator only."""
+        """Take a grant away, and have its change undone when it has an undo: `revoked`; or
+        `repeat` for one revoked before and `ended` for one the gateway marked ended with no
+        change left to undo, which change nothing; and the grant as it is now. Raises
+        UnknownGrant when the gateway sent no such grant. The operator only."""
         async with self._as(caller) as conn:
             cur = await conn.execute("SELECT revoke_gateway_grant(%s)", (grant_id,))
             row = await cur.fetchone()
@@ -2034,25 +2055,54 @@ class Store:
                 raise UnknownGrant(f"no grant {grant_id}")
             return row[0], await self._fetch_grant(conn, grant_id)
 
-    async def unended_revokes(self, caller: Caller) -> list[str]:
+    async def open_revokes(self, caller: Caller) -> list[str]:
         """The IDs of the grants the operator revoked that the gateway has not marked ended,
-        the earliest revoke first."""
+        or whose change has an undo and is not marked undone, the earliest revoke first."""
         async with self._as(caller) as conn:
             cur = await conn.execute(
-                "SELECT id FROM gateway_grants WHERE revoked_at IS NOT NULL AND ended IS NULL "
-                "ORDER BY revoked_at, id"
+                """
+                SELECT id FROM gateway_grants
+                WHERE revoked_at IS NOT NULL
+                  AND (
+                      ended IS NULL
+                      OR (undo IS NOT NULL AND outcome IS DISTINCT FROM 'undone')
+                  )
+                ORDER BY revoked_at, id
+                """
             )
             return [row[0] for row in await cur.fetchall()]
 
-    async def live_grants(self, caller: Caller) -> list[Grant]:
-        """Every run's grants that are live: not ended, not revoked and not past their expiry.
-        The one that expires first comes first."""
+    async def closed_item_grants(self, caller: Caller) -> list[str]:
+        """The IDs of the grants whose run's item has closed and that the gateway still has
+        to settle: not marked ended, or with an undo and no outcome. The earliest close
+        first. A claim that ended while its item is open puts none here."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                """
+                SELECT g.id
+                FROM gateway_grants AS g
+                JOIN claims AS c ON c.run = g.run
+                JOIN items AS i ON i.id = c.item_id
+                WHERE i.closed_at IS NOT NULL
+                  AND (g.ended IS NULL OR (g.undo IS NOT NULL AND g.outcome IS NULL))
+                ORDER BY i.closed_at, g.id
+                """
+            )
+            return [row[0] for row in await cur.fetchall()]
+
+    async def standing_grants(self, caller: Caller) -> list[Grant]:
+        """Every run's grants that are live (not ended, not revoked and not past their
+        expiry) or whose change can still be undone (an undo, and not `undone`). The one that
+        expires first comes first."""
         async with self._as(caller) as conn:
             cur = await conn.execute(
                 sql.SQL(
-                    "SELECT {} FROM gateway_grants AS g "
-                    "WHERE g.ended IS NULL AND g.revoked_at IS NULL AND g.expires_at > now() "
-                    "ORDER BY g.expires_at, g.id"
+                    """
+                    SELECT {} FROM gateway_grants AS g
+                    WHERE (g.ended IS NULL AND g.revoked_at IS NULL AND g.expires_at > now())
+                       OR (g.undo IS NOT NULL AND g.outcome IS DISTINCT FROM 'undone')
+                    ORDER BY g.expires_at, g.id
+                    """
                 ).format(_GRANT)
             )
             return [_grant(row[0]) for row in await cur.fetchall()]

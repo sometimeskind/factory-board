@@ -1,12 +1,15 @@
 """What the tool gateway granted a run (homelab#4471): the gateway alone sends the board its
-copy, typed and bounded, for a run that was claimed; a later send can only mark it ended; the
-operator alone revokes one, and the gateway reads that back; the run's claim, its item and the
-operator's list of live grants show it. The board and its helpers are test_server.py's. Every
-repo, number, run and name here is invented.
+copy, typed and bounded, for a run that was claimed; a later send can only mark it ended, and
+add its undo and the outcome (homelab#4539); the operator alone revokes one, and the gateway
+reads that back until the change is undone, with the grants whose item closed; the run's claim,
+its item and the operator's list show it, and a change that stays writes the operator an item.
+The board and its helpers are test_server.py's. Every repo, number, run and name here is
+invented.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any, LiteralString
@@ -37,6 +40,7 @@ from factory_board.auth import Identity
 from factory_board.store import (
     Caller,
     GrantConflict,
+    InvalidItem,
     NewGrant,
     NotPermitted,
     Store,
@@ -62,6 +66,8 @@ GRANT: dict[str, Any] = {
     "expires": EXPIRES.isoformat(),
 }
 ENDS = ["expired", "revoked", "claim-ended"]
+UNDO = "The press goes back to 3 replicas."
+HOLDER = OPERATOR.identity
 
 
 @pytest.fixture
@@ -99,6 +105,14 @@ async def revoke(board: Board, grant: str = ID) -> dict[str, Any]:
 
 async def revokes(board: Board) -> list[str]:
     return (await board.call(AS_GATEWAY, "list_revokes"))["grants"]
+
+
+async def closed_items(board: Board) -> list[str]:
+    return (await board.call(AS_GATEWAY, "list_revokes"))["closed"]
+
+
+async def operator_items(board: Board) -> list[dict[str, Any]]:
+    return (await board.call(AS_OPERATOR, "list_items"))["items"]
 
 
 async def live(board: Board) -> list[str]:
@@ -229,7 +243,7 @@ async def test_postgres_refuses_every_other_caller_too(
 ) -> None:
     await running(board)
     with pytest.raises(NotPermitted):
-        await store.record_grant(caller, new_grant())
+        await store.record_grant(caller, new_grant(), HOLDER)
     assert stored(owner) == []
 
 
@@ -285,7 +299,7 @@ async def test_a_run_that_was_never_claimed_is_refused(
     with pytest.raises(ToolError, match=f"no claim was made for run {RUN_ID}"):
         await send(board)
     with pytest.raises(UnknownRun):
-        await store.record_grant(GATEWAY, new_grant())
+        await store.record_grant(GATEWAY, new_grant(), HOLDER)
     assert stored(owner) == []
 
 
@@ -314,6 +328,11 @@ BAD: dict[str, dict[str, Any]] = {
     "an expiry long gone": {"expires": (NOW - timedelta(days=8)).isoformat()},
     "no expiry": {"expires": None},
     "an end off the list": {"ended": "done"},
+    "an undo past its bound": {"undo": "a" * 301},
+    "an empty undo": {"undo": ""},
+    "an undo on two lines": {"undo": "one\ntwo"},
+    "an outcome off the list": {"undo": UNDO, "outcome": "reverted"},
+    "an outcome with no undo": {"outcome": "kept"},
 }
 
 
@@ -335,10 +354,11 @@ async def test_a_text_at_its_bound_is_stored(board: Board, owner: psycopg.Connec
         "target": "c" * 2000,
         "justification": "d" * 300,
         "granted_by": "e" * 100,
+        "undo": "f" * 300,
     }
     assert (await send(board, **longest))["status"] == "recorded"
     assert owner.execute(
-        "SELECT id, capability, target, justification, granted_by FROM gateway_grants"
+        "SELECT id, capability, target, justification, granted_by, undo FROM gateway_grants"
     ).fetchall() == [tuple(longest.values())]
     # And it is read back whole.
     entries = (await on_the_claims(board, item_id, AS_OPERATOR))[RUN_ID]
@@ -364,12 +384,14 @@ def insert(owner: psycopg.Connection, **change: Any) -> None:
         "expires_at": EXPIRES,
         "ended": None,
         "revoked_by": None,
+        "undo": None,
+        "outcome": None,
     }
     owner.execute(
         "INSERT INTO gateway_grants (id, run, capability, target, justification, "
-        "granted_by, expires_at, ended, revoked_by) "
+        "granted_by, expires_at, ended, revoked_by, undo, outcome) "
         "VALUES (%(id)s, %(run)s, %(capability)s, %(target)s, %(justification)s, "
-        "%(granted_by)s, %(expires_at)s, %(ended)s, %(revoked_by)s)",
+        "%(granted_by)s, %(expires_at)s, %(ended)s, %(revoked_by)s, %(undo)s, %(outcome)s)",
         row | change,
     )
 
@@ -405,6 +427,12 @@ async def test_the_table_takes_a_target_at_its_bound(
         # An end or a revoke with no time.
         ("ended", "expired"),
         ("revoked_by", "human:operator"),
+        ("undo", ""),
+        ("undo", "a" * 301),
+        ("undo", "one\ntwo"),
+        ("outcome", "reverted"),
+        # An outcome with no undo.
+        ("outcome", "kept"),
     ],
 )
 async def test_the_table_holds_the_same_bounds(
@@ -471,12 +499,191 @@ async def test_a_second_send_can_t_change_a_fact(
 
 async def test_the_store_says_which_send_is_refused(board: Board, store: Store) -> None:
     await running(board)
-    assert (await store.record_grant(GATEWAY, new_grant()))[0] == "recorded"
+    assert (await store.record_grant(GATEWAY, new_grant(), HOLDER))[0] == "recorded"
     with pytest.raises(GrantConflict):
-        await store.record_grant(GATEWAY, new_grant(target="widgets/deployment/vent"))
-    assert (await store.record_grant(GATEWAY, new_grant(ended="expired")))[0] == "ended"
+        await store.record_grant(GATEWAY, new_grant(target="widgets/deployment/vent"), HOLDER)
+    assert (await store.record_grant(GATEWAY, new_grant(ended="expired"), HOLDER))[0] == "ended"
     with pytest.raises(GrantConflict):
-        await store.record_grant(GATEWAY, new_grant())
+        await store.record_grant(GATEWAY, new_grant(), HOLDER)
+
+
+# ---- the undo and the outcome (homelab#4539) ----
+
+
+def undo_and_outcome(owner: psycopg.Connection) -> list[tuple[Any, ...]]:
+    return owner.execute("SELECT undo, outcome FROM gateway_grants ORDER BY id").fetchall()
+
+
+@pytest.mark.parametrize("end", [None, *ENDS])
+async def test_a_later_send_adds_the_undo_once(
+    board: Board, owner: psycopg.Connection, end: str | None
+) -> None:
+    """While the grant is live, and after it has ended too."""
+    await running(board)
+    await send(board, ended=end)
+    added = await send(board, ended=end, undo=UNDO)
+    assert (added["status"], added["state"]) == ("updated", end or "live")
+    assert undo_and_outcome(owner) == [(UNDO, None)]
+
+    before = stored(owner)
+    assert (await send(board, ended=end, undo=UNDO))["status"] == "unchanged"
+    # A send that leaves it out says nothing about it.
+    assert (await send(board, ended=end))["status"] == "unchanged"
+    with pytest.raises(ToolError, match=f"grant {ID} is recorded with another undo"):
+        await send(board, ended=end, undo="The press goes back to 2 replicas.")
+    assert stored(owner) == before
+
+
+async def test_the_first_send_and_an_end_may_carry_the_undo(
+    board: Board, owner: psycopg.Connection
+) -> None:
+    await running(board)
+    assert (await send(board, undo=UNDO))["status"] == "recorded"
+    assert (await send(board, grant="second"))["status"] == "recorded"
+    ended = await send(board, grant="second", ended="expired", undo=UNDO, outcome="undone")
+    assert (ended["status"], ended["state"]) == ("ended", "expired")
+    assert undo_and_outcome(owner) == [(UNDO, None), (UNDO, "undone")]
+    # The end alone takes neither away.
+    assert (await send(board, ended="expired"))["status"] == "ended"
+    assert undo_and_outcome(owner) == [(UNDO, None), (UNDO, "undone")]
+
+
+async def test_an_undo_with_another_fact_or_a_lost_end_changes_nothing(
+    board: Board, owner: psycopg.Connection
+) -> None:
+    await running(board)
+    await send(board, ended="expired")
+    before = stored(owner)
+    with pytest.raises(ToolError, match="has ended"):
+        await send(board, undo=UNDO)
+    with pytest.raises(ToolError, match="other facts"):
+        await send(board, ended="expired", undo=UNDO, target="widgets/deployment/vent")
+    assert stored(owner) == before
+
+
+async def test_an_outcome_needs_an_undo(board: Board, owner: psycopg.Connection) -> None:
+    await running(board)
+    await send(board)
+    before = stored(owner)
+    for outcome in ("kept", "undone"):
+        # Nor along with an end, which is not written either.
+        for end in (None, "expired"):
+            with pytest.raises(ToolError, match=f"grant {ID} has no undo"):
+                await send(board, outcome=outcome, ended=end)
+    assert stored(owner) == before
+    assert await operator_items(board) == []
+    # The undo may come with it.
+    assert (await send(board, undo=UNDO, outcome="undone"))["status"] == "updated"
+    assert undo_and_outcome(owner) == [(UNDO, "undone")]
+
+
+async def test_kept_may_become_undone_and_undone_is_final(
+    board: Board, owner: psycopg.Connection
+) -> None:
+    await running(board)
+    await send(board, undo=UNDO)
+    assert (await send(board, outcome="kept"))["status"] == "updated"
+    assert (await send(board, outcome="kept"))["status"] == "unchanged"
+    assert (await send(board))["status"] == "unchanged"
+    assert undo_and_outcome(owner) == [(UNDO, "kept")]
+
+    assert (await send(board, outcome="undone"))["status"] == "updated"
+    before = stored(owner)
+    assert (await send(board, outcome="undone"))["status"] == "unchanged"
+    assert (await send(board))["status"] == "unchanged"
+    with pytest.raises(ToolError, match=f"the change of grant {ID} is undone"):
+        await send(board, outcome="kept")
+    with pytest.raises(ToolError, match=f"the change of grant {ID} is undone"):
+        await send(board, outcome="kept", ended="expired")
+    with pytest.raises(ToolError, match="another undo"):
+        await send(board, undo="Something else.", outcome="undone")
+    assert stored(owner) == before
+
+    # The grant's own end may still come: that is not the change's.
+    assert (await send(board, ended="expired"))["status"] == "ended"
+    assert undo_and_outcome(owner) == [(UNDO, "undone")]
+
+
+# ---- a change that stays (homelab#4539) ----
+
+
+LONGEST = {
+    "grant": "a" * 64,
+    "capability": "b" * 40,
+    "target": "c" * 2000,
+    "undo": "d" * 300,
+}
+SCALED = {"grant": ID, "capability": "scale", "target": GRANT["target"], "undo": UNDO}
+
+
+# With each, the target as the item's summary names it: whole up to 200 characters.
+@pytest.mark.parametrize(
+    "facts, named",
+    [
+        (SCALED, SCALED["target"]),
+        (LONGEST | {"target": "c" * 200}, "c" * 200),
+        (LONGEST | {"target": "c" * 201}, "c" * 197 + "..."),
+        (LONGEST, "c" * 197 + "..."),
+    ],
+    ids=["short", "the longest named whole", "the shortest cut", "at the bounds"],
+)
+@pytest.mark.parametrize("first", [True, False], ids=["the first send", "a later send"])
+async def test_a_change_that_stays_writes_the_operator_one_item(
+    board: Board, facts: dict[str, Any], named: str, first: bool
+) -> None:
+    await running(board)
+    if not first:
+        await send(board, **facts)
+        assert await operator_items(board) == []
+    await send(board, **facts, outcome="kept")
+    [item] = await operator_items(board)
+    key = f"grant-kept:{facts['grant']}"
+    assert (item["kind"], item["key"], item["subject"]) == ("decision", key, f"finding {key}")
+    assert (item["held_by"], item["created_by"]) == (OPERATOR.identity, "process:board")
+    assert item["urgent"] is False
+    # The grant, what it did on what, and the way back.
+    assert f"grant {facts['grant']}, {facts['capability']} on {named}. " in item["summary"]
+    assert "`revoke` on that grant ID undoes it" in item["summary"]
+    # The grant itself has the target whole.
+    [listed] = (await board.call(AS_OPERATOR, "list_grants"))["grants"]
+    assert listed["target"] == facts["target"]
+    [_, undoing] = item["fields"]["options"]
+    assert f"`revoke` on grant {facts['grant']}" in undoing and facts["undo"] in undoing
+
+    # The same send again, an end and an undone change write no second one.
+    assert (await send(board, **facts, outcome="kept"))["status"] == "unchanged"
+    await send(board, **facts, outcome="kept", ended="claim-ended")
+    assert [entry["id"] for entry in await operator_items(board)] == [item["id"]]
+    # Nor once the operator has closed it.
+    await board.call(AS_OPERATOR, "answer", item_id=item["id"], option=1)
+    await send(board, **facts, outcome="kept", ended="claim-ended")
+    await send(board, **facts, outcome="undone", ended="claim-ended")
+    assert await operator_items(board) == []
+
+
+async def test_an_undone_change_writes_the_operator_nothing(board: Board) -> None:
+    await running(board)
+    await send(board, undo=UNDO)
+    await send(board, ended="expired", outcome="undone")
+    await send(board, grant="second", undo=UNDO, outcome="undone")
+    assert await operator_items(board) == []
+
+
+async def test_two_sends_at_once_write_one_item(board: Board, store: Store) -> None:
+    await running(board)
+    kept = new_grant(undo=UNDO, outcome="kept")
+    sent = await asyncio.gather(*(store.record_grant(GATEWAY, kept, HOLDER) for _ in range(3)))
+    assert sorted(status for status, _ in sent) == ["recorded", "unchanged", "unchanged"]
+    assert len(await operator_items(board)) == 1
+
+
+async def test_the_item_about_it_is_held_by_a_person(
+    board: Board, store: Store, owner: psycopg.Connection
+) -> None:
+    await running(board)
+    with pytest.raises(InvalidItem, match="held by a person"):
+        await store.record_grant(GATEWAY, new_grant(undo=UNDO, outcome="kept"), "process:gateway")
+    assert stored(owner) == []
 
 
 # ---- the operator's revoke ----
@@ -537,6 +744,56 @@ async def test_there_is_nothing_to_revoke_once_it_ended(
     late = await revoke(board)
     assert (late["status"], late["grant"]["state"]) == ("already ended", end)
     assert stored(owner) == before
+    assert await revokes(board) == []
+
+
+@pytest.mark.parametrize("outcome", [None, "kept"])
+@pytest.mark.parametrize("end", [None, *ENDS])
+async def test_a_change_is_revoked_until_it_is_undone(
+    board: Board, end: str | None, outcome: str | None
+) -> None:
+    """Live, ended or kept: the gateway reads the revoke until it marks the change undone."""
+    await running(board)
+    await send(board, ended=end, undo=UNDO, outcome=outcome)
+    assert await revokes(board) == []
+    revoked = await revoke(board)
+    assert revoked["status"] == "revoked"
+    assert revoked["grant"]["revoked_by"] == OPERATOR.identity
+    assert recent(revoked["grant"]["revoked_at"])
+    assert await revokes(board) == [ID]
+
+    # Its end alone does not take it off the list, and neither does a change that is kept.
+    ended = end or "revoked"
+    await send(board, ended=ended)
+    assert await revokes(board) == [ID]
+    await send(board, ended=ended, outcome="kept")
+    assert await revokes(board) == [ID]
+    assert (await revoke(board))["status"] == "already revoked"
+
+    await send(board, ended=ended, outcome="undone")
+    assert await revokes(board) == []
+
+
+async def test_there_is_nothing_to_revoke_once_it_ended_and_is_undone(
+    board: Board, owner: psycopg.Connection
+) -> None:
+    await running(board)
+    await send(board, ended="expired", undo=UNDO, outcome="undone")
+    before = stored(owner)
+    assert (await revoke(board))["status"] == "already ended"
+    assert stored(owner) == before
+    assert await revokes(board) == []
+
+
+async def test_a_live_grant_whose_change_is_undone_is_revoked_until_it_ends(
+    board: Board,
+) -> None:
+    """The run could use it again: the gateway still has a grant to end."""
+    await running(board)
+    await send(board, undo=UNDO, outcome="undone")
+    assert (await revoke(board))["status"] == "revoked"
+    assert await revokes(board) == [ID]
+    await send(board, ended="revoked")
     assert await revokes(board) == []
 
 
@@ -603,6 +860,59 @@ async def test_postgres_refuses_every_other_caller_the_revoke_too(
     assert stored(owner) == before
 
 
+# ---- the grants of a closed item (homelab#4539) ----
+
+
+@pytest.mark.parametrize("outcome", ["undone", "kept"])
+async def test_a_closed_item_s_grants_are_listed_until_they_are_settled(
+    board: Board, outcome: str
+) -> None:
+    run, _, _ = await running(board)
+    await send(board)
+    await send(board, grant="scaled", undo=UNDO)
+    await send(board, grant="settled", undo=UNDO, ended="expired", outcome=outcome)
+    await send(board, grant="over", ended="expired")
+    assert await closed_items(board) == []
+
+    await board.call(run, "close_my_item", result=RESULT)
+    assert await closed_items(board) == [ID, "scaled"]
+    # One with no undo is settled by its end.
+    await send(board, ended="claim-ended")
+    assert await closed_items(board) == ["scaled"]
+    # One with an undo needs an outcome too, in either order.
+    await send(board, grant="scaled", ended="claim-ended")
+    assert await closed_items(board) == ["scaled"]
+    await send(board, grant="scaled", ended="claim-ended", outcome=outcome)
+    assert await closed_items(board) == []
+    await send(board, grant="late", undo=UNDO, outcome=outcome)
+    assert await closed_items(board) == ["late"]
+    await send(board, grant="late", ended="claim-ended")
+    assert await closed_items(board) == []
+    # The operator's revokes are the other list.
+    assert await revokes(board) == []
+
+
+async def test_an_open_item_s_grants_are_not_listed_when_its_claim_ends(
+    board: Board, owner: psycopg.Connection
+) -> None:
+    _, item_id, _ = await running(board)
+    await send(board, undo=UNDO)
+    await board.call(AS_DISPATCHER, "release", item_id=item_id, reason="stopped")
+    assert await closed_items(board) == []
+
+    await claim(board, item_id, SECOND_RUN)
+    await send(board, grant="second", run=SECOND_RUN)
+    lapse(owner, item_id)
+    # Reading the queue counts what ran out.
+    expired = (await board.call(AS_DISPATCHER, "list_claimable"))["expired"]
+    assert [entry["run"] for entry in expired] == [SECOND_RUN]
+    assert await closed_items(board) == []
+
+    # Whoever closes the item, the grants of all its runs are listed then.
+    await board.call(AS_OPERATOR, "reject", item_id=item_id, reason="Not needed.")
+    assert await closed_items(board) == [ID, "second"]
+
+
 # ---- where it shows ----
 
 
@@ -664,6 +974,46 @@ async def test_the_operator_lists_the_live_grants_of_every_run(board: Board) -> 
     assert shown(listed) == [LIVE | sooner, LIVE]
 
 
+async def test_the_undo_and_the_outcome_show_wherever_the_grant_does(board: Board) -> None:
+    run, item_id, _ = await running(board)
+    await send(board, undo=UNDO)
+    for outcome in (None, "kept", "undone"):
+        await send(board, outcome=outcome)
+        expected = LIVE | {"undo": UNDO} | ({} if outcome is None else {"outcome": outcome})
+        assert shown((await on_the_claims(board, item_id, AS_OPERATOR))[RUN_ID]) == [expected]
+        mine = await board.call(run, "my_item")
+        assert shown(mine["claims"][0]["grants"]) == [expected]
+        assert shown((await in_the_pipeline(board, item_id))["grants"]) == [expected]
+        # Live all along, so it is listed when undone too.
+        listed = (await board.call(AS_OPERATOR, "list_grants"))["grants"]
+        assert shown(listed) == [expected]
+
+
+async def test_the_operator_s_list_keeps_a_grant_until_its_change_is_undone(
+    board: Board,
+) -> None:
+    await running(board)
+    past = (NOW - timedelta(minutes=5)).isoformat()
+    await send(board, undo=UNDO)
+    await send(board, grant="gone", undo=UNDO, expires=past)
+    await send(board, grant="no-undo")
+    assert await live(board) == ["gone", "no-undo", ID]
+
+    await send(board, ended="expired")
+    await send(board, grant="no-undo", ended="expired")
+    assert await live(board) == ["gone", ID]
+    await send(board, ended="expired", outcome="kept")
+    await revoke(board)
+    assert await live(board) == ["gone", ID]
+    kept = (await board.call(AS_OPERATOR, "list_grants"))["grants"][1]
+    assert (kept["state"], kept["ended"], kept["outcome"]) == ("revoked", "expired", "kept")
+
+    await send(board, ended="expired", outcome="undone")
+    assert await live(board) == ["gone"]
+    await send(board, grant="gone", expires=past, outcome="undone")
+    assert await live(board) == []
+
+
 async def test_the_state_of_a_grant_past_its_expiry_is_expired(board: Board) -> None:
     """The gateway has not marked it ended, but its own time says that it is not live."""
     _, item_id, _ = await running(board)
@@ -681,9 +1031,11 @@ async def test_the_log_names_the_grant_and_no_text(
         await send(board)
         await revoke(board)
         await send(board, ended="revoked")
+        await send(board, ended="revoked", undo=UNDO)
     lines = [line for line in caplog.messages if "grant=" in line]
     assert lines == [
         f"[BOARD] verb=grant grant={ID} run={RUN_ID} actor=process:gateway",
         f"[BOARD] verb=revoke grant={ID} run={RUN_ID} actor={OPERATOR.identity}",
         f"[BOARD] verb=grant-ended grant={ID} run={RUN_ID} actor=process:gateway",
+        f"[BOARD] verb=grant-updated grant={ID} run={RUN_ID} actor=process:gateway",
     ]

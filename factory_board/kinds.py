@@ -2304,7 +2304,7 @@ class RunRecord(_Model):
 # --- What the tool gateway refused (homelab#4451) ------------------------------------------
 # A request of a run the gateway refused, kept against the run. Its reason is a `Why`. The
 # SQL's CHECKs (migrations/0041_gateway_refusals.sql, the target's in
-# 0045_gateway_target_length.sql) use the same pattern and bounds.
+# 0046_gateway_target_length.sql) use the same pattern and bounds.
 
 # What the run asked for, by the gateway's own name (`delete`, `rollout-restart`). Not a
 # `Capability`: the board does not know the gateway's actions.
@@ -2319,7 +2319,7 @@ RefusedTarget = Annotated[
 # --- What the tool gateway granted (homelab#4471) ------------------------------------------
 # The board's copy of a grant. Its capability and target are spelled as a refused request's
 # are, and its justification is a `Why`. The SQL's CHECKs (migrations/0042_gateway_grants.sql,
-# the target's in 0045_gateway_target_length.sql) use the same patterns and bounds.
+# the target's in 0046_gateway_target_length.sql) use the same patterns and bounds.
 
 # A grant's ID, which the gateway chooses.
 GrantId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
@@ -2335,6 +2335,22 @@ class GrantEnd(StrEnum):
     EXPIRED = "expired"
     REVOKED = "revoked"
     CLAIM_ENDED = "claim-ended"
+
+
+# What undoing a grant's change puts back (homelab#4539). One line. The SQL's CHECKs on it and
+# on the outcome (migrations/0045_gateway_grant_undo.sql) are the same.
+GrantUndo = Annotated[
+    str, StringConstraints(min_length=1, max_length=300), AfterValidator(_one_line)
+]
+
+
+class GrantOutcome(StrEnum):
+    """What became of a change that has an undo, as the gateway says."""
+
+    # The change was taken back. Final.
+    UNDONE = "undone"
+    # The run marked it to stay. The operator can still have it undone.
+    KEPT = "kept"
 
 
 # --- The issue snapshot (homelab#4122) ---------------------------------------------------
