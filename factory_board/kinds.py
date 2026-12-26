@@ -2335,6 +2335,22 @@ class GrantEnd(StrEnum):
     CLAIM_ENDED = "claim-ended"
 
 
+# What undoing a grant's change puts back (homelab#4539). One line. The SQL's CHECKs on it and
+# on the outcome (migrations/0045_gateway_grant_undo.sql) are the same.
+GrantUndo = Annotated[
+    str, StringConstraints(min_length=1, max_length=300), AfterValidator(_one_line)
+]
+
+
+class GrantOutcome(StrEnum):
+    """What became of a change that has an undo, as the gateway says."""
+
+    # The change was taken back. Final.
+    UNDONE = "undone"
+    # The run marked it to stay. The operator can still have it undone.
+    KEPT = "kept"
+
+
 # --- The issue snapshot (homelab#4122) ---------------------------------------------------
 # Every open issue in the factory's repos with its state, as the reconciler computes it, for
 # the overview page and a gauge per issue. The SQL's CHECKs (migrations/0033_issue_snapshot.sql,
