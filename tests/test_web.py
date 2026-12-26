@@ -43,6 +43,7 @@ from helpers import (
     stage,
 )
 from key_value.aio.stores.memory import MemoryStore
+from test_incident_fold import HOLDER, held_page
 
 from factory_board import overview
 from factory_board.auth import build_auth
@@ -1150,6 +1151,23 @@ async def test_the_factory_panel_shows_the_pause_and_a_pass_no_gate_held(
     assert "[paused]" in panel_of(page, "factory")
     assert "<strong>start</strong>. No gate, since" in group_of(page, "Queue and gates")
     assert "No usage reading." in group_of(page, "Usage windows")
+
+
+async def test_the_factory_panel_names_an_incident_s_pause_s_incidents_and_merges(
+    settings: ServerSettings, store: Store, conn: psycopg.Connection
+) -> None:
+    held = await held_page(store, conn)
+    await store.pause_for_incident(HOLDER, held.id, REPO, 202, f"The merge broke it {HOSTILE}")
+    panel = panel_of(await page_of(settings, store), "factory")
+    assert f"by {HOLDER.identity}: The merge broke it {ESCAPED}" in panel
+    link = f'<a href="https://github.com/{REPO}/pull/202">{REPO}#202</a>'
+    assert f"For incident {held.id}, which blames {link}" in panel
+
+    # The operator's pause over it names none.
+    await store.set_pause(OPERATOR, "The press is on fire")
+    panel = panel_of(await page_of(settings, store), "factory")
+    assert f"by {OPERATOR.identity}: The press is on fire" in panel
+    assert "For incident" not in panel
 
 
 async def test_a_stored_status_that_does_not_read_as_one_does_not_cost_the_page(

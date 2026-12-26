@@ -104,6 +104,13 @@
 {% endif %}
 {% if factory.pause %}
 <p><strong>[paused]</strong> since {{ when(factory.pause.paused_at) }} by {{ factory.pause.paused_by }}: {{ factory.pause.reason }}</p>
+{% if factory.pause.incidents %}
+<ul>
+{% for entry in factory.pause.incidents %}
+<li>For incident {{ entry.incident }}, which blames <a href="https://github.com/{{ entry.repo }}/pull/{{ entry.number }}">{{ entry.repo }}#{{ entry.number }}</a></li>
+{% endfor %}
+</ul>
+{% endif %}
 {% else %}
 <p>Not paused.</p>
 {% endif %}
