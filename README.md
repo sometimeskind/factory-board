@@ -115,8 +115,9 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   holds its issue (the issue waits on the operator because of it), and may be false only on
   an operator's item about an issue, or on an incident run's `decision` or `session` with
   no ticket under a key `alert:<ref>:<n>` of the page it holds (a CHECK, and a restrictive
-  insert policy for the second, `migrations/0030_incident_fold_and_run_writes.sql`). An
-  item that does not hold wakes nothing
+  insert policy for the second, `migrations/0030_incident_fold_and_run_writes.sql`). The
+  board writes one such `decision` itself, about a page whose runs fail
+  ([Claims](#claims)). An item that does not hold wakes nothing
   when it closes ([What the board does by itself](#what-the-board-does-by-itself)).
 - `closes_on` is written with the item and never changed (an INSERT grant for the agent and
   process tiers, no UPDATE grant): the fact on GitHub that shows the step of an item a person
@@ -877,6 +878,22 @@ check the caller; no tier may write the claim columns or the counters.
   option, "try again", lets the item go for two more runs. Any other close of the decision
   (its second option, the operator's own text, a reject, a reply) closes the item as
   superseded; `answer` names it under `also_closed`.
+- **An urgent `incident` item is not held** (`migrations/0047_incident_retry_backoff.sql`,
+  homelab#4568): a page never waits on the operator. After two failed runs in a row it comes
+  back to the queue after a back-off, its `not_before`: 10 minutes, then twice as long after
+  each further failed run, at most 2 hours, with no limit on the tries. `wake` and `bump` end
+  a back-off.
+  - The board writes one urgent decision that says so and does not hold the page: `holds`
+    false, no ticket, keyed `<page>:<n>` with the highest free `n` (999999 first), since an
+    incident run numbers its own items from 1. While it is open a further failed run writes no
+    second one.
+  - No answer is needed. The first option, "try again now", ends the back-off and lets the
+    item go for two more runs before it waits again, with a new decision. Any other close by
+    the operator closes the item, as above, also while a run holds it.
+  - The decision closes with the item, however that closes, as `superseded` with
+    `{"cause": "item-closed", "item": <the item>}`.
+  - What counts is whether the item is urgent when the run fails. A non-urgent `incident` item
+    is held as any other is.
 - `get_item` shows a stage item's `claims`: each run, its seat and the seat's type, when it
   claimed, how the claim ended (`closed`, `released` with its reason, `expired`), and what
   the tool gateway refused the run ([What the gateway refused](#what-the-gateway-refused))
@@ -1206,6 +1223,8 @@ pauses it either.
   (`migrations/0028_incident_kind.sql`), and the `claimable` view ranks it first.
 - **The resolve** works on it as on an `assess` item: closed as `superseded` while no run
   holds it, `resolved_at` on `my_item` while one does.
+- **Runs that fail** do not stop an urgent one: it is tried again after a back-off, and the
+  operator gets a decision that does not hold it ([Claims](#claims)).
 - **Leads** are recorded on it as on an `assess` item ([Leads on a page](#leads-on-a-page)).
 - **The timeline** is the incident's record, so each run reads what the runs before it did
   (`migrations/0029_incident_timeline.sql`). It is an append-only list of entries, oldest

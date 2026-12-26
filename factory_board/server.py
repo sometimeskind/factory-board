@@ -212,7 +212,9 @@ operator; one that does not hold the page says holds=false, with no ticket, unde
 `<page>:<n>`. It may write one urgent work item per issue with write_work_item, naming the
 issue; the fix-forward limit does not count it. It closes as resolved, handed-off or none
 with the severity it set (P0 to P3). A page never pauses the factory: nothing an incident
-run does pauses it.
+run does pauses it. Nor does an urgent page wait on the operator: when its runs fail twice in
+a row it is tried again after a back-off, and the board writes one decision that says so, which
+needs no answer; any answer but its first option stops the page.
 
 An approver run decides one request pending at the tool gateway, which its item names by ID. It
 gives its verdict to the gateway and never to the board: it writes no item, releases none, and
@@ -1956,7 +1958,8 @@ def build_server(
     async def list_claimable() -> dict[str, Any]:
         """The queue, in the order to take it: first the claims that ran out are counted
         (`expired`, each with the decision item written when it was the second failed run
-        in a row; an approver item closes at its first), then `items` lists every stage's
+        in a row. The item waits on it, except an urgent incident item, which returns after a
+        back-off; an approver item closes at its first), then `items` lists every stage's
         item a run may be started on, with its rank (1 is anything urgent, which an approver
         item always is, then health, digest, review, deploy-check, assess, plan, work,
         retro) and the oldest first within a rank. `last_claims` are the two claims made
@@ -2074,8 +2077,11 @@ def build_server(
         whose result can't be accepted (refused on close, failing the schema check, or not
         collected), and usage-limit-repeat, for a usage-limit end the runner does not
         believe: the second failed run in a row, expired, refused or disbelieved, writes the
-        decision item for the operator, and the item's `after` names it. An approver item
-        does not return to the queue: whatever the reason, it closes, with no decision item."""
+        decision item for the operator, and the item's `after` names it. An urgent incident
+        item does not wait on its decision: it returns to the queue after a back-off (10
+        minutes, then twice as long each time, at most 2 hours; `deferred_until`). An approver
+        item does not return to the queue: whatever the reason, it closes, with no decision
+        item."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             if not_before is not None and not_before.tzinfo is None:

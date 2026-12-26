@@ -663,8 +663,9 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         "SELECT proname FROM pg_proc WHERE prosecdef AND pronamespace = 'public'::regnamespace "
         "ORDER BY proname"
     ).fetchall()
-    # Fourteen are triggers' functions, which nobody can call (the cascade, below, the three of
-    # the claims, the nine of the board's own and the incident timeline's close entry); the
+    # Sixteen are triggers' functions, which nobody can call (the cascade, below, the three of
+    # the claims, the nine of the board's own, the incident timeline's close entry and the two
+    # of a retried page's decision, test_incident_backoff.py); the
     # claims' own are pinned in test_claims_sql.py and the board's in
     # test_board_triggers_sql.py (the wait facts' wake among them) and, for the bug-seen wake,
     # test_bug_seen_wake_sql.py, and for
@@ -688,8 +689,10 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("gateway_token_run",),
         ("items_carry_pending_wake",),
         ("items_cascade_close",),
+        ("items_close_retry_decision",),
         ("items_incident_timeline_close",),
         ("items_note_operator_act",),
+        ("items_retry_at_once",),
         ("items_stop_after_expiries",),
         ("items_wake_assess",),
         ("items_wake_assess_on_bug_seen",),
