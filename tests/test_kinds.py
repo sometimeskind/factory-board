@@ -585,6 +585,18 @@ def test_a_bad_head_sha_is_refused(head_sha: str) -> None:
         assert "head_sha" in message
 
 
+@pytest.mark.parametrize(("kind", "sha"), [("review", "head_sha"), ("deploy-check", "merge_sha")])
+def test_a_review_and_a_deploy_check_name_the_merges_their_pr_carries(kind: str, sha: str) -> None:
+    fields = {"kind": kind, "repo": "example/repo", "number": 202, sha: SHA}
+    carried = [{"repo": "example/other", "number": number} for number in (7, 8)]
+    parsed = parse_stage_item(fields | {"carries": carried})
+    assert parsed.model_dump(mode="json")["carries"] == carried
+    # One that carries none has no such field.
+    assert "carries" not in parse_stage_item(fields).model_dump(mode="json")
+    with pytest.raises(ValidationError, match="a carried PR is named twice"):
+        parse_stage_item(fields | {"carries": [carried[0], carried[0]]})
+
+
 def test_terraform_apply() -> None:
     parsed = parse_operator_item(
         item(

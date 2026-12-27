@@ -632,6 +632,16 @@ class Pause:
 
 
 @dataclass(frozen=True)
+class LetThrough:
+    """What the pause that stands lets through: the IDs of the open items, whether or not a
+    run may be started on them now, and the PRs of its incidents' fix, each as its repo and
+    number, in order. The operator's and the reconciler's pause has none of the PRs."""
+
+    items: frozenset[str]
+    prs: tuple[tuple[str, int], ...]
+
+
+@dataclass(frozen=True)
 class TickSnapshot:
     """The tick's last status, as the board keeps it (migrations/0025): the snapshot it
     sent, the time of its pass, its gate, since which pass the gate holds, and when the
@@ -1166,6 +1176,7 @@ class Store:
         *,
         close_as: tuple[Resolution, dict[str, Any]] | None = None,
         notify: bool = False,
+        for_incident: bool = False,
     ) -> Created:
         """Insert an item, or return the open item that already stands in its place.
 
@@ -1174,6 +1185,10 @@ class Store:
 
         With `notify`, the Alertmanager hook's, the same transaction queues the post about the
         notification to the group's room: a new page, or a repeat for an open item.
+
+        With `for_incident`, a `work` item's from the run that holds an `incident` item, the
+        same transaction records that an existing item is the incident's fix too, since the
+        item's own row names another writer (migrations/0049_incident_pause_claims.sql).
 
         The existing item is returned as it is, with one exception: a new head SHA on a
         PR item is written to the existing item, since that is what a second push means
@@ -1242,6 +1257,11 @@ class Store:
                 existing = await self._find_open_twin(conn, new)
                 if existing is None:
                     continue
+                if for_incident:
+                    cur = await conn.execute("SELECT ask_incident_work(%s)", (existing.id,))
+                    if await cur.fetchone() != (True,):
+                        # It closed meanwhile, so nothing stands in the new one's way.
+                        continue
                 head_sha = new.fields.get("head_sha")
                 if (
                     caller.tier is not Tier.OPERATOR
@@ -1639,6 +1659,20 @@ class Store:
             )
             return [Claimable(_item(row), row["claim_rank"]) for row in await cur.fetchall()]
 
+    async def let_through(self, caller: Caller) -> LetThrough:
+        """What the pause that stands lets a run be started on, and the PRs of the fix of its
+        incidents. The rule is the `pause_lets_through` view
+        (migrations/0049_incident_pause_claims.sql), which a claim is refused by. Nothing
+        while no pause stands. The process tier."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute("SELECT id FROM pause_lets_through")
+            items = frozenset(row[0] for row in await cur.fetchall())
+            cur = await conn.execute(
+                "SELECT repo, ref FROM pause_fix_prs UNION SELECT repo, ref FROM pause_fix_carriers"
+            )
+            prs = sorted((row[0], int(row[1])) for row in await cur.fetchall())
+        return LetThrough(items, tuple(prs))
+
     async def last_claims(self, caller: Caller, limit: int = 2) -> list[Claim]:
         """The claims made last, newest first, whatever became of them."""
         async with self._as(caller) as conn:
@@ -1695,7 +1729,7 @@ class Store:
         `work` item assessed under another one is closed as superseded instead
         (`Claimed.stale`). Raises NotClaimable for an item that is held, deferred, waiting
         or no stage's, and for a seat that is taken; Paused while the factory is paused,
-        for any item but a `health` or a `digest` one.
+        for any item the pause does not let through (`let_through`).
         """
         token = new_run_token()
         gateway_token = new_run_token()

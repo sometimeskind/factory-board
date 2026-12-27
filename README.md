@@ -161,6 +161,12 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   own run's, the operator's included. Two `SECURITY DEFINER` functions, for `process:gateway`
   alone, open one (`open_approver`) and withdraw one (`withdraw_approver`)
   ([The approver stage](#the-approver-stage)).
+- What an incident's run asked for and did not write itself
+  (`migrations/0049_incident_pause_claims.sql`) has a table of its own, `incident_asks`: an item
+  and the `incident` item it was asked for. The process tier reads it and no tier writes it. Two
+  `SECURITY DEFINER` functions do: `open_approver`, for a request of a run that holds an
+  `incident` item, and `ask_incident_work`, for that run alone, for the open `work` item
+  `write_work_item` returned to it ([What an incident's pause lets through](#what-an-incidents-pause-lets-through)).
 - `closed_by` (`migrations/0026_run_records_widened_and_history_gate.sql`) says who closed an
   item: a trigger writes `board.actor` into it on the close, the board's own closes (a
   cascade, a stale claim) included, and no tier has a grant on it. It is null on an item
@@ -380,6 +386,12 @@ the operator's is not orphaned.
   or no `closed_as`. The record wakes assess as the run's close would (below): urgent when
   `unhealthy`, on the PR when it names no issue, and whatever the operator holds when
   `stuck`.
+- A `review` and a `deploy-check` item may name in `carries` the PRs whose merges the item's own
+  PR takes live (at most 50, each `{"repo", "number"}` once): a satellite's merge ships in
+  homelab's digest PR. It is written with the item, pause or none, and never changed: a second
+  write returns the open item as it is. Only an incident's pause reads it
+  ([below](#what-an-incidents-pause-lets-through)). `carried_by` is another thing: the ID of an
+  item, on a record that is written closed.
 - **The day's items** (homelab#3975). The board has no clock, so the reconciler writes the
   daily `health` and `digest` items with `write_stage_item` too. They are about no issue and
   no PR, their fields hold only the kind, and `key` names the day: `health:<YYYY-MM-DD>` and
@@ -810,6 +822,9 @@ and why.
   `claim` is refused for every item but a `health` or a `digest` one, an urgent item
   included (SQLSTATE `BRD05`, the tool's error "the factory is paused"). A run that is going
   is not stopped, and it can still close or release its item.
+- An incident's pause lets more through, in the claim and in `list_claimable`
+  ([below](#what-an-incidents-pause-lets-through)). The operator's and the reconciler's lets
+  through `health` and `digest` alone.
 - A `pause` while one of the operator's or the reconciler's stands keeps the first, with its
   time and reason, and answers `already-paused`. A `resume` with none answers `not-paused`.
 - Only `resume` lifts a pause, an incident's too: it has no end date.
@@ -840,6 +855,44 @@ names by repository and PR number (homelab#4587, chunk 1 of homelab#4566;
 - **Refused**: a run of another stage, and a run whose live claim is not on the item. In the
   database `pause_for_incident(item, repo, number, reason)` is for the agent tier, runs as the
   owner and checks the same, and a CHECK holds `incidents` to a pause a run set.
+
+##### What an incident's pause lets through
+
+The work that fixes the incident, so the fix gets out while everything else waits (homelab#4598,
+chunk 2 of homelab#4566; `migrations/0049_incident_pause_claims.sql`). While an incident's pause
+stands, `claim` takes these and refuses any other item as under any pause:
+
+- `health` and `digest` items, as under any pause.
+- Any `incident` item, of an incident in the pause or not.
+- An `approver` item whose request was opened for a run that held an open `incident` item then.
+- **The fix's `work` items**: the ones a run of an incident in the pause wrote with
+  `write_work_item`, and the open one the tool returned to such a run instead of writing one.
+  With them what continues them: the board's next `work` item on the same issue, once a PR is
+  live and more follows, and a continuation item on one of the fix's PRs.
+- **`review` and `deploy-check` items on the fix's PRs**: the PRs that the closes of the runs that
+  held those `work` items name. The merge an incident blames is not one of them.
+- **`review` and `deploy-check` items of a digest PR that carries one of the fix's merges**: the
+  item's own `carries` names it. The board counts a name only when it is one of the fix's PRs, so
+  the reconciler names every merge a PR carries and judges none.
+
+Not an `assess` item: when the fix's deploy check is unhealthy, the pause stays and the incident
+run or the operator goes on from there.
+
+`list_claimable` lists the whole queue as it does with no pause, and `paused` keeps its fields.
+Under an incident's pause, and only then, the answer also has `let_through`:
+
+- `items`: the IDs, in the queue's order, of the listed items the pause lets through.
+- `prs`: the fix's PRs (`{"repo", "number"}`), open or merged, with each digest PR whose newest
+  `review` or `deploy-check` item names a merge of the fix. Before a run has closed naming a PR
+  it is empty.
+
+A dispatcher that does not read `let_through` starts `health` and `digest` only, as before.
+
+The rule is one view, `pause_lets_through`, over `pause_fix_work`, `pause_fix_prs` and the
+`incident_asks` table; `claim_item` and `list_claimable` both read it. It is worked out at each
+read, so nothing has to be undone: once the pause is lifted, or the operator or the reconciler
+takes it over, it lets through what that state does. A pause that an earlier incident's run set
+lets nothing of that incident's through later, unless the incident is in the new one.
 
 ### Claims
 
@@ -1068,7 +1121,8 @@ run holds.
   `issue` (`{"repo", "number"}`, which an assess run leaves out): one per issue, urgent as
   the page is, with no `input_hash`. The fix-forward limit neither counts it nor refuses it
   (homelab#3696): `fix_forward` leaves out a `work` item whose writer's claim is on an
-  `incident` item.
+  `incident` item. Written or returned as already open, the item is the incident's fix, which
+  the incident's pause [lets through](#what-an-incidents-pause-lets-through).
 - An `unhealthy` close makes the `assess` item it wakes urgent, and one that names no issue
   wakes an urgent `assess` item on its PR ([What the board does by
   itself](#what-the-board-does-by-itself)).
@@ -1334,7 +1388,9 @@ it can't make a grant.
   `request` is the gateway's ID for it: a letter or digit, then up to 63 letters, digits, `.`,
   `_` or `-`. The item has no subject; its key is `approver:<request>`, it is urgent, held by
   nobody, and its fields are `{"kind": "approver", "request": <the ID>}` and no more (a CHECK).
-  The asking run is not kept on it.
+  The asking run is not kept on it. When that run holds an open `incident` item, the board notes
+  beside the item, in `incident_asks`, which incident it was asked for
+  ([What an incident's pause lets through](#what-an-incidents-pause-lets-through)).
   - The answer has the item and `labels`: the `alertname`, `namespace` and `severity` of the
     `incident` item the asking run holds while its claim runs, or `{}` when it holds none.
   - **A request has one item, ever.** The `status` is `opened`; `already open` for the same
@@ -1349,7 +1405,8 @@ it can't make a grant.
   reply is text its run would read. The run that holds it closes it.
 - **A seat of its own.** It is claimed from a seat of the type `approver`, which takes nothing
   else, so an approver starts while the runs that wait on it hold the normal and the urgent
-  seats. It ranks with the urgent items. A pause holds it back like any other stage's item.
+  seats. It ranks with the urgent items. A pause holds it back like any other stage's item, but
+  an incident's pause lets through one that an incident's run asked for.
   `whose_token` answers its run's gateway token with the stage `approver`.
 - **A failed approver is not tried again.** When its claim runs out or is released, whatever the
   reason, the item closes as superseded (`{"cause": "expired"}` or `{"cause": "released"}`; the
