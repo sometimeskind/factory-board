@@ -173,12 +173,16 @@ $$;
 -- It reads `result` and `fields`, which the server validates and the database does not: a value
 -- of the wrong shape matches nothing and never raises.
 --
+-- `pause` has one row at most, and is too small to be analyzed by itself: the LIMIT 1 tells the
+-- planner, which would guess hundreds.
+--
 -- The views read as the caller (security_invoker): claim_item as the owner, list_claimable as
 -- the dispatcher's tier.
 CREATE VIEW pause_fix_work WITH (security_invoker = true) AS
     WITH RECURSIVE paused_for AS (
         SELECT named.entry ->> 'incident' AS incident_id
-        FROM pause AS p, jsonb_array_elements(p.incidents) AS named(entry)
+        FROM (SELECT standing.incidents FROM pause AS standing LIMIT 1) AS p,
+             jsonb_array_elements(p.incidents) AS named(entry)
     ),
     fix (id, issue_repo, issue_ref) AS (
         SELECT i.id, i.subject_repo, i.subject_ref
@@ -265,7 +269,7 @@ CREATE VIEW pause_lets_through WITH (security_invoker = true) AS
     )
     SELECT i.id
     FROM items AS i
-    CROSS JOIN pause AS p
+    CROSS JOIN (SELECT standing.paused_by FROM pause AS standing LIMIT 1) AS p
     WHERE i.closed_at IS NULL
       AND (
           i.kind IN ('health', 'digest')
@@ -358,12 +362,15 @@ BEGIN
             item, COALESCE(found_item.claimed_by, 'nobody')
             USING ERRCODE = 'BRD03';
     END IF;
-    -- One statement, so the pause and what it lets through are read together.
-    SELECT p.paused_by INTO pauser
-        FROM public.pause AS p
-        WHERE NOT EXISTS (
-            SELECT FROM public.pause_lets_through AS l WHERE l.id = claim_item.item
-        );
+    -- The views are read only while a pause stands: a claim without one plans none of them.
+    -- Then in one statement, so the pause and what it lets through are read together.
+    IF EXISTS (SELECT FROM public.pause) THEN
+        SELECT p.paused_by INTO pauser
+            FROM public.pause AS p
+            WHERE NOT EXISTS (
+                SELECT FROM public.pause_lets_through AS l WHERE l.id = claim_item.item
+            );
+    END IF;
     IF pauser ~ '^run:' THEN
         RAISE EXCEPTION
             'the factory is paused for an incident: only a health or a digest item and the incident''s own work are claimed, and % item % is neither',
