@@ -1249,7 +1249,28 @@ class _PullRequestStageItem(_Model):
         return Subject(repo=self.repo, type=SubjectType.PR, ref=self.number)
 
 
-class Review(_PullRequestStageItem):
+# How many merges a digest PR's item names.
+MAX_CARRIES = 50
+
+
+class _CarryingItem(_PullRequestStageItem):
+    """An item on a PR that may carry other PRs' merges."""
+
+    # The merges this PR takes live: a satellite's merge ships as an image digest in one of
+    # homelab's digest PRs. Under an incident's pause the item is claimed when one of them is
+    # the fix's (migrations/0049_incident_pause_claims.sql). Left out of the fields when none.
+    carries: tuple[PullRequest, ...] = Field(
+        default=(), max_length=MAX_CARRIES, exclude_if=lambda value: not value
+    )
+
+    @model_validator(mode="after")
+    def _carries_differ(self) -> Self:
+        if len(set(self.carries)) != len(self.carries):
+            raise ValueError("a carried PR is named twice")
+        return self
+
+
+class Review(_CarryingItem):
     kind: Literal["review"] = "review"
     # The commit to review. A push after it voids the verdict.
     head_sha: HeadSha
@@ -1261,7 +1282,7 @@ class Merge(_PullRequestStageItem):
     head_sha: HeadSha
 
 
-class DeployCheck(_PullRequestStageItem):
+class DeployCheck(_CarryingItem):
     kind: Literal["deploy-check"] = "deploy-check"
     merge_sha: HeadSha
     # The issues the merged PR references. When the last open deploy-check that names an

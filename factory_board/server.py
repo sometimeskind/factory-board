@@ -228,9 +228,10 @@ incident, when it blames a factory merge; only the operator lifts a pause. An in
 names its incidents and the merges they blame (incidents). A pause by the operator or the
 reconciler replaces an incident's, and an incident run never changes one of theirs.
 While it is paused the dispatcher starts no run but the health check and the digest, and the
-board refuses any other claim; a run that is already going is not stopped, and items are
-written and closed as before. Pause only when the operator asks for it, and show them the
-answer.
+board refuses any other claim; an incident's pause also lets through the incident runs, the
+approvals they ask for, and the fix: its work, reviews and deploy checks. A run that is already
+going is not stopped, and items are written and closed as before. Pause only when the operator
+asks for it, and show them the answer.
 
 A grant lets one run do one thing on the cluster for a time. The tool gateway makes it and
 decides on it; the board holds a copy and can neither make nor extend one. The operator can
@@ -1257,6 +1258,12 @@ def build_server(
         a reject or a reply on one closes it, which wakes assess like any closed deploy-check.
         An item that was already open keeps its own.
 
+        A review or a deploy-check on a PR that takes other PRs' merges live (a satellite's
+        image in homelab's digest PR) names those PRs in `carries`. Under an incident's pause
+        the item is claimed when one of them is the fix's; the board judges that, so name every
+        merge the PR carries, whether or not a pause stands. An item that was already open
+        keeps its own.
+
         A deploy-check lists the issues its merged PR references (`issues`): when the last
         open deploy-check that names an issue closes, the board writes that issue's assess
         item itself, urgent when a run found the change unhealthy. An assess item is about an
@@ -1991,7 +1998,12 @@ def build_server(
         claims that have not ended, each with its seat and the seat's type: those seats are taken.
         `paused` is the pause that stands (since, by, reason, and for an incident's pause
         `incidents`: each incident with the merge it blames) or null: while it does, start
-        only health and digest; a claim of anything else is refused."""
+        only health and digest; a claim of anything else is refused, but for what an
+        incident's pause lets through. `let_through` is there under an incident's pause only:
+        `items` are the IDs, in the order of the queue, of the listed items that may be claimed
+        now (health and digest, any incident, the approver items of incident runs' requests,
+        and the work, reviews and deploy checks of the fix), and `prs` are the fix's PRs (repo,
+        number), with the digest PRs that carry one of their merges."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             # Read before the queue: a pause set while this call runs is seen by the next.
@@ -2008,7 +2020,7 @@ def build_server(
             claimable = await store.list_claimable(identity.caller)
             last = await store.last_claims(identity.caller)
             running = await store.running_claims(identity.caller)
-            return {
+            answer: dict[str, Any] = {
                 "expired": [
                     {"item": entry.item_id, "run": entry.run, "decision": entry.decision_id}
                     for entry in expired
@@ -2018,6 +2030,14 @@ def build_server(
                 "running": [claim_view(claim) for claim in running],
                 "paused": pause_view(paused),
             }
+            if paused is not None and paused.incidents:
+                # Of the pause that stands now: taken over or lifted since, it names no PR.
+                let = await store.let_through(identity.caller)
+                answer["let_through"] = {
+                    "items": [entry.item.id for entry in claimable if entry.item.id in let.items],
+                    "prs": [{"repo": repo, "number": number} for repo, number in let.prs],
+                }
+            return answer
 
         return await call("list_claimable", DISPATCHER, run)
 
@@ -2055,7 +2075,8 @@ def build_server(
         assess item is stamped with input_hash. A work or a plan item assessed under another
         hash is closed as superseded instead, with status "stale" and no token: start nothing. A
         run ID claims once. While the factory is paused only a health or a digest item is
-        claimed: any other claim is refused, and nothing is changed."""
+        claimed, and under an incident's pause also what list_claimable names in let_through:
+        any other claim is refused, and nothing is changed."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             claimed = await store.claim_item(
@@ -2425,7 +2446,9 @@ def build_server(
 
         An incident run writes one too, for the issue it names in `issue`: one per issue,
         urgent when the page is. The fix-forward limit does not count it, and does not
-        refuse it.
+        refuse it. The item is the incident's fix, also one that was open already and is
+        returned: under the incident's pause it is claimed, and its PR is reviewed and
+        checked.
 
         """
 
@@ -2473,6 +2496,7 @@ def build_server(
                         input_hash=held.input_hash if assessed else None,
                         urgent=held.urgent,
                     ),
+                    for_incident=not assessed,
                 )
             except FixForwardLimit as exc:
                 raise ToolError(
@@ -2620,8 +2644,10 @@ def build_server(
         """Pause the factory for the incident this run holds, once your diagnosis blames a
         factory merge for the page. A page by itself never pauses the factory, and a lead is
         not a cause: call this after diagnosis only, and name the merge you blame. The
-        dispatcher then starts no run but the health check and the digest, and the board
-        refuses any other claim; runs that are going finish.
+        dispatcher then starts no run but the health check, the digest and what fixes the
+        incident, and the board refuses any other claim: the incident runs, the approvals
+        they ask for, the work items you write or are returned (write_work_item), and their
+        PRs' reviews and deploy checks go on. Runs that are going finish.
 
         The status is `paused` when no pause stood: it now records this incident and the
         merge. While another incident's pause stands it is `added`: your incident and merge

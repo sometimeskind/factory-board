@@ -675,12 +675,13 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
     # supersede_decision's in test_closes_on_sql.py;
     # the leads' in test_alert_leads.py; the timeline's in test_incident_timeline.py; the
     # folds' in test_incident_fold.py; the Matrix outbox's in test_rooms.py
-    # and test_incident_rooms.py; the approver items' in test_approver_kind.py; the pause's in
-    # test_pause.py.
+    # and test_incident_rooms.py; the approver items' in test_approver_kind.py; the pause's and
+    # ask_incident_work in test_pause.py.
     assert definers == [
         ("add_timeline_entry",),
         ("alert_fold_firing",),
         ("alert_resolved",),
+        ("ask_incident_work",),
         ("claim_item",),
         ("claims_end_on_close",),
         ("claims_post_close",),
