@@ -1056,6 +1056,12 @@ def _reply(row: DictRow) -> Reply:
     return Reply(row["id"], row["item_id"], row["author"], row["created_at"], row["body"])
 
 
+def _pause(row: tuple[Any, ...]) -> Pause:
+    """A pause from its four columns: `paused_at`, `paused_by`, `reason`, `incidents`."""
+    paused_at, paused_by, reason, incidents = row
+    return Pause(paused_at, paused_by, reason, tuple(incidents))
+
+
 def _translate(exc: psycopg.Error) -> StoreError | None:
     """The store's error for a database error, or None for one it does not know."""
     if exc.sqlstate == _CLOSED_SQLSTATE:
@@ -2188,7 +2194,7 @@ class Store:
         async with self._as(caller) as conn:
             cur = await conn.execute("SELECT paused_at, paused_by, reason, incidents FROM pause")
             row = await cur.fetchone()
-        return None if row is None else Pause(*row[:3], tuple(row[3]))
+        return None if row is None else _pause(row)
 
     async def set_pause(self, caller: Caller, reason: str) -> tuple[Pause, bool]:
         """Pause the factory, at the database's time. The operator, or the reconciler. A
@@ -2216,7 +2222,7 @@ class Store:
             )
             row = await cur.fetchone()
         assert row is not None
-        return row[4], Pause(*row[:3], tuple(row[3]))
+        return row[4], _pause(row[:4])
 
     async def lift_pause(self, caller: Caller) -> Pause | None:
         """Lift the pause and return it, or None when the factory was not paused. The
@@ -2226,7 +2232,7 @@ class Store:
                 "SELECT paused_at, paused_by, reason, incidents FROM lift_pause()"
             )
             row = await cur.fetchone()
-        return None if row is None else Pause(*row[:3], tuple(row[3]))
+        return None if row is None else _pause(row)
 
     # ---- what the tick reports (migrations/0025_tick_status_and_run_records.sql) ----
 
