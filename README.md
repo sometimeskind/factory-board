@@ -316,7 +316,7 @@ own database and nothing else: not Prometheus, not GitHub.
 | Board, waiting on the operator | The operator's open items, deferred ones included: what can be done now (urgent first, then the oldest), then what waits on another item, then what is deferred. Each has its kind, ID, subject and summary, its command and where to run it as `get_item` renders them, and a decision its options. Urgent, deferred and waiting ones are marked | `list_open` | The time of the request |
 | Board, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The same |
 | Issues | Every open issue in the reconciler's snapshot, oldest first, with its state and the state's reason, and a parent's open sub-issues under it | `issue_snapshot` ([The issue snapshot](#the-issue-snapshot)) | When each repo's snapshot was received |
-| Factory, the pause and the seats | The pause with its reason. Each run that is going: its seat, stage, item, issue or PR, its minutes against the cap (marked once the claim ran out), and its turns, tool calls by tool name and last activity | `pause_state`, `running_claims`; the progress from `tick_status`, by the run's ID ([What the tick reports](#what-the-tick-reports)) | The time of the request; for the progress, the time of the tick's last pass (`at`) |
+| Factory, the pause and the seats | The pause with its reason, and an incident's with its incidents and the merges they blame. Each run that is going: its seat, stage, item, issue or PR, its minutes against the cap (marked once the claim ran out), and its turns, tool calls by tool name and last activity | `pause_state`, `running_claims`; the progress from `tick_status`, by the run's ID ([What the tick reports](#what-the-tick-reports)) | The time of the request; for the progress, the time of the tick's last pass (`at`) |
 | Factory, usage windows | The points of the 5-hour and the weekly window, and when each resets | `tick_status` | The tick's last pass |
 | Factory, queue and gates | What the dispatcher did on its last pass, the gate that held it and since when; the items ready for a run, by stage | `tick_status`; `list_claimable` | The tick's last pass; the time of the request |
 | Factory, waiting on the operator | The operator's open items in counts, and how old the oldest is of those that can be done now | `list_open` | The time of the request |
@@ -354,7 +354,7 @@ held a stream open.
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `report_issues`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `result_schemas`, `get_item`, `list_pipeline_items`, `list_assessments` |
-| Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `write_work_item`; a plan run also `my_issue_items` |
+| Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `pause_for_incident`, `write_work_item`; a plan run also `my_issue_items` |
 | Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)), `whose_token` ([A run's gateway token](#a-runs-gateway-token)), `record_refusal` ([What the gateway refused](#what-the-gateway-refused)), `record_grant`, `list_revokes` ([What the gateway granted](#what-the-gateway-granted)), `open_approver`, `withdraw_approver` ([The approver stage](#the-approver-stage)), `factory_history` ([The factory's history](#the-factorys-history)) |
 
 The operator and a session also have `list_pipeline_items` and `list_assessments`: the
@@ -797,23 +797,49 @@ The tool gateway (`process:gateway`) serves the factory's history to assess runs
 
 The operator stops the factory from starting work with `pause` (a reason of at most 500
 characters) and lifts the stop with `resume`. The reconciler may `pause` too, for its
-tripwire; it cannot `resume`. A page never pauses the factory: its match to a recent
-factory merge or operator's apply is a lead on the page's item ([Leads on a page](#leads-on-a-page)). The flag is the one row of the `pause` table
+tripwire; it cannot `resume`. A page by itself never pauses the factory: its match to a recent
+factory merge or operator's apply is a lead on the page's item ([Leads on a page](#leads-on-a-page)). The run that holds an
+incident may pause it, after diagnosis ([below](#an-incidents-pause)). The flag is the one row of the `pause` table
 (`migrations/0010_pause.sql`): there while the factory is paused, with since when, by whom
 and why.
 
-- `list_claimable` returns the flag as `paused` (`since`, `by`, `reason`, or null), and the
+- `list_claimable` returns the flag as `paused` (`since`, `by`, `reason`, and `incidents` on
+  an incident's pause only; or null), and the
   dispatcher then starts nothing but `health` and `digest`.
 - The board refuses too (`migrations/0011_seats_and_pause.sql`): while the pause stands,
   `claim` is refused for every item but a `health` or a `digest` one, an urgent item
   included (SQLSTATE `BRD05`, the tool's error "the factory is paused"). A run that is going
   is not stopped, and it can still close or release its item.
-- A `pause` while one stands keeps the first, with its time and reason, and answers
-  `already-paused`. A `resume` with none answers `not-paused`.
-- Only `resume` lifts a pause: it has no end date.
+- A `pause` while one of the operator's or the reconciler's stands keeps the first, with its
+  time and reason, and answers `already-paused`. A `resume` with none answers `not-paused`.
+- Only `resume` lifts a pause, an incident's too: it has no end date.
 - Every tier can read the table. `set_pause` is for the operator's tier and the processes'
   and checks that the actor is a person or `process:reconciler`; `lift_pause` is for the
   operator's tier alone and checks that the actor is a person.
+
+#### An incident's pause
+
+The run that holds an open `incident` item pauses the factory with
+`pause_for_incident(repo, number, reason)`, once its diagnosis blames a factory merge, which it
+names by repository and PR number (homelab#4587, chunk 1 of homelab#4566;
+`migrations/0048_incident_pause.sql`). No role calls it yet.
+
+- **The pause records whose it is.** `by` is the run, and `incidents` lists each incident with
+  the merge it blames: `{"incident": <item>, "merge": {"repo", "number"}}`. A pause by the
+  operator or the reconciler has no `incidents`.
+- **What the call answers.** `paused` when none stood. `added` when another incident's pause
+  stands: the incident and its merge join it, and it keeps its time, name and reason. `repeat`
+  when this incident is in it already: nothing changes, also when it names another merge now.
+  `already-paused` when the operator's or the reconciler's stands: nothing changes, and `by`
+  says whose it is.
+- **The operator's and the reconciler's win.** A `pause` of theirs over an incident's makes it
+  theirs, with a new `since` and their reason, and no `incidents`; it answers `paused`. So a stop
+  they asked for is never one that an incident's checks could lift.
+- **`resume`** lifts an incident's pause as any other and names its incidents. A later pause has
+  none of them.
+- **Refused**: a run of another stage, and a run whose live claim is not on the item. In the
+  database `pause_for_incident(item, repo, number, reason)` is for the agent tier, runs as the
+  owner and checks the same, and a CHECK holds `incidents` to a pause a run set.
 
 ### Claims
 
@@ -907,8 +933,10 @@ run holds.
 
 - `my_item` reads that item, as `get_item` shows it. A run reads no other item.
 - `add_timeline_entry(text, kind)`, an `incident` run's only, adds a `note`, an `action` or
-  a `severity` to the timeline of the item it holds, and `fold_page(group_key_ref)` folds
-  another page into it ([The incident stage](#the-incident-stage)).
+  a `severity` to the timeline of the item it holds, `fold_page(group_key_ref)` folds
+  another page into it ([The incident stage](#the-incident-stage)), and
+  `pause_for_incident(repo, number, reason)` pauses the factory for it ([An incident's
+  pause](#an-incidents-pause)).
 - Every stage's result but an approver's takes an optional `wanted`: at most five entries, each a
   `capability` off a fixed list (`Capability` in `factory_board/kinds.py`: `metrics`,
   `library-docs`, `web`, `run-code`, `render`, `cluster`, `music`, `other-repos`,
@@ -976,7 +1004,7 @@ run holds.
   | `note` | Optional, one line of at most 300 characters: what the stage's next runs should know |
 
   An incident run's, for the `incident` item that owns a page ([The incident
-  stage](#the-incident-stage)). It names no item, and a page never pauses the factory.
+  stage](#the-incident-stage)). It names no item, and the close pauses nothing and lifts no pause.
 
   | Field | Holds |
   |---|---|
@@ -1210,8 +1238,8 @@ never the gateway's port. On the MCP's port the path is 404.
 ### The incident stage
 
 A page is owned by one `incident` item, worked by runs one after another (homelab#3696; the
-board's side is homelab#4003). A page never pauses the factory, and nothing the stage does
-pauses it either.
+board's side is homelab#4003). A page by itself never pauses the factory; the run that holds it
+may, after diagnosis ([An incident's pause](#an-incidents-pause)).
 
 - **Where pages go** is the board's setting `FACTORY_BOARD_ALERT_STAGE`: `assess` by
   default, so the hook writes the `assess` item it always has, or `incident`. The homelab's

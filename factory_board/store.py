@@ -620,11 +620,15 @@ class Stats:
 
 @dataclass(frozen=True)
 class Pause:
-    """The pause that stands: since when, who set it and why."""
+    """The pause that stands: since when, who set it and why; and, for one an incident run set
+    (migrations/0048_incident_pause.sql), its incidents, each with the merge it blames. The
+    operator's and the reconciler's have none."""
 
     paused_at: datetime
     paused_by: str
     reason: str
+    # In the order they were added: `incident` (the item), `repo`, `number`, `by`, `at`.
+    incidents: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1050,6 +1054,12 @@ def token_sha256(token: str) -> str:
 
 def _reply(row: DictRow) -> Reply:
     return Reply(row["id"], row["item_id"], row["author"], row["created_at"], row["body"])
+
+
+def _pause(row: tuple[Any, ...]) -> Pause:
+    """A pause from its four columns: `paused_at`, `paused_by`, `reason`, `incidents`."""
+    paused_at, paused_by, reason, incidents = row
+    return Pause(paused_at, paused_by, reason, tuple(incidents))
 
 
 def _translate(exc: psycopg.Error) -> StoreError | None:
@@ -2182,26 +2192,47 @@ class Store:
     async def pause_state(self, caller: Caller) -> Pause | None:
         """The pause that stands, or None while the factory is not paused. Every tier."""
         async with self._as(caller) as conn:
-            cur = await conn.execute("SELECT paused_at, paused_by, reason FROM pause")
+            cur = await conn.execute("SELECT paused_at, paused_by, reason, incidents FROM pause")
             row = await cur.fetchone()
-        return None if row is None else Pause(*row)
+        return None if row is None else _pause(row)
 
     async def set_pause(self, caller: Caller, reason: str) -> tuple[Pause, bool]:
         """Pause the factory, at the database's time. The operator, or the reconciler. A
-        pause that already stands is kept and returned with False."""
+        pause of either that already stands is kept and returned with False; an incident's
+        becomes the caller's, and names no incident any more."""
         async with self._as(caller) as conn:
             cur = await conn.execute("SELECT * FROM set_pause(%s)", (reason,))
             row = await cur.fetchone()
         assert row is not None
         return Pause(*row[:3]), row[3]
 
+    async def pause_for_incident(
+        self, caller: Caller, item_id: str, repo: str, number: int, reason: str
+    ) -> tuple[str, Pause]:
+        """Pause the factory for the open `incident` item the calling run holds, naming the
+        merge it blames: `paused`; `added` to an incident's pause that stands; `repeat` when
+        this incident is in it; or `kept` when the operator's or the reconciler's stands,
+        which nothing changes. The pause is the one that stands now
+        (migrations/0048_incident_pause.sql). A run only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT paused_at, paused_by, reason, incidents, action "
+                "FROM pause_for_incident(%s, %s, %s, %s)",
+                (item_id, repo, number, reason),
+            )
+            row = await cur.fetchone()
+        assert row is not None
+        return row[4], _pause(row[:4])
+
     async def lift_pause(self, caller: Caller) -> Pause | None:
         """Lift the pause and return it, or None when the factory was not paused. The
         operator only."""
         async with self._as(caller) as conn:
-            cur = await conn.execute("SELECT * FROM lift_pause()")
+            cur = await conn.execute(
+                "SELECT paused_at, paused_by, reason, incidents FROM lift_pause()"
+            )
             row = await cur.fetchone()
-        return None if row is None else Pause(*row)
+        return None if row is None else _pause(row)
 
     # ---- what the tick reports (migrations/0025_tick_status_and_run_records.sql) ----
 

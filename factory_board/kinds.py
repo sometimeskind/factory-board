@@ -1971,7 +1971,7 @@ class WorkResult(_Model):
 
 class IncidentResult(_Model):
     """An incident run's close (homelab#3696): how the page ended for this run, and the
-    severity it set. A page never pauses the factory, and nothing here does."""
+    severity it set. A page by itself never pauses the factory, and nothing here does."""
 
     kind: Literal["incident"] = "incident"
     outcome: IncidentOutcome

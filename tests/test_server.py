@@ -135,6 +135,7 @@ TOOLS = {
         "write_work_item",
         "add_timeline_entry",
         "fold_page",
+        "pause_for_incident",
     },
     "gateway": {
         "list_runs",
@@ -209,6 +210,7 @@ CALLS: dict[str, dict[str, Any]] = {
     "write_work_item": {"repo": REPO, "files": ["press/config.yaml"]},
     "add_timeline_entry": {"text": "The press cooled.", "kind": "note"},
     "fold_page": {"group_key_ref": "alert:0123456789abcdef"},
+    "pause_for_incident": {"repo": REPO, "number": 202, "reason": "The merge broke the press."},
     "close_my_item": {"result": RESULT},
     "release_my_item": {"reason": "not-live", "not_before": AHEAD},
     "run": {"item_id": "abcdefgh"},
@@ -281,6 +283,21 @@ async def test_create_item_names_only_a_pr_still_to_merge_for_pr_merged(board: B
     description = " ".join(tools["create_item"].split())
     assert "a post-merge item names its PR" not in description
     assert "only when the PR merges after the item is written" in description
+
+
+async def test_the_descriptions_say_when_an_incident_run_pauses_the_factory(board: Board) -> None:
+    """A page by itself pauses nothing; the run that holds it may, after diagnosis."""
+    async with Client(board.server) as client:
+        tools = {tool.name: tool.description or "" for tool in await client.list_tools()}
+    told = {name: " ".join(text.split()) for name, text in tools.items()}
+    told["instructions"] = " ".join((board.server.instructions or "").split())
+    for name, text in told.items():
+        assert "A page never pauses" not in text, name
+        assert "nothing an incident run does pauses it" not in text, name
+    for name in ("pause", "pause_for_incident", "close_my_item", "instructions"):
+        assert "page by itself never pauses the factory" in told[name], name
+        assert "after diagnosis" in told[name], name
+        assert "pause_for_incident" in told[name] or name == "pause_for_incident", name
 
 
 async def test_the_mcp_s_port_does_not_serve_the_alertmanager_hook(board: Board) -> None:

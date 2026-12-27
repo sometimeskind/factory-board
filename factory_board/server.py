@@ -164,8 +164,8 @@ claims it. When the board is set to, the hook writes an incident item instead, w
 same fields under the same key: the incident stage owns the page, and its runs work it one
 after another. When a PR went live in the alert's namespace shortly before it paged, by a
 factory merge or by an operator's apply, the reconciler records the PR on
-that item, of either kind, as a lead (leads), for the run working the page; a page never
-pauses the factory. When a
+that item, of either kind, as a lead (leads), for the run working the page; a page by itself
+never pauses the factory, and an incident run may after diagnosis. When a
 stage's run closes its item as done with a bug-seen entry in its friction, the board writes an
 assess item about each entry (reason bug-seen), whose fields name `bug_seen` and no issue, PR
 or alert, under a key of its own. The dispatcher reads the queue of the stages' items, claims
@@ -211,8 +211,9 @@ of writing an item while it is open. The run writes a decision or a session item
 operator; one that does not hold the page says holds=false, with no ticket, under the key
 `<page>:<n>`. It may write one urgent work item per issue with write_work_item, naming the
 issue; the fix-forward limit does not count it. It closes as resolved, handed-off or none
-with the severity it set (P0 to P3). A page never pauses the factory: nothing an incident
-run does pauses it. Nor does an urgent page wait on the operator: when its runs fail twice in
+with the severity it set (P0 to P3). A page by itself never pauses the factory. An incident run
+may, with pause_for_incident, once its diagnosis blames a factory merge, which it names. An
+urgent page does not wait on the operator: when its runs fail twice in
 a row it is tried again after a back-off, and the board writes one decision that says so, which
 needs no answer; any answer but its first option stops the page.
 
@@ -222,7 +223,10 @@ closes as finished, with no other text. One whose claim expires or is released i
 again: its item closes.
 
 The operator can pause the factory (pause, with a reason) and lift the pause (resume). The
-reconciler pauses it too, when a check of its own trips; only the operator lifts a pause.
+reconciler pauses it too, when a check of its own trips, and so may the run that holds an
+incident, when it blames a factory merge; only the operator lifts a pause. An incident's pause
+names its incidents and the merges they blame (incidents). A pause by the operator or the
+reconciler replaces an incident's, and an incident run never changes one of theirs.
 While it is paused the dispatcher starts no run but the health check and the digest, and the
 board refuses any other claim; a run that is already going is not stopped, and items are
 written and closed as before. Pause only when the operator asks for it, and show them the
@@ -517,10 +521,24 @@ def closed_item_view(item: Item) -> dict[str, Any]:
 
 
 def pause_view(pause: Pause | None) -> dict[str, Any] | None:
-    """The pause as a tool shows it, or None while the factory is not paused."""
+    """The pause as a tool shows it, or None while the factory is not paused. `incidents` is
+    there for an incident's pause only: each incident item with the merge it blames."""
     if pause is None:
         return None
-    return {"since": _iso(pause.paused_at), "by": pause.paused_by, "reason": pause.reason}
+    out: dict[str, Any] = {
+        "since": _iso(pause.paused_at),
+        "by": pause.paused_by,
+        "reason": pause.reason,
+    }
+    if pause.incidents:
+        out["incidents"] = [
+            {
+                "incident": entry["incident"],
+                "merge": {"repo": entry["repo"], "number": entry["number"]},
+            }
+            for entry in pause.incidents
+        ]
+    return out
 
 
 def view(
@@ -1927,10 +1945,13 @@ def build_server(
     async def pause(reason: PauseReason) -> dict[str, Any]:
         """Pause the factory: the dispatcher starts no run but the health check and the
         digest until `resume`, and the board refuses any other claim. Runs that are going
-        finish, and items are still written and closed. A pause that already stands is
-        kept, with its own time and reason. The reconciler calls it when its tripwire
-        trips; only the operator lifts a pause. A page never pauses the factory: its match
-        to a recent merge or apply is a lead (record_lead)."""
+        finish, and items are still written and closed. A pause of the operator's or the
+        reconciler's that already stands is kept, with its own time and reason. One an
+        incident run set (it names `incidents`) becomes the caller's, with this reason, and
+        is no incident's any more. The reconciler calls it when its tripwire trips; only the
+        operator lifts a pause. A page by itself never pauses the factory: its match to a
+        recent merge or apply is a lead (record_lead). An incident run may pause it after
+        diagnosis, with a tool of its own (pause_for_incident)."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             standing, is_new = await store.set_pause(identity.caller, reason)
@@ -1968,7 +1989,8 @@ def build_server(
         retro) and the oldest first within a rank. `last_claims` are the two claims made
         last, newest first, for the rule that alternates assess and work. `running` are the
         claims that have not ended, each with its seat and the seat's type: those seats are taken.
-        `paused` is the pause that stands (since, by, reason) or null: while it does, start
+        `paused` is the pause that stands (since, by, reason, and for an incident's pause
+        `incidents`: each incident with the merge it blames) or null: while it does, start
         only health and digest; a claim of anything else is refused."""
 
         async def run(identity: Identity) -> dict[str, Any]:
@@ -2588,6 +2610,56 @@ def build_server(
 
         return await call("fold_page", RUN, run)
 
+    async def pause_for_incident(
+        repo: Annotated[Repo, Field(description="the repository of the merge you blame")],
+        number: Annotated[Number, Field(description="the number of the merged PR you blame")],
+        reason: Annotated[
+            Prose, Field(description="why, in one line of at most 500 characters: it is shown back")
+        ],
+    ) -> dict[str, Any]:
+        """Pause the factory for the incident this run holds, once your diagnosis blames a
+        factory merge for the page. A page by itself never pauses the factory, and a lead is
+        not a cause: call this after diagnosis only, and name the merge you blame. The
+        dispatcher then starts no run but the health check and the digest, and the board
+        refuses any other claim; runs that are going finish.
+
+        The status is `paused` when no pause stood: it now records this incident and the
+        merge. While another incident's pause stands it is `added`: your incident and merge
+        join it, and it keeps its own time, name and reason. `repeat` means this incident is
+        in it already, and nothing changed: an incident names one merge. `already-paused`
+        means the operator or the reconciler paused the factory: that pause is theirs, and
+        nothing changed. `paused` in the answer is the pause that stands, with whose it is
+        (`by`). An incident run only."""
+
+        async def run(identity: Identity) -> dict[str, Any]:
+            own = on_a_page(identity, "pause_for_incident")
+            action, standing = await store.pause_for_incident(
+                identity.caller, own.item_id, repo, number, reason
+            )
+            if action in ("paused", "added"):
+                log.info(
+                    "[BOARD] item=%s verb=pause-for-incident did=%s merge=%s#%s actor=%s",
+                    own.item_id,
+                    action,
+                    repo,
+                    number,
+                    identity.caller.identity,
+                )
+            answer: dict[str, Any] = {
+                "status": "already-paused" if action == "kept" else action,
+                "paused": pause_view(standing),
+            }
+            if action == "kept":
+                answer["note"] = (
+                    f"This pause is {standing.paused_by}'s, not an incident's: nothing was "
+                    "added to it, and only the operator lifts it."
+                )
+            return answer
+
+        return await call("pause_for_incident", RUN, run)
+
+    pause_for_incident.__doc__ = f"{pause_for_incident.__doc__}\n\n{CONTENT_RULE}"
+
     async def close_my_item(result: StageResult) -> dict[str, Any]:
         """Close the item this run holds, with its stage's result fields. It is the run's
         last act: the token is dead once the item is closed, and a closed item stays
@@ -2619,7 +2691,8 @@ def build_server(
 
         An incident run closes as resolved, handed-off (the operator takes it on) or none
         (the page needed nothing), with a one-line summary and the severity it set (P0 to
-        P3). A page never pauses the factory.
+        P3). The close pauses nothing and lifts no pause: a page by itself never pauses the
+        factory, and an incident run may after diagnosis (pause_for_incident).
 
         A plan run closes as planned, which wakes assess on the issue with the reason
         planned, or as operator with the decision item it wrote (create_item).
@@ -2746,6 +2819,7 @@ def build_server(
         (my_item, read_only),
         (add_timeline_entry, write),
         (fold_page, write),
+        (pause_for_incident, write),
         (my_issue_items, read_only),
         (write_work_item, write),
         (close_my_item, final),
