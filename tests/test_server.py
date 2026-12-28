@@ -115,6 +115,7 @@ TOOLS = {
         "report_issues",
         "heartbeat",
         "pause",
+        "lift_incident_pause",
     }
     | READS,
     "dispatcher": {
@@ -205,6 +206,7 @@ CALLS: dict[str, dict[str, Any]] = {
     "result_schemas": {"stage": "work"},
     "pause": {"reason": "the widget press is being moved"},
     "resume": {},
+    "lift_incident_pause": {},
     "my_item": {},
     "my_issue_items": {},
     "write_work_item": {"repo": REPO, "files": ["press/config.yaml"]},
@@ -298,6 +300,28 @@ async def test_the_descriptions_say_when_an_incident_run_pauses_the_factory(boar
         assert "page by itself never pauses the factory" in told[name], name
         assert "after diagnosis" in told[name], name
         assert "pause_for_incident" in told[name] or name == "pause_for_incident", name
+
+
+async def test_the_descriptions_say_who_lifts_which_pause(board: Board) -> None:
+    """The operator lifts any pause; the reconciler an incident's, on its checks, and no other."""
+    async with Client(board.server) as client:
+        tools = {tool.name: tool.description or "" for tool in await client.list_tools()}
+    told = {name: " ".join(text.split()) for name, text in tools.items()}
+    told["instructions"] = " ".join((board.server.instructions or "").split())
+    for name, text in told.items():
+        assert "only the operator lifts a pause." not in text, name
+    for name in ("instructions", "pause", "resume", "pause_for_incident"):
+        assert "lift_incident_pause" in told[name], name
+    for name in ("instructions", "pause", "pause_for_incident", "lift_incident_pause"):
+        assert "resume" in told[name], name
+    for name in ("instructions", "pause_for_incident"):
+        assert "No run lifts a pause" in told[name], name
+    assert "whoever set it" in told["resume"]
+    assert "The operator only" in told["resume"]
+    assert "The reconciler only" in told["lift_incident_pause"]
+    for check in ("fix-live", "pages-quiet", "closed-resolved"):
+        assert check in told["lift_incident_pause"], check
+    assert "any other outcome leaves it to the operator" in told["close_my_item"]
 
 
 async def test_the_mcp_s_port_does_not_serve_the_alertmanager_hook(board: Board) -> None:

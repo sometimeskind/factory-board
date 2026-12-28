@@ -22,13 +22,16 @@ the board's setting names (FACTORY_BOARD_ALERT_STAGE): `assess` by default, or `
 - **Resolved**: the open item is closed as superseded (`{"cause": "alert-resolved"}`) while
   no run holds it; while a run does, the resolve is recorded on the item, which `my_item`
   shows as `resolved_at`, and the run finishes.
-
 - **Routine** (homelab#4657): a group whose alerts share `routine="true"` is a chore the
   operator does by hand, not a page. Whatever the setting, its item is a `manual` one for the
   operator, keyed `routine:<ref>`, never urgent, due at once and held by the hook. It names
   the alert and the runbook its `runbook` label gives. No run starts on it and no room is
   opened. A repeat does nothing, and the resolve closes it: the alert is the proof that the
   chore was done.
+
+Whichever it is, the board keeps whether the group last fired or resolved, and since when,
+whatever is open under its key: an incident's pause is lifted only once its pages are quiet
+(migrations/0051_incident_pause_lift.sql).
 
 With Matrix configured, each of these but the last also queues a post to the group's incident
 room, in the same transaction (migrations/0037_incident_room_posts.sql);
@@ -212,6 +215,9 @@ async def take(
         raise ValueError(f"an alert-born item goes to {' or '.join(ALERT_STAGES)}, not {stage}")
     group = group_of(notification)
     if is_routine(notification):
+        # A page's are noted by the two calls below. A rule may turn routine while an incident's
+        # pause waits for its group to be quiet.
+        await store.note_alert(CALLER, group.key, notification.status)
         return await take_routine(store, notification, group)
     if notification.status == "resolved":
         done, item_id = await store.resolve_alert(CALLER, group.key)

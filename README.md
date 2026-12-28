@@ -167,6 +167,13 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   `SECURITY DEFINER` functions do: `open_approver`, for a request of a run that holds an
   `incident` item, and `ask_incident_work`, for that run alone, for the open `work` item
   `write_work_item` returned to it ([What an incident's pause lets through](#what-an-incidents-pause-lets-through)).
+- What the lift of an incident's pause is checked against (`migrations/0051_incident_pause_lift.sql`)
+  has two tables of its own, on which no tier has a grant: `alert_states`, whether each alert
+  group last fired or resolved and since when, which the three functions of the Alertmanager hook
+  write (`alert_resolved`, `alert_fold_firing` and, for a routine group, `alert_noted`), and
+  `incident_folds`, every page folded into an incident. A `SECURITY DEFINER` function,
+  `lift_incident_pause`, reads them for `process:reconciler` alone
+  ([Who lifts an incident's pause](#who-lifts-an-incidents-pause)).
 - `closed_by` (`migrations/0026_run_records_widened_and_history_gate.sql`) says who closed an
   item: a trigger writes `board.actor` into it on the close, the board's own closes (a
   cascade, a stale claim) included, and no tier has a grant on it. It is null on an item
@@ -358,7 +365,7 @@ held a stream open.
 | Operator | `list_items`, `get_item`, `done`, `answer`, `reply`, `defer`, `reject`, `bump`, `wake`, `run`, `pause`, `resume`, `list_grants`, `revoke` ([What the gateway granted](#what-the-gateway-granted)) |
 | Session | `create_item`, `list_items`, `get_item`, `update_pr_head` |
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
-| Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `report_issues`, `heartbeat`, `pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
+| Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `report_issues`, `heartbeat`, `pause`, `lift_incident_pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `result_schemas`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `pause_for_incident`, `write_work_item`; a plan run also `my_issue_items` |
 | Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)), `whose_token` ([A run's gateway token](#a-runs-gateway-token)), `record_refusal` ([What the gateway refused](#what-the-gateway-refused)), `record_grant`, `list_revokes` ([What the gateway granted](#what-the-gateway-granted)), `open_approver`, `withdraw_approver` ([The approver stage](#the-approver-stage)), `factory_history` ([The factory's history](#the-factorys-history)) |
@@ -809,7 +816,8 @@ The tool gateway (`process:gateway`) serves the factory's history to assess runs
 
 The operator stops the factory from starting work with `pause` (a reason of at most 500
 characters) and lifts the stop with `resume`. The reconciler may `pause` too, for its
-tripwire; it cannot `resume`. A page by itself never pauses the factory: its match to a recent
+tripwire; it cannot `resume`, and lifts an incident's pause only
+([below](#who-lifts-an-incidents-pause)). A page by itself never pauses the factory: its match to a recent
 factory merge or operator's apply is a lead on the page's item ([Leads on a page](#leads-on-a-page)). The run that holds an
 incident may pause it, after diagnosis ([below](#an-incidents-pause)). The flag is the one row of the `pause` table
 (`migrations/0010_pause.sql`): there while the factory is paused, with since when, by whom
@@ -827,10 +835,17 @@ and why.
   through `health` and `digest` alone.
 - A `pause` while one of the operator's or the reconciler's stands keeps the first, with its
   time and reason, and answers `already-paused`. A `resume` with none answers `not-paused`.
-- Only `resume` lifts a pause, an incident's too: it has no end date.
+- A pause has no end date. Who lifts which:
+
+  | Pause | Lifted by |
+  |---|---|
+  | The operator's, and the reconciler's, one that took over an incident's included | The operator, with `resume` |
+  | An incident's | The operator, with `resume`, at any time; or the reconciler, with `lift_incident_pause`, once its checks hold ([below](#who-lifts-an-incidents-pause)) |
+
 - Every tier can read the table. `set_pause` is for the operator's tier and the processes'
   and checks that the actor is a person or `process:reconciler`; `lift_pause` is for the
-  operator's tier alone and checks that the actor is a person.
+  operator's tier alone and checks that the actor is a person; `lift_incident_pause` is for the
+  processes' tier and checks that the actor is `process:reconciler`.
 
 #### An incident's pause
 
@@ -893,6 +908,40 @@ The rule is one view, `pause_lets_through`, over `pause_fix_work`, `pause_fix_pr
 read, so nothing has to be undone: once the pause is lifted, or the operator or the reconciler
 takes it over, it lets through what that state does. A pause that an earlier incident's run set
 lets nothing of that incident's through later, unless the incident is in the new one.
+
+##### Who lifts an incident's pause
+
+The operator, with `resume`, at any time. And the reconciler, with `lift_incident_pause`, on
+checks and not on a run's word (homelab#4653, chunk 3 of homelab#4566;
+`migrations/0051_incident_pause_lift.sql`): the operator's decision `5nsu35wm`, confirmed on
+2026-12-10. A pause only delays the ordinary queue, while resuming on a base that is still broken
+is the risk it exists for. No run lifts a pause. Nothing calls the tool until homelab#4566's
+chunk 5.
+
+The board judges the checks in the call, and all three must hold for every incident in the pause:
+
+| Check | Holds when |
+|---|---|
+| `fix-live` | The incident's fix, followed as [above](#what-an-incidents-pause-lets-through) for that incident alone, has at least one PR, none of its `work` items is open, and the newest `deploy-check` item of each PR closed as `healthy`. A satellite's PR counts by the record that copies the outcome of the digest PR's check. No other outcome counts, `nothing-to-deploy` and `deploys-through-homelab` included |
+| `pages-quiet` | The incident's own alert group, and every group folded into it, resolved at least 30 minutes ago and has not fired since |
+| `closed-resolved` | A run closed the incident's item with the outcome `resolved` |
+
+- **What the call answers.** `lifted`, with the pause that stood as `was`. `waiting` when a check
+  does not hold: nothing changes, and `incidents` names for each incident the checks that fail
+  (`{"incident": <item>, "failing": [<check>]}`). `not-an-incidents` for a pause of the
+  operator's or the reconciler's, one that took over an incident's included: nothing changes, by
+  the tool or by the function under it. `not-paused` when none stands.
+- **Whether a group is quiet** is the board's own record, `alert_states`: the last word of the
+  Alertmanager hook on each group, `firing` or `resolved`, and since when, whatever is open under
+  its key. So a resolve that comes after the incident closed counts, and a later firing ends it.
+  A repeat of the same word keeps the time. A group the board has not heard of since the
+  migration is not quiet. A page that was folded into an incident stays one of its pages when a
+  later incident folds it too (`incident_folds`).
+- **What the operator is told**, by an urgent `session` item that does not hold the page, in the
+  same transaction: at the reconciler's lift, with the incidents and the merges they blame; and
+  when an incident in the pause closes in any other way than as `resolved` by a run
+  (`handed-off`, `none`, or superseded), that the pause stands and why. A closed item stays
+  closed, so that pause is theirs to lift.
 
 ### Claims
 
@@ -1058,6 +1107,9 @@ run holds.
 
   An incident run's, for the `incident` item that owns a page ([The incident
   stage](#the-incident-stage)). It names no item, and the close pauses nothing and lifts no pause.
+  While the incident's pause stands, `resolved` is one of the checks the reconciler lifts it on, and
+  any other close leaves it to the operator ([Who lifts an incident's
+  pause](#who-lifts-an-incidents-pause)).
 
   | Field | Holds |
   |---|---|
@@ -1287,6 +1339,10 @@ never the gateway's port. On the MCP's port the path is 404.
   room. A repeat while it is open does nothing. The hook holds the item, so the operator can't
   mark it done or defer it: the resolve closes it as `superseded` with `{"cause": "alert-resolved"}`.
   They can reject it; no new item comes then until Alertmanager notifies again.
+- **Each group's state** is kept too, a routine one's included, whatever is open under its key:
+  whether it last fired or resolved, and since when (`alert_states`,
+  `migrations/0051_incident_pause_lift.sql`). An incident's pause is lifted on it ([Who lifts an
+  incident's pause](#who-lifts-an-incidents-pause)).
 - In the database, `items_insert_alertmanager_alert_only` holds `process:alertmanager` to
   inserting such an item: an `assess` or an `incident` item about an alert, under its own
   key, held by nobody, or a chore's `manual` item, held by the hook and not urgent

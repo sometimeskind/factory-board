@@ -1101,18 +1101,28 @@ def _translate(exc: psycopg.Error) -> StoreError | None:
 
 class Store:
     def __init__(
-        self, pool: Pool, *, new_id: Callable[[], str] = new_item_id, matrix: bool = False
+        self,
+        pool: Pool,
+        *,
+        new_id: Callable[[], str] = new_item_id,
+        matrix: bool = False,
+        operator: str = "",
     ) -> None:
         self._pool = pool
         self._new_id = new_id
         # Whether Matrix is configured: only then is a post for an incident room queued
         # (migrations/0037_incident_room_posts.sql), here or by the database.
         self._matrix = matrix
+        # The operator's identity, `human:<name>`: who holds the item the database writes about
+        # an incident's pause (migrations/0051_incident_pause_lift.sql). Without one it is held
+        # by `process:board`.
+        self._operator = operator
 
     @asynccontextmanager
     async def _as(self, caller: Caller) -> AsyncGenerator[Connection]:
-        """One transaction as the caller's tier, with board.actor set to their identity, and
-        board.matrix to whether Matrix is configured."""
+        """One transaction as the caller's tier, with board.actor set to their identity,
+        board.matrix to whether Matrix is configured and board.operator to the operator's
+        identity."""
         try:
             async with self._pool.connection() as conn, conn.transaction():
                 await conn.execute(
@@ -1120,8 +1130,9 @@ class Store:
                 )
                 await conn.execute(
                     "SELECT set_config('board.actor', %s, true), "
-                    "set_config('board.matrix', %s, true)",
-                    (caller.identity, "on" if self._matrix else "off"),
+                    "set_config('board.matrix', %s, true), "
+                    "set_config('board.operator', %s, true)",
+                    (caller.identity, "on" if self._matrix else "off", self._operator),
                 )
                 yield conn
         except psycopg.Error as exc:
@@ -1807,8 +1818,9 @@ class Store:
     async def resolve_alert(self, caller: Caller, key: str) -> tuple[str, str | None]:
         """An alert group resolved: close its open `assess` or `incident` item while no run
         holds it (`closed`), or record the resolve on it while one does (`held`); `none` when
-        no item is open under the key. Returns that and the item's ID. The Alertmanager hook
-        only."""
+        no item is open under the key. Returns that and the item's ID. The board keeps that the
+        group resolved, and since when, in each case
+        (migrations/0051_incident_pause_lift.sql). The Alertmanager hook only."""
         async with self._as(caller) as conn:
             cur = await conn.execute("SELECT action, item FROM alert_resolved(%s)", (key,))
             row = await cur.fetchone()
@@ -1864,7 +1876,9 @@ class Store:
     async def fold_firing(self, caller: Caller, key: str) -> str | None:
         """A firing notification for the group under `key`: when the group was folded into an
         incident that is open and no item is open under the key, the board writes a `fold`
-        entry there and this returns that incident's ID; None otherwise. The Alertmanager hook
+        entry there and this returns that incident's ID; None otherwise. The board keeps that
+        the group fires, and since when, in each case, so the hook calls this for every firing
+        notification of a page (migrations/0051_incident_pause_lift.sql). The Alertmanager hook
         only."""
         async with self._as(caller) as conn:
             cur = await conn.execute("SELECT alert_fold_firing(%s)", (key,))
@@ -1873,6 +1887,14 @@ class Store:
             if row[0] is not None:
                 await self._queue_post(conn, key, "folded")
         return row[0]
+
+    async def note_alert(self, caller: Caller, key: str, state: str) -> None:
+        """Keep that the group under `key` is `firing` or `resolved`, and since when, and act
+        on nothing: for a routine group, whose notifications come through neither
+        `fold_firing` nor `resolve_alert` (migrations/0051_incident_pause_lift.sql). The
+        Alertmanager hook only."""
+        async with self._as(caller) as conn:
+            await conn.execute("SELECT alert_noted(%s, %s)", (key, state))
 
     # ---- the incident rooms' outbox (migrations/0036_matrix_outbox.sql, 0037) ----
 
@@ -2259,14 +2281,32 @@ class Store:
         return row[4], _pause(row[:4])
 
     async def lift_pause(self, caller: Caller) -> Pause | None:
-        """Lift the pause and return it, or None when the factory was not paused. The
-        operator only."""
+        """Lift the pause, whoever set it, and return it, or None when the factory was not
+        paused. The operator only."""
         async with self._as(caller) as conn:
             cur = await conn.execute(
                 "SELECT paused_at, paused_by, reason, incidents FROM lift_pause()"
             )
             row = await cur.fetchone()
         return None if row is None else _pause(row)
+
+    async def lift_incident_pause(
+        self, caller: Caller
+    ) -> tuple[str, Pause | None, tuple[dict[str, Any], ...]]:
+        """Lift an incident's pause when the three checks hold for each of its incidents:
+        `lifted`, with the item that tells the operator; `waiting` when one does not hold;
+        `kept` for the operator's or the reconciler's pause; or `none` when none stands. With it
+        the pause that was lifted or stands, and for an incident's its checks: per incident,
+        `incident` and `failing`, the names of the checks that do not hold
+        (migrations/0051_incident_pause_lift.sql). The reconciler only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT paused_at, paused_by, reason, incidents, action, checks "
+                "FROM lift_incident_pause()"
+            )
+            row = await cur.fetchone()
+        assert row is not None
+        return row[4], None if row[4] == "none" else _pause(row[:4]), tuple(row[5] or ())
 
     # ---- what the tick reports (migrations/0025_tick_status_and_run_records.sql) ----
 

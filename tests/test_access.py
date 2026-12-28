@@ -663,9 +663,10 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         "SELECT proname FROM pg_proc WHERE prosecdef AND pronamespace = 'public'::regnamespace "
         "ORDER BY proname"
     ).fetchall()
-    # Sixteen are triggers' functions, which nobody can call (the cascade, below, the three of
-    # the claims, the nine of the board's own, the incident timeline's close entry and the two
-    # of a retried page's decision, test_incident_backoff.py); the
+    # Seventeen are triggers' functions, which nobody can call (the cascade, below, the three of
+    # the claims, the nine of the board's own, the incident timeline's close entry, the two
+    # of a retried page's decision, test_incident_backoff.py, and the one that tells the operator
+    # an incident's pause stands, test_pause_lift.py); the
     # claims' own are pinned in test_claims_sql.py and the board's in
     # test_board_triggers_sql.py (the wait facts' wake among them) and, for the bug-seen wake,
     # test_bug_seen_wake_sql.py, and for
@@ -676,10 +677,12 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
     # the leads' in test_alert_leads.py; the timeline's in test_incident_timeline.py; the
     # folds' in test_incident_fold.py; the Matrix outbox's in test_rooms.py
     # and test_incident_rooms.py; the approver items' in test_approver_kind.py; the pause's and
-    # ask_incident_work in test_pause.py.
+    # ask_incident_work in test_pause.py; the lift of an incident's and
+    # alert_noted in test_pause_lift.py.
     assert definers == [
         ("add_timeline_entry",),
         ("alert_fold_firing",),
+        ("alert_noted",),
         ("alert_resolved",),
         ("ask_incident_work",),
         ("claim_item",),
@@ -696,12 +699,14 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("items_note_operator_act",),
         ("items_retry_at_once",),
         ("items_stop_after_expiries",),
+        ("items_tell_of_standing_pause",),
         ("items_wake_assess",),
         ("items_wake_assess_on_bug_seen",),
         ("items_wake_assess_on_plan",),
         ("items_wake_waits",),
         ("items_write_dated_assess",),
         ("items_write_plan_item",),
+        ("lift_incident_pause",),
         ("lift_pause",),
         ("matrix_failed",),
         ("matrix_post",),

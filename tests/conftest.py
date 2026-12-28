@@ -94,4 +94,4 @@ async def pool(migrated: None, app_url: str) -> AsyncIterator[Pool]:
 
 @pytest.fixture
 def store(pool: Pool) -> Store:
-    return Store(pool)
+    return Store(pool, operator="human:operator")
