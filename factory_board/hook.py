@@ -23,8 +23,16 @@ the board's setting names (FACTORY_BOARD_ALERT_STAGE): `assess` by default, or `
   no run holds it; while a run does, the resolve is recorded on the item, which `my_item`
   shows as `resolved_at`, and the run finishes.
 
-With Matrix configured, each of these also queues a post to the group's incident room, in the
-same transaction (migrations/0037_incident_room_posts.sql); factory_board/rooms.py sends it.
+- **Routine** (homelab#4657): a group whose alerts share `routine="true"` is a chore the
+  operator does by hand, not a page. Whatever the setting, its item is a `manual` one for the
+  operator, keyed `routine:<ref>`, never urgent, due at once and held by the hook. It names
+  the alert and the runbook its `runbook` label gives. No run starts on it and no room is
+  opened. A repeat does nothing, and the resolve closes it: the alert is the proof that the
+  chore was done.
+
+With Matrix configured, each of these but the last also queues a post to the group's incident
+room, in the same transaction (migrations/0037_incident_room_posts.sql);
+factory_board/rooms.py sends it.
 The hook itself never calls Matrix, and answers the same whatever Matrix does.
 
 The listener is not the MCP's: it serves this one route, on FACTORY_BOARD_HOOK_PORT (9091),
@@ -40,6 +48,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -60,10 +69,12 @@ from factory_board.kinds import (
     GroupKey,
     Incident,
     LabelValue,
+    Machine,
+    Manual,
     StageKind,
     SubjectType,
 )
-from factory_board.store import Caller, NewItem, Store, Subject, Tier
+from factory_board.store import Caller, NewItem, Resolution, Store, Subject, Tier
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +84,12 @@ TOKEN_NAME = "alertmanager"
 CALLER = Caller(Tier.PROCESS, ALERTMANAGER_IDENTITY)
 # A group that resolves this soon closes its item before a run is started on it.
 DUE_AFTER = timedelta(minutes=5)
+
+# The labels of a routine alert's rule (homelab#4657): the mark, and its runbook's path in the
+# homelab repo, with the section to follow when it names one.
+ROUTINE_LABEL = "routine"
+RUNBOOK_LABEL = "runbook"
+_RUNBOOK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\.md(#[a-z0-9][a-z0-9_-]{0,99})?")
 
 
 def urgent_for(group: AlertGroup) -> bool:
@@ -114,6 +131,60 @@ def group_of(notification: Notification) -> AlertGroup:
     return AlertGroup.model_validate({"group_key": notification.group_key, "labels": labels})
 
 
+def is_routine(notification: Notification) -> bool:
+    """Whether every alert of the group is a chore, by the rule's own label."""
+    return notification.common_labels.get(ROUTINE_LABEL) == "true"
+
+
+def chore_for(notification: Notification, group: AlertGroup) -> Manual:
+    """The operator's item for a routine group: the alert's name and its runbook, both from
+    the rule in git, and nothing else of the notification."""
+    name = group.labels.get("alertname", "a routine alert")
+    runbook = notification.common_labels.get(RUNBOOK_LABEL, "")
+    if _RUNBOOK.fullmatch(runbook):
+        command = f"Follow {runbook} in the homelab repo."
+    else:
+        command = "Follow the description of the alert's rule in the homelab repo."
+    # One item per group, and a group may hold several (an alert per token, say). Their own
+    # labels stay out of the item, as a page's do.
+    command += " Alertmanager shows the alert's labels, which say what it is about."
+    return Manual(
+        summary=f"Routine: {name} is due. This item closes by itself when the alert clears.",
+        command=command,
+        machine=Machine.OTHER,
+        place="where the runbook says",
+    )
+
+
+async def take_routine(
+    store: Store, notification: Notification, group: AlertGroup
+) -> tuple[str, str | None]:
+    """Act on a routine group's notification: `written`, `repeat` or `closed`, and the item."""
+    key = f"routine:{group.ref}"
+    if notification.status == "resolved":
+        for item in await store.list_open(CALLER, assignee="operator", include_deferred=True):
+            if item.key == key and item.claimed_by == CALLER.identity:
+                await store.close_item(
+                    CALLER, item.id, Resolution.SUPERSEDED, {"cause": "alert-resolved"}
+                )
+                return "closed", item.id
+        return "repeat", None
+    chore = chore_for(notification, group)
+    created = await store.create_item(
+        CALLER,
+        NewItem(
+            assignee="operator",
+            kind=chore.kind,
+            subject=Subject(SubjectType.FINDING.value, key),
+            key=key,
+            fields=chore.model_dump(mode="json"),
+            machine=chore.machine.value,
+            claimed_by=CALLER.identity,
+        ),
+    )
+    return ("repeat" if created.existing else "written"), created.item.id
+
+
 def _bearer(request: Request) -> str | None:
     values = request.headers.getlist("authorization")
     if len(values) != 1:
@@ -140,6 +211,8 @@ async def take(
     if stage not in ALERT_STAGES:
         raise ValueError(f"an alert-born item goes to {' or '.join(ALERT_STAGES)}, not {stage}")
     group = group_of(notification)
+    if is_routine(notification):
+        return await take_routine(store, notification, group)
     if notification.status == "resolved":
         done, item_id = await store.resolve_alert(CALLER, group.key)
         # A resolve that finds no open item changes nothing, as a repeat does not.
@@ -200,8 +273,13 @@ def build_app(
         log.info(
             "[BOARD] item=%s kind=%s verb=alert-%s actor=%s",
             item_id or "-",
-            # A folded firing went to an incident, whatever the setting.
-            StageKind.INCIDENT.value if action == "folded" else stage,
+            # A folded firing went to an incident and a chore to the operator, whatever the
+            # setting.
+            "manual"
+            if is_routine(notification)
+            else StageKind.INCIDENT.value
+            if action == "folded"
+            else stage,
             action,
             ALERTMANAGER_IDENTITY,
         )
