@@ -224,9 +224,15 @@ again: its item closes.
 
 The operator can pause the factory (pause, with a reason) and lift the pause (resume). The
 reconciler pauses it too, when a check of its own trips, and so may the run that holds an
-incident, when it blames a factory merge; only the operator lifts a pause. An incident's pause
+incident, when it blames a factory merge. An incident's pause
 names its incidents and the merges they blame (incidents). A pause by the operator or the
 reconciler replaces an incident's, and an incident run never changes one of theirs.
+Only the operator lifts a pause of their own or the reconciler's. An incident's pause is
+lifted by the operator (resume), or by the reconciler (lift_incident_pause) once checks show for
+each of its incidents that the fix is live and healthy, its pages have been quiet for 30
+minutes and a run closed it as resolved. No run lifts a pause. The board writes the operator an
+urgent item at that lift, and when an incident in the pause closes other than as resolved: the
+pause is then theirs to lift.
 While it is paused the dispatcher starts no run but the health check and the digest, and the
 board refuses any other claim; an incident's pause also lets through the incident runs, the
 approvals they ask for, and the fix: its work, reviews and deploy checks. A run that is already
@@ -1956,9 +1962,10 @@ def build_server(
         reconciler's that already stands is kept, with its own time and reason. One an
         incident run set (it names `incidents`) becomes the caller's, with this reason, and
         is no incident's any more. The reconciler calls it when its tripwire trips; only the
-        operator lifts a pause. A page by itself never pauses the factory: its match to a
-        recent merge or apply is a lead (record_lead). An incident run may pause it after
-        diagnosis, with a tool of its own (pause_for_incident)."""
+        operator lifts a pause set or taken over here (resume). A page by itself never pauses
+        the factory: its match to a recent merge or apply is a lead (record_lead). An incident
+        run may pause it after diagnosis, with a tool of its own (pause_for_incident), and that
+        pause the reconciler may lift too (lift_incident_pause)."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             standing, is_new = await store.set_pause(identity.caller, reason)
@@ -1972,8 +1979,9 @@ def build_server(
         return await call("pause", OPERATOR | RECONCILER, run)
 
     async def resume() -> dict[str, Any]:
-        """Lift the pause: the dispatcher starts runs again on its next tick. The answer
-        names the pause that stood."""
+        """Lift the pause, whoever set it: the dispatcher starts runs again on its next tick.
+        The answer names the pause that stood. The operator only: the reconciler lifts an
+        incident's pause and no other, on its checks (lift_incident_pause)."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             lifted = await store.lift_pause(identity.caller)
@@ -1983,6 +1991,42 @@ def build_server(
             return {"status": "resumed", "was": pause_view(lifted)}
 
         return await call("resume", OPERATOR, run)
+
+    async def lift_incident_pause() -> dict[str, Any]:
+        """Lift the pause an incident run set, once the board's checks show for every incident
+        in it that the fix is proven. The board judges them here, and takes no run's word:
+        `fix-live` (the incident's fix has a PR, none of its work items is open, and each PR's
+        newest deploy-check closed as healthy), `pages-quiet` (its alert group and every group
+        folded into it resolved at least 30 minutes ago and has not fired since) and
+        `closed-resolved` (a run closed the incident item as resolved).
+
+        `lifted`: the pause is gone (`was`), and the operator has an urgent item that says so.
+        `waiting`: a check does not hold, and nothing changed: `incidents` names, for each
+        incident, the checks that fail (`failing`). `not-an-incidents`: the pause is the
+        operator's or the reconciler's, one that took over an incident's included; only the
+        operator lifts it (resume), and nothing changed. `not-paused`: no pause stands.
+        `paused` is the pause that still stands. The reconciler only."""
+
+        async def run(identity: Identity) -> dict[str, Any]:
+            action, standing, checks = await store.lift_incident_pause(identity.caller)
+            if action == "none":
+                return {"status": "not-paused"}
+            if action == "kept":
+                return {"status": "not-an-incidents", "paused": pause_view(standing)}
+            if action == "waiting":
+                return {
+                    "status": "waiting",
+                    "paused": pause_view(standing),
+                    "incidents": list(checks),
+                }
+            log.info(
+                "[BOARD] verb=lift-incident-pause incidents=%s actor=%s",
+                ",".join(entry["incident"] for entry in checks),
+                identity.caller.identity,
+            )
+            return {"status": action, "was": pause_view(standing)}
+
+        return await call("lift_incident_pause", RECONCILER, run)
 
     # ---- the dispatcher ----
 
@@ -2655,7 +2699,13 @@ def build_server(
         in it already, and nothing changed: an incident names one merge. `already-paused`
         means the operator or the reconciler paused the factory: that pause is theirs, and
         nothing changed. `paused` in the answer is the pause that stands, with whose it is
-        (`by`). An incident run only."""
+        (`by`).
+
+        No run lifts a pause. The reconciler lifts an incident's (lift_incident_pause) once,
+        for each incident in it, the fix is live with a healthy deploy check, the page and
+        those folded into it have been quiet for 30 minutes, and a run closed the incident as
+        resolved. The operator may lift it at any time (resume), and an incident that closes
+        as anything else leaves it to them. An incident run only."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             own = on_a_page(identity, "pause_for_incident")
@@ -2718,7 +2768,9 @@ def build_server(
         An incident run closes as resolved, handed-off (the operator takes it on) or none
         (the page needed nothing), with a one-line summary and the severity it set (P0 to
         P3). The close pauses nothing and lifts no pause: a page by itself never pauses the
-        factory, and an incident run may after diagnosis (pause_for_incident).
+        factory, and an incident run may after diagnosis (pause_for_incident). While that
+        pause stands, resolved is one of the checks the reconciler lifts it on, and any other
+        outcome leaves it to the operator, who is told.
 
         A plan run closes as planned, which wakes assess on the issue with the reason
         planned, or as operator with the decision item it wrote (create_item).
@@ -2852,6 +2904,7 @@ def build_server(
         (release_my_item, write),
         (pause, write),
         (resume, write),
+        (lift_incident_pause, write),
         (done, final),
         (run, final),
         (list_runs, write),

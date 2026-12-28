@@ -22,6 +22,9 @@ the board's setting names (FACTORY_BOARD_ALERT_STAGE): `assess` by default, or `
 - **Resolved**: the open item is closed as superseded (`{"cause": "alert-resolved"}`) while
   no run holds it; while a run does, the resolve is recorded on the item, which `my_item`
   shows as `resolved_at`, and the run finishes.
+- **Either way** the board keeps whether the group last fired or resolved, and since when,
+  whatever is open under its key: an incident's pause is lifted only once its pages are quiet
+  (migrations/0050_incident_pause_lift.sql).
 
 With Matrix configured, each of these also queues a post to the group's incident room, in the
 same transaction (migrations/0037_incident_room_posts.sql); factory_board/rooms.py sends it.
