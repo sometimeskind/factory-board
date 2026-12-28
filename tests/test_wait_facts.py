@@ -39,7 +39,9 @@ ISSUE_CLOSED: dict[str, Any] = {"fact": "issue-closed", "repo": REPO, "number": 
 PR_MERGED: dict[str, Any] = {"fact": "pr-merged", "repo": REPO, "number": 202}
 PR_LIVE: dict[str, Any] = {"fact": "pr-live", "repo": REPO, "number": 203}
 ITEM_CLOSED: dict[str, Any] = {"fact": "item-closed", "id": "abcdefgh"}
-FACTS = [ISSUE_CLOSED, PR_MERGED, PR_LIVE, ITEM_CLOSED]
+# Chunk 2 of the Order list of the parent issue 8.
+CHUNK_CLOSED: dict[str, Any] = {"fact": "chunk-closed", "repo": REPO, "number": 8, "chunk": 2}
+FACTS = [ISSUE_CLOSED, PR_MERGED, PR_LIVE, ITEM_CLOSED, CHUNK_CLOSED]
 
 
 def waiting_on(*facts: dict[str, Any], days: int = 7) -> dict[str, Any]:
@@ -51,7 +53,7 @@ def waiting_on(*facts: dict[str, Any], days: int = 7) -> dict[str, Any]:
 # ---- the model ----
 
 
-def test_a_wait_names_the_four_facts() -> None:
+def test_a_wait_names_the_five_facts() -> None:
     result = waiting_on(*FACTS)
     parsed = AssessResult.model_validate(result)
     assert parsed.wait is not None and parsed.wait.on is not None
@@ -60,6 +62,7 @@ def test_a_wait_names_the_four_facts() -> None:
         "pr-merged",
         "pr-live",
         "item-closed",
+        "chunk-closed",
     ]
     assert parsed.model_dump(mode="json")["wait"]["on"] == FACTS
     # Without `on` the wait reads as before: no key in the result.
@@ -81,7 +84,18 @@ def test_a_wait_names_the_four_facts() -> None:
         ([{"fact": "item-closed"}], r"item-closed\.id"),
         ([{"fact": "item-closed", "id": "ABC"}], r"item-closed\.id"),
         ([ITEM_CLOSED | {"repo": REPO}], r"item-closed\.repo"),
+        ([{"fact": "chunk-closed", "number": 8, "chunk": 2}], r"chunk-closed\.repo"),
+        ([{"fact": "chunk-closed", "repo": REPO, "chunk": 2}], r"chunk-closed\.number"),
+        ([{"fact": "chunk-closed", "repo": REPO, "number": 8}], r"chunk-closed\.chunk"),
+        ([CHUNK_CLOSED | {"chunk": 0}], r"chunk-closed\.chunk"),
+        ([CHUNK_CLOSED | {"chunk": -1}], r"chunk-closed\.chunk"),
+        ([CHUNK_CLOSED | {"chunk": 1.5}], r"chunk-closed\.chunk"),
+        ([CHUNK_CLOSED | {"chunk": "2"}], r"chunk-closed\.chunk"),
+        ([CHUNK_CLOSED | {"chunk": True}], r"chunk-closed\.chunk"),
+        ([CHUNK_CLOSED | {"chunk": None}], r"chunk-closed\.chunk"),
+        ([ISSUE_CLOSED | {"chunk": 2}], r"issue-closed\.chunk"),
         ([ISSUE_CLOSED, ISSUE_CLOSED], "a fact is named twice"),
+        ([CHUNK_CLOSED, CHUNK_CLOSED], "a fact is named twice"),
     ],
 )
 def test_a_wait_refuses_any_other_fact(facts: list[dict[str, Any]], message: str) -> None:
@@ -121,7 +135,7 @@ async def test_a_wait_s_facts_go_onto_the_dated_item(board: Board) -> None:
     # The fields are the model's.
     parsed = parse_stage_item(dated["fields"])
     assert isinstance(parsed, Assess) and parsed.waits_on is not None
-    assert len(parsed.waits_on) == 4
+    assert len(parsed.waits_on) == len(FACTS)
     # It is still in no queue before its date.
     assert (await board.call(AS_DISPATCHER, "list_claimable"))["items"] == []
 
@@ -180,6 +194,27 @@ async def test_the_reconciler_wakes_the_dated_item_with_waited_fact(board: Board
     assert written["item"]["fields"]["woken_by"] == [ISSUE_CLOSED, PR_MERGED]
     parsed = parse_stage_item(written["item"]["fields"])
     assert isinstance(parsed, Assess) and parsed.woken_by is not None
+
+
+async def test_the_reconciler_wakes_a_wait_on_a_chunk(board: Board) -> None:
+    # Two facts that differ only in `chunk` are two facts, on the wait and on the wake.
+    third = CHUNK_CLOSED | {"chunk": 3}
+    dated = await dated_waiting(board, CHUNK_CLOSED, third)
+    written: dict[str, Any] = {}
+    for fact, woken_by in (
+        (CHUNK_CLOSED, [CHUNK_CLOSED]),
+        (third, [CHUNK_CLOSED, third]),
+        (CHUNK_CLOSED, [CHUNK_CLOSED, third]),
+    ):
+        written = await board.call(
+            AS_RECONCILER, "write_stage_item", item=woken(fact), reasons=["waited-fact"]
+        )
+        assert (written["status"], written["item"]["id"]) == ("already open", dated)
+        assert written["item"]["fields"]["woken_by"] == woken_by
+    item = written["item"]
+    assert (item["reasons"], item["deferred_until"]) == (["dated", "waited-fact"], None)
+    assert item["fields"]["waits_on"] == [CHUNK_CLOSED, third]
+    assert await claimable(board) == [dated]
 
 
 async def test_a_waited_fact_with_no_open_item_writes_one(board: Board) -> None:
@@ -344,7 +379,7 @@ async def test_a_wait_on_a_fact_not_true_yet_stays_dated(board: Board) -> None:
     # The item is open, and the PR's deploy-check is open.
     mine = await board.create(ELSEWHERE)
     await board.call(AS_RECONCILER, "write_stage_item", item=LIVE_CHECK)
-    dated = await dated_on(board, closed(mine), PR_LIVE)
+    dated = await dated_on(board, closed(mine), PR_LIVE, CHUNK_CLOSED)
     await assert_still_dated(board, dated)
 
 

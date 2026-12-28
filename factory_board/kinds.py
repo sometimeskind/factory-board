@@ -1165,12 +1165,26 @@ class ItemClosedFact(_Model):
     id: ItemRef
 
 
+class ChunkClosedFact(_Model):
+    """The issue of a chunk in a parent issue's `## Order` list is closed (homelab#4662). The
+    chunk may have no issue yet when the wait names it. GitHub shows it: the reconciler
+    wakes the wait."""
+
+    fact: Literal["chunk-closed"]
+    # The parent issue.
+    repo: Repo
+    number: Number
+    # The chunk's number in the parent's Order list.
+    chunk: Number
+
+
 # A fact a wait waits for (homelab#4115).
 WaitFact = Annotated[
-    IssueClosedFact | PrMergedFact | PrLiveFact | ItemClosedFact, Field(discriminator="fact")
+    IssueClosedFact | PrMergedFact | PrLiveFact | ItemClosedFact | ChunkClosedFact,
+    Field(discriminator="fact"),
 ]
 
-# The facts the board sees itself; the other two are on GitHub, for the reconciler.
+# The facts the board sees itself; the others are on GitHub, for the reconciler.
 BOARD_WAIT_FACTS: frozenset[str] = frozenset({"item-closed", "pr-live"})
 
 # How many facts one wait names.

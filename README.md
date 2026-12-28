@@ -407,13 +407,13 @@ the operator's is not orphaned.
   the way, so the reconciler looks for the day's in `list_pipeline_items`, which lists them
   open and, with `closed_since`, closed. A key another kind's open item has is refused.
 - **A wait's facts** (homelab#4115). A dated `assess` item lists in `waits_on` the facts its
-  wait named. When an `issue-closed` or a `pr-merged` one is true on GitHub, the
-  reconciler wakes it with `write_stage_item`, the reason `waited-fact` and the fact in the
-  item's `woken_by`: the item is due now, and `merge_assess_trigger` appends each fact to
-  its `woken_by` once. The reason and `woken_by` go together. Refused: one without the
-  other, an `item-closed` or `pr-live` fact in `woken_by` (the board's to see and wake,
-  [below](#what-the-board-does-by-itself)), and any `waits_on` (the board's to write, from
-  the close).
+  wait named. When an `issue-closed`, a `pr-merged` or a `chunk-closed` one is true on
+  GitHub, the reconciler wakes it with `write_stage_item`, the reason `waited-fact` and the
+  fact in the item's `woken_by`: the item is due now, and `merge_assess_trigger` appends
+  each fact to its `woken_by` once. The reason and `woken_by` go together. Refused: one
+  without the other, an `item-closed` or `pr-live` fact in `woken_by` (the board's to see
+  and wake, [below](#what-the-board-does-by-itself)), and any `waits_on` (the board's to
+  write, from the close).
 - `write_operator_item` writes any operator kind. The reconciler holds a `pr-approve` or
   `pr-merge` item it writes; the operator holds the rest.
   With `key` the item is about a finding and not an issue (the tripwire's, on a commit),
@@ -1089,7 +1089,7 @@ run holds.
   | `work` | For `work` only: the `work` item the run wrote with `write_work_item` |
   | `items` | The operator's items the run wrote. `operator` and `plan` need one that holds the issue (its ticket is the issue, `holds` true); a `plan` has a `session` item among them, unless it names `plan`; `none` has no item |
   | `plan` | For `plan` only, on an assess item about an issue (homelab#4046): `why` (`repositories`, `size` or `more-chunks`: the work gate failed on the repository count or the size alone), `repos` (1 to 10, each once) and an optional `note`. The board writes the issue's `plan` item from it, in the close's transaction (`migrations/0031_plan_kind.sql`), and the close then needs no item of the operator's. Left out of the result when not given |
-  | `wait` | For `wait` only: `not_before` (ahead, at most 90 days), `note`, and optionally `on`, the facts the issue waits for (homelab#4115): 1 to 10, each once, each one of `{"fact": "issue-closed", "repo", "number"}`, `{"fact": "pr-merged", "repo", "number"}`, `{"fact": "pr-live", "repo", "number"}` and `{"fact": "item-closed", "id"}`. The board writes the issue's next `assess` item from it, in the close's transaction (`migrations/0016_assess_run.sql`): reason `dated`, the note in its fields, and the facts as `waits_on` (`migrations/0032_waits_on.sql`), which `list_pipeline_items` shows the reconciler. `not_before` stays the fallback. A fact that comes true wakes the item before it, with the reason `waited-fact` and the fact in `woken_by`: the reconciler wakes `issue-closed` and `pr-merged`, the board `item-closed` and `pr-live` ([What the board does by itself](#what-the-board-does-by-itself)). An `item-closed` or `pr-live` fact that is true already when the close is written wakes the item at once (`migrations/0034_wait_facts_wake.sql`): it is due now, with `["dated", "waited-fact"]` and those facts in `woken_by`. When a wake waited on the held item, the item that wake wrote takes the reason, the note and the facts and stays due now |
+  | `wait` | For `wait` only: `not_before` (ahead, at most 90 days), `note`, and optionally `on`, the facts the issue waits for (homelab#4115): 1 to 10, each once, each one of `{"fact": "issue-closed", "repo", "number"}`, `{"fact": "pr-merged", "repo", "number"}`, `{"fact": "pr-live", "repo", "number"}`, `{"fact": "item-closed", "id"}` and `{"fact": "chunk-closed", "repo", "number", "chunk"}`. The last (homelab#4662) is a chunk of a parent issue's `## Order` list, whose issue may not be filed yet: `repo` and `number` name the parent, `chunk` is the chunk's number in the list, from 1, and the fact is true once the chunk's issue is closed. The board writes the issue's next `assess` item from it, in the close's transaction (`migrations/0016_assess_run.sql`): reason `dated`, the note in its fields, and the facts as `waits_on` (`migrations/0032_waits_on.sql`), which `list_pipeline_items` shows the reconciler. `not_before` stays the fallback. A fact that comes true wakes the item before it, with the reason `waited-fact` and the fact in `woken_by`: the reconciler wakes `issue-closed`, `pr-merged` and `chunk-closed`, the board `item-closed` and `pr-live` ([What the board does by itself](#what-the-board-does-by-itself)). An `item-closed` or `pr-live` fact that is true already when the close is written wakes the item at once (`migrations/0034_wait_facts_wake.sql`): it is due now, with `["dated", "waited-fact"]` and those facts in `woken_by`. When a wake waited on the held item, the item that wake wrote takes the reason, the note and the facts and stays due now |
   | `comment` | For `close` only: the ID of the comment the issue was closed with |
   | `not_planned` | For `close` only, when the issue was closed as not planned (homelab#3643): the `decision` item on the issue that offered `Close as not planned` and that the operator answered with it. The board checks it is the last such item on the issue to close, so a later answer to the same question takes it back |
 

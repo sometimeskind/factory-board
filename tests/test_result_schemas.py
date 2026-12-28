@@ -102,6 +102,21 @@ def test_assess_s_work_item_is_issue_work_without_what_a_run_does_not_write() ->
     assert work["$defs"]["PullRequest"] == committed("work")["close"]["$defs"]["PullRequest"]
 
 
+def test_assess_s_schema_has_chunk_closed_under_a_wait_s_facts() -> None:
+    # homelab#4662: a run's result is checked against this schema before it is submitted.
+    definitions = result_schema("assess", None)["close"]["$defs"]
+    (facts,) = [
+        shape for shape in definitions["Wait"]["properties"]["on"]["anyOf"] if "items" in shape
+    ]
+    assert {"$ref": "#/$defs/ChunkClosedFact"} in facts["items"]["oneOf"]
+    chunk_closed = definitions["ChunkClosedFact"]
+    assert chunk_closed["properties"]["fact"]["const"] == "chunk-closed"
+    assert set(chunk_closed["required"]) == {"fact", "repo", "number", "chunk"}
+    assert chunk_closed["additionalProperties"] is False
+    chunk = chunk_closed["properties"]["chunk"]
+    assert (chunk["type"], chunk["exclusiveMinimum"]) == ("integer", 0)
+
+
 def test_only_a_deploy_check_releases_and_needs_a_time() -> None:
     assert result_schema("deploy-check", None)["releases"] == {"not-live": {"not_before": True}}
     for stage in RESULT_STAGES:

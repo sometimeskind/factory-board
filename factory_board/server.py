@@ -1288,10 +1288,10 @@ def build_server(
         unhealthy, and even on an issue the operator holds when stuck.
 
         A dated assess item names in `waits_on` the facts its wait waits for. When an
-        `issue-closed` or a `pr-merged` one comes true, wake it with the reason `waited-fact`
-        and the fact in the item's `woken_by`: the item is due now and keeps each fact once.
-        The two go together, `item-closed` and `pr-live` are the board's to wake, and
-        `waits_on` is the board's to write.
+        `issue-closed`, a `pr-merged` or a `chunk-closed` one comes true, wake it with the
+        reason `waited-fact` and the fact in the item's `woken_by`: the item is due now and
+        keeps each fact once. The two go together, `item-closed` and `pr-live` are the
+        board's to wake, and `waits_on` is the board's to write.
 
         The day's `health` and `digest` items are about no issue and no PR: `key` names the
         day (`health:2026-01-31`). One item is open per key, and a second write returns it. A
