@@ -86,9 +86,9 @@ CALLER = Caller(Tier.PROCESS, ALERTMANAGER_IDENTITY)
 DUE_AFTER = timedelta(minutes=5)
 
 # The labels of a routine alert's rule (homelab#4657): the mark, and its runbook's path in the
+# homelab repo, with the section to follow when it names one.
 ROUTINE_LABEL = "routine"
 RUNBOOK_LABEL = "runbook"
-# homelab repo, with the section to follow when it names one.
 _RUNBOOK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\.md(#[a-z0-9][a-z0-9_-]{0,99})?")
 
 
