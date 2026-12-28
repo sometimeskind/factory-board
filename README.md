@@ -1056,7 +1056,7 @@ run holds.
 - `close_my_item` closes it as done, with the stage's result fields as the item's `result`.
   It is the run's last act. The fields are a model per stage (`STAGE_RESULTS` in
   `factory_board/kinds.py`); a stage without one can't close yet. `deploy-check`,
-  `review`, `assess`, `work`, `incident`, `plan` and `approver` have one. A deploy-check's:
+  `review`, `assess`, `work`, `incident`, `plan`, `health` and `approver` have one. A deploy-check's:
 
   | Field | Holds |
   |---|---|
@@ -1125,6 +1125,14 @@ run holds.
   | `summary` | What was planned, or why not, in a line |
   | `decision` | For `operator` only: the `decision` item the run wrote. The board checks that this run wrote it |
 
+  A health run's, for the day's `health` item (homelab#4661). The board stores the findings and
+  does nothing else with them.
+
+  | Field | Holds |
+  |---|---|
+  | `summary` | What the run checked and found, in a line |
+  | `findings` | At most 100, each `key` once, and `[]` when the run found nothing. Needed, so a close that leaves `kind` out fits this stage's result only. Each has a `key` (the nightly's finding key with each `/` written as `:`, at most 128 letters, digits, `.`, `_`, `:` or `-`), a `severity` (`info`, `warn` or `crit`, not an incident's `P0` to `P3`) and `evidence`, one line of at most 500 characters that points at where the finding shows |
+
   An approver run's, for an `approver` item ([The approver stage](#the-approver-stage)). It
   has no text of the run's own, and nothing in it says what the run decided.
 
@@ -1142,7 +1150,7 @@ run holds.
   would run, and proposes a step for the operator's hands inside a `decision`. A `work`
   run writes a `decision`, for a fork, under the same rule, and an `incident` run a
   `decision` or a `session`, since it reads log lines and alert state. A `plan` run writes
-  a `decision`, for a choice the plan needs. An `approver` run writes none. The item
+  a `decision`, for a choice the plan needs. An `approver` or a `health` run writes none. The item
   is the run's (`created_by`, `created_run`) and the operator holds it. It is urgent
   exactly when the item the run holds is urgent (homelab#3556), read from that item at the
   write, so a bump during the run counts; an open item returned in place of a new one keeps
