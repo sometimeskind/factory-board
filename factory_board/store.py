@@ -1114,8 +1114,9 @@ class Store:
         # (migrations/0037_incident_room_posts.sql), here or by the database.
         self._matrix = matrix
         # The operator's identity, `human:<name>`: who holds the item the database writes about
-        # an incident's pause (migrations/0051_incident_pause_lift.sql). Without one it is held
-        # by `process:board`.
+        # an incident's pause (migrations/0051_incident_pause_lift.sql) and the report of a
+        # serious incident (migrations/0052_incident_report.sql). Without one they are held by
+        # `process:board`.
         self._operator = operator
 
     @asynccontextmanager

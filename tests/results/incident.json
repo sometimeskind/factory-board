@@ -133,6 +133,11 @@
     "additionalProperties": false,
     "description": "An incident run's close (homelab#3696): how the page ended for this run, and the\nseverity it set. A page by itself never pauses the factory, and nothing here does.",
     "properties": {
+      "data_at_risk": {
+        "default": false,
+        "title": "Data At Risk",
+        "type": "boolean"
+      },
       "friction": {
         "default": [],
         "items": {

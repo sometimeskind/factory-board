@@ -466,7 +466,7 @@ async def test_an_incident_run_writes_an_urgent_decision_and_closes_with_its_res
     assert closed["status"] == "closed"
     done = await store.get_item(RECONCILER, item.id)
     assert done.resolution is Resolution.DONE
-    assert done.result == INCIDENT_CLOSE | {"wanted": [], "friction": []}
+    assert done.result == INCIDENT_CLOSE | {"data_at_risk": False, "wanted": [], "friction": []}
     # Nothing paused.
     assert await store.pause_state(RECONCILER) is None
 
