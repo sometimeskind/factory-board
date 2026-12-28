@@ -1114,7 +1114,7 @@ class Store:
         # (migrations/0037_incident_room_posts.sql), here or by the database.
         self._matrix = matrix
         # The operator's identity, `human:<name>`: who holds the item the database writes about
-        # an incident's pause (migrations/0050_incident_pause_lift.sql). Without one it is held
+        # an incident's pause (migrations/0051_incident_pause_lift.sql). Without one it is held
         # by `process:board`.
         self._operator = operator
 
@@ -1820,7 +1820,7 @@ class Store:
         holds it (`closed`), or record the resolve on it while one does (`held`); `none` when
         no item is open under the key. Returns that and the item's ID. The board keeps that the
         group resolved, and since when, in each case
-        (migrations/0050_incident_pause_lift.sql). The Alertmanager hook only."""
+        (migrations/0051_incident_pause_lift.sql). The Alertmanager hook only."""
         async with self._as(caller) as conn:
             cur = await conn.execute("SELECT action, item FROM alert_resolved(%s)", (key,))
             row = await cur.fetchone()
@@ -1878,7 +1878,8 @@ class Store:
         incident that is open and no item is open under the key, the board writes a `fold`
         entry there and this returns that incident's ID; None otherwise. The board keeps that
         the group fires, and since when, in each case, so the hook calls this for every firing
-        notification (migrations/0050_incident_pause_lift.sql). The Alertmanager hook only."""
+        notification of a page (migrations/0051_incident_pause_lift.sql). The Alertmanager hook
+        only."""
         async with self._as(caller) as conn:
             cur = await conn.execute("SELECT alert_fold_firing(%s)", (key,))
             row = await cur.fetchone()
@@ -1886,6 +1887,14 @@ class Store:
             if row[0] is not None:
                 await self._queue_post(conn, key, "folded")
         return row[0]
+
+    async def note_alert(self, caller: Caller, key: str, state: str) -> None:
+        """Keep that the group under `key` is `firing` or `resolved`, and since when, and act
+        on nothing: for a routine group, whose notifications come through neither
+        `fold_firing` nor `resolve_alert` (migrations/0051_incident_pause_lift.sql). The
+        Alertmanager hook only."""
+        async with self._as(caller) as conn:
+            await conn.execute("SELECT alert_noted(%s, %s)", (key, state))
 
     # ---- the incident rooms' outbox (migrations/0036_matrix_outbox.sql, 0037) ----
 
@@ -2289,7 +2298,7 @@ class Store:
         `kept` for the operator's or the reconciler's pause; or `none` when none stands. With it
         the pause that was lifted or stands, and for an incident's its checks: per incident,
         `incident` and `failing`, the names of the checks that do not hold
-        (migrations/0050_incident_pause_lift.sql). The reconciler only."""
+        (migrations/0051_incident_pause_lift.sql). The reconciler only."""
         async with self._as(caller) as conn:
             cur = await conn.execute(
                 "SELECT paused_at, paused_by, reason, incidents, action, checks "

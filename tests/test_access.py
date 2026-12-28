@@ -677,10 +677,12 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
     # the leads' in test_alert_leads.py; the timeline's in test_incident_timeline.py; the
     # folds' in test_incident_fold.py; the Matrix outbox's in test_rooms.py
     # and test_incident_rooms.py; the approver items' in test_approver_kind.py; the pause's and
-    # ask_incident_work in test_pause.py; the lift of an incident's in test_pause_lift.py.
+    # ask_incident_work in test_pause.py; the lift of an incident's and
+    # alert_noted in test_pause_lift.py.
     assert definers == [
         ("add_timeline_entry",),
         ("alert_fold_firing",),
+        ("alert_noted",),
         ("alert_resolved",),
         ("ask_incident_work",),
         ("claim_item",),

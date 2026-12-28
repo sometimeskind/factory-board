@@ -162,7 +162,9 @@ from Alertmanager's webhook, whose fields name `alert` (the group's key and its 
 namespace and severity) and no issue or PR; it closes when the group resolves before a run
 claims it. When the board is set to, the hook writes an incident item instead, with the
 same fields under the same key: the incident stage owns the page, and its runs work it one
-after another. When a PR went live in the alert's namespace shortly before it paged, by a
+after another. An alert whose rule is labelled routine is a chore and no page: the hook writes
+the operator a manual item that names its runbook, holds it, and closes it when the alert
+resolves. When a PR went live in the alert's namespace shortly before it paged, by a
 factory merge or by an operator's apply, the reconciler records the PR on
 that item, of either kind, as a lead (leads), for the run working the page; a page by itself
 never pauses the factory, and an incident run may after diagnosis. When a

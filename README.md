@@ -167,10 +167,11 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   `SECURITY DEFINER` functions do: `open_approver`, for a request of a run that holds an
   `incident` item, and `ask_incident_work`, for that run alone, for the open `work` item
   `write_work_item` returned to it ([What an incident's pause lets through](#what-an-incidents-pause-lets-through)).
-- What the lift of an incident's pause is checked against (`migrations/0050_incident_pause_lift.sql`)
+- What the lift of an incident's pause is checked against (`migrations/0051_incident_pause_lift.sql`)
   has two tables of its own, on which no tier has a grant: `alert_states`, whether each alert
-  group last fired or resolved and since when, which the two functions of the Alertmanager hook
-  write, and `incident_folds`, every page folded into an incident. A `SECURITY DEFINER` function,
+  group last fired or resolved and since when, which the three functions of the Alertmanager hook
+  write (`alert_resolved`, `alert_fold_firing` and, for a routine group, `alert_noted`), and
+  `incident_folds`, every page folded into an incident. A `SECURITY DEFINER` function,
   `lift_incident_pause`, reads them for `process:reconciler` alone
   ([Who lifts an incident's pause](#who-lifts-an-incidents-pause)).
 - `closed_by` (`migrations/0026_run_records_widened_and_history_gate.sql`) says who closed an
@@ -912,7 +913,7 @@ lets nothing of that incident's through later, unless the incident is in the new
 
 The operator, with `resume`, at any time. And the reconciler, with `lift_incident_pause`, on
 checks and not on a run's word (homelab#4653, chunk 3 of homelab#4566;
-`migrations/0050_incident_pause_lift.sql`): the operator's decision `5nsu35wm`, confirmed on
+`migrations/0051_incident_pause_lift.sql`): the operator's decision `5nsu35wm`, confirmed on
 2026-12-10. A pause only delays the ordinary queue, while resuming on a base that is still broken
 is the risk it exists for. No run lifts a pause. Nothing calls the tool until homelab#4566's
 chunk 5.
@@ -1329,13 +1330,23 @@ never the gateway's port. On the MCP's port the path is 404.
   `resolved_at` (on an `incident` item, with a timeline entry), and the run finishes.
   Both are `alert_resolved(key)`, a function that runs
   as the owner and checks that its caller is `process:alertmanager`.
-- **Each group's state** is kept too, whatever is open under its key: whether it last fired or
-  resolved, and since when (`alert_states`, `migrations/0050_incident_pause_lift.sql`). An
-  incident's pause is lifted on it ([Who lifts an incident's
-  pause](#who-lifts-an-incidents-pause)).
+- **A routine alert is a chore, not a page** (homelab#4657). When the group's `commonLabels`
+  hold `routine="true"`, the hook writes a `manual` item for the operator, whatever
+  `FACTORY_BOARD_ALERT_STAGE` says: keyed `routine:<ref>`, never urgent, due at once, naming
+  the alert and the path in its `runbook` label, a `#section` included (or the alert's rule,
+  when the label is missing or is no path of a `.md` file). One item stands for the whole group,
+  and says that Alertmanager shows which alerts are in it. No run is started on it, and it has no incident
+  room. A repeat while it is open does nothing. The hook holds the item, so the operator can't
+  mark it done or defer it: the resolve closes it as `superseded` with `{"cause": "alert-resolved"}`.
+  They can reject it; no new item comes then until Alertmanager notifies again.
+- **Each group's state** is kept too, a routine one's included, whatever is open under its key:
+  whether it last fired or resolved, and since when (`alert_states`,
+  `migrations/0051_incident_pause_lift.sql`). An incident's pause is lifted on it ([Who lifts an
+  incident's pause](#who-lifts-an-incidents-pause)).
 - In the database, `items_insert_alertmanager_alert_only` holds `process:alertmanager` to
   inserting such an item: an `assess` or an `incident` item about an alert, under its own
-  key, held by nobody (`migrations/0028_incident_kind.sql`). The reconciler's
+  key, held by nobody, or a chore's `manual` item, held by the hook and not urgent
+  (`migrations/0050_routine_items.sql`). The reconciler's
   `write_stage_item` refuses an `assess` item on an alert, and writes no `incident` item.
 - `factory_board_alert_notifications_total{status, action}` counts the notifications:
   `status` is `firing` or `resolved`, and `action` is `written`, `repeat` (nothing changed:

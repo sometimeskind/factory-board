@@ -1,5 +1,5 @@
 """The reconciler lifts an incident's pause on three checks, and only such a pause
-(homelab#4653, migrations/0050_incident_pause_lift.sql): the fix is live and healthy, the pages
+(homelab#4653, migrations/0051_incident_pause_lift.sql): the fix is live and healthy, the pages
 are quiet, and a run closed the incident as resolved. The operator is told of the lift, and
 when an incident in the pause closes in a way that leaves it to them.
 
@@ -28,7 +28,17 @@ from helpers import (
     stage,
 )
 from psycopg import errors
-from test_hook import ALERTMANAGER, GROUP_KEY, INCIDENT_CLOSE, KEY, REF, as_run, claim, notify
+from test_hook import (
+    ALERTMANAGER,
+    GROUP_KEY,
+    INCIDENT_CLOSE,
+    KEY,
+    LABELS,
+    REF,
+    as_run,
+    claim,
+    notify,
+)
 from test_incident_fold import (
     BELT,
     BELT_GROUP,
@@ -401,6 +411,32 @@ async def test_the_board_keeps_each_group_s_state_whatever_is_open_under_its_key
     assert conn.execute(since).fetchone() == second
 
 
+async def test_a_group_whose_rule_turned_routine_still_fires(
+    board: Board, store: Store, conn: psycopg.Connection
+) -> None:
+    await proven(board, store, conn)
+    routine: dict[str, Any] = {"commonLabels": LABELS | {"routine": "true"}}
+    # The chore is no page, and the group is not quiet for all that (homelab#4657).
+    assert await notify(store, stage="incident", **routine) == "written"
+    assert (KEY, "firing") in conn.execute(STATES).fetchall()
+    aged(conn)
+    assert await failing(board) == [[PAGES_QUIET]]
+    assert await notify(store, "resolved", stage="incident", **routine) == "closed"
+    assert await failing(board) == [[PAGES_QUIET]]
+    aged(conn)
+    assert (await lift(board))["status"] == "lifted"
+
+
+def test_only_the_hook_says_whether_a_group_fires(migrated: None, app_url: str) -> None:
+    note: LiteralString = "SELECT alert_noted(%s, %s)"
+    for caller in (OPERATOR, SESSION, HOLDER, RECONCILER, DISPATCHER):
+        with pytest.raises(errors.InsufficientPrivilege), as_tier(app_url, caller) as tier:
+            tier.execute(note, (KEY, "resolved"))
+    for key, state in ((REF, "firing"), (f"routine:{REF}", "firing"), (KEY, "quiet")):
+        with pytest.raises(errors.CheckViolation), as_tier(app_url, ALERTMANAGER) as tier:
+            tier.execute(note, (key, state))
+
+
 # ---- the incident is closed as resolved ----
 
 
@@ -591,8 +627,8 @@ def test_the_lift_runs_as_the_owner_and_no_tier_calls_or_reads_what_it_uses(
         functions = owner.execute(
             "SELECT proname, prosecdef, proconfig, pg_get_userbyid(proowner), proacl::text "
             "FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN "
-            "('alert_folds_keep', 'board_incident_resolved', 'board_note_alert', "
-            "'board_write_pause_item', 'incident_failing_checks', 'items_tell_of_standing_pause', "
+            "('alert_folds_keep', 'alert_noted', 'board_incident_resolved', 'board_note_alert', "
+            "'board_write_pause_item','incident_failing_checks', 'items_tell_of_standing_pause', "
             "'lift_incident_pause') ORDER BY proname"
         ).fetchall()
         tables = owner.execute(
@@ -601,20 +637,16 @@ def test_the_lift_runs_as_the_owner_and_no_tier_calls_or_reads_what_it_uses(
         ).fetchall()
     path = ["search_path=pg_catalog, pg_temp"]
     only_mine = f"{{{mine}}}"
+    processes = f"{{{mine},board_process=X/board_owner}}"
     assert functions == [
         ("alert_folds_keep", False, path, "board_owner", only_mine),
+        ("alert_noted", True, path, "board_owner", processes),
         ("board_incident_resolved", False, path, "board_owner", only_mine),
         ("board_note_alert", False, path, "board_owner", only_mine),
         ("board_write_pause_item", False, path, "board_owner", only_mine),
         ("incident_failing_checks", False, path, "board_owner", only_mine),
         ("items_tell_of_standing_pause", True, path, "board_owner", only_mine),
-        (
-            "lift_incident_pause",
-            True,
-            path,
-            "board_owner",
-            f"{{{mine},board_process=X/board_owner}}",
-        ),
+        ("lift_incident_pause", True, path, "board_owner", processes),
     ]
     assert tables == [
         ("alert_states", True, True, "board_owner"),
@@ -640,11 +672,11 @@ def test_what_the_operator_is_told_is_cut_to_what_an_item_holds(
     assert (len(parsed.summary), len(parsed.prompt)) == (499, 1999)
 
 
-def test_0050_keeps_the_folds_that_stood_before_it(
+def test_0051_keeps_the_folds_that_stood_before_it(
     owner_url: str, tmp_path: Path, conn: psycopg.Connection
 ) -> None:
     for path in DEFAULT_MIGRATIONS_DIR.glob("*.sql"):
-        if int(path.name[:4]) < 50:
+        if int(path.name[:4]) < 51:
             (tmp_path / path.name).write_text(path.read_text())
     apply_migrations(owner_url, tmp_path)
     insert_stage_row(
@@ -660,6 +692,6 @@ def test_0050_keeps_the_folds_that_stood_before_it(
         "INSERT INTO alert_folds (key, into_id, folded_by) VALUES (%s, 'aaaaaaaa', %s)",
         (BELT, HOLDER.identity),
     )
-    assert apply_migrations(owner_url, DEFAULT_MIGRATIONS_DIR)[0] == "0050_incident_pause_lift"
+    assert apply_migrations(owner_url, DEFAULT_MIGRATIONS_DIR)[0] == "0051_incident_pause_lift"
     kept = conn.execute("SELECT incident_id, key FROM incident_folds").fetchall()
     assert kept == [("aaaaaaaa", BELT)]

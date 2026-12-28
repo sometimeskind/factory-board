@@ -45,6 +45,26 @@ $$;
 
 REVOKE ALL ON FUNCTION board_note_alert(text, text) FROM PUBLIC;
 
+-- A page's notifications are noted by the two functions below, in the transaction that acts on
+-- them. A routine group's (0050) touch no page's item and come through neither, so the hook
+-- notes them with this one: a group whose rule turned routine still fires.
+CREATE FUNCTION alert_noted(key text, state text) RETURNS void
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF current_setting('board.actor', true) IS DISTINCT FROM 'process:alertmanager' THEN
+        RAISE EXCEPTION 'only the Alertmanager hook says whether an alert group fires'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    PERFORM public.board_note_alert(alert_noted.key, alert_noted.state);
+END
+$$;
+
+REVOKE ALL ON FUNCTION alert_noted(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION alert_noted(text, text) TO board_process;
+
 -- As in 0029, and the resolve is noted first, whether or not an item is open under the key.
 CREATE OR REPLACE FUNCTION alert_resolved(key text, OUT action text, OUT item text)
     LANGUAGE plpgsql
@@ -100,8 +120,8 @@ BEGIN
 END
 $$;
 
--- As in 0030, and the firing is noted first. The hook calls this for every firing notification,
--- before it writes an item, so it is where each one is seen.
+-- As in 0030, and the firing is noted first. The hook calls this for every firing notification
+-- of a page, before it writes an item, so it is where each one is seen.
 CREATE OR REPLACE FUNCTION alert_fold_firing(key text) RETURNS text
     LANGUAGE plpgsql
     SECURITY DEFINER
