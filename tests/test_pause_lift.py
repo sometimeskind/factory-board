@@ -487,7 +487,8 @@ async def test_a_board_that_knows_no_operator_holds_the_item_itself(
     await close_incident(board, run, "handed-off")
     [item] = await told(store)
     assert item.claimed_by == "process:board"
-    await board.call(AS_OPERATOR, "done", item_id=item.id)
+    # `done` is for an item they hold; `reject` closes any.
+    await board.call(AS_OPERATOR, "reject", item_id=item.id, reason="seen")
     assert await told(store) == []
 
 

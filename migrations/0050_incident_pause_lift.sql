@@ -352,8 +352,8 @@ REVOKE ALL ON FUNCTION incident_failing_checks(text) FROM PUBLIC;
 --
 -- Its holder is the person in `board.operator`, which the store sets in each transaction as it
 -- sets `board.actor`: a close comes from many callers, and none of them names the operator.
--- Without it the board holds the item, so that no close fails for it. The operator's tier
--- closes either.
+-- Without it the board holds the item, so that no close fails for it: the operator then closes
+-- it with `reject` or `reply`, as `done` takes an item they hold.
 --
 -- The texts are cut to what a `session` item takes (kinds.py: Prose and CommandText).
 CREATE FUNCTION board_write_pause_item(page_key text, said text, opener text) RETURNS void
