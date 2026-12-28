@@ -116,13 +116,14 @@ def test_every_stage_with_a_close_creates_or_releases_has_a_schema() -> None:
         "approver",
         "assess",
         "deploy-check",
+        "health",
         "incident",
         "plan",
         "review",
         "work",
     }
-    # An approver's run alone writes no item (homelab#4538).
-    assert set(RESULT_STAGES) - set(RUN_CREATES) == {"approver"}
+    # An approver's run and a health run write no item (homelab#4538, homelab#4661).
+    assert set(RESULT_STAGES) - set(RUN_CREATES) == {"approver", "health"}
     for stage in RESULT_STAGES:
         built = result_schema(stage, SHA_A)
         assert built["stage"] == stage
@@ -136,7 +137,26 @@ def test_every_stage_with_a_close_creates_or_releases_has_a_schema() -> None:
         }
 
 
-@pytest.mark.parametrize("stage", ["retro", "health", "nope", ""])
+def test_health_s_close_has_its_findings_and_its_run_creates_and_releases_nothing() -> None:
+    # homelab#4661.
+    built = result_schema("health", None)
+    assert (built["creates"], built["releases"], built["work"]) == ({}, {}, None)
+    close = built["close"]
+    assert set(close["properties"]) == {"kind", "summary", "findings", "wanted", "friction"}
+    assert set(close["required"]) == {"summary", "findings"}
+    findings = close["properties"]["findings"]
+    assert (findings["type"], findings["maxItems"]) == ("array", 100)
+    assert "minItems" not in findings
+    assert findings["items"] == {"$ref": "#/$defs/HealthFinding"}
+    finding = close["$defs"]["HealthFinding"]
+    assert finding["additionalProperties"] is False
+    assert set(finding["properties"]) == {"key", "severity", "evidence"}
+    assert set(finding["required"]) == {"key", "severity", "evidence"}
+    assert close["$defs"]["FindingSeverity"]["enum"] == ["info", "warn", "crit"]
+    assert finding["properties"]["evidence"]["maxLength"] == 500
+
+
+@pytest.mark.parametrize("stage", ["retro", "digest", "nope", ""])
 def test_a_stage_with_no_result_has_no_schema(stage: str) -> None:
     with pytest.raises(KeyError):
         result_schema(stage, None)
@@ -170,7 +190,7 @@ async def test_the_board_names_the_commit_its_image_was_built_from(store: Store)
     assert {schema["board"]["commit"] for schema in every["stages"].values()} == {SHA_A}
 
 
-@pytest.mark.parametrize("stage", ["retro", "health", "nope", "Work"])
+@pytest.mark.parametrize("stage", ["retro", "digest", "nope", "Work"])
 async def test_an_unknown_stage_is_refused(board: Board, stage: str) -> None:
     with pytest.raises(ToolError, match="no result schema for the stage"):
         await board.call(AS_DISPATCHER, "result_schemas", stage=stage)

@@ -2034,6 +2034,51 @@ class PlanResult(_Model):
         return self
 
 
+class FindingSeverity(StrEnum):
+    """How bad a health run's finding is, in the words of the nightly's findings. Not an
+    incident's `Severity`, which is an issue label."""
+
+    INFO = "info"
+    WARN = "warn"
+    CRIT = "crit"
+
+
+class HealthFinding(_Model):
+    """One thing a health run found."""
+
+    # The nightly's finding key, each `/` written as `:`, so it is the same every day.
+    key: Identifier
+    severity: FindingSeverity
+    # Where the finding shows: a log query, a pod, an alert. A pointer, not a quote.
+    evidence: Prose
+
+
+# How many findings one health run's close holds.
+MAX_HEALTH_FINDINGS = 100
+
+
+class HealthResult(_Model):
+    """A health run's close (homelab#4661): what the day's check found, as fixed fields. The
+    board stores the findings and does nothing else with them."""
+
+    kind: Literal["health"] = "health"
+    # What the run checked and found, in a line.
+    summary: Prose
+    # Needed, and empty when the run found nothing: the other stages' results have none, so a
+    # close that leaves `kind` out still fits one model only.
+    findings: tuple[HealthFinding, ...] = Field(max_length=MAX_HEALTH_FINDINGS)
+    # What the run did not have and would have used.
+    wanted: Wanted
+    # What in the code or the tooling cost the run.
+    friction: Frictions
+
+    @model_validator(mode="after")
+    def _keys_differ(self) -> Self:
+        if len({finding.key for finding in self.findings}) != len(self.findings):
+            raise ValueError("a finding's key is named twice")
+        return self
+
+
 class ApproverResult(_Model):
     """An approver run's close (homelab#4538): it is finished, and nothing else. The verdict
     went to the tool gateway, and the board has no place for one: there is no summary, and no
@@ -2056,6 +2101,7 @@ StageResult = (
     | WorkResult
     | IncidentResult
     | PlanResult
+    | HealthResult
     | ApproverResult
 )
 
@@ -2067,11 +2113,13 @@ STAGE_RESULTS: dict[str, type[StageResult]] = {
     StageKind.WORK.value: WorkResult,
     StageKind.INCIDENT.value: IncidentResult,
     StageKind.PLAN.value: PlanResult,
+    StageKind.HEALTH.value: HealthResult,
     StageKind.APPROVER.value: ApproverResult,
 }
 
 # The operator kinds a stage's run may write. A stage that is not here writes none: an
-# approver run among them, whose item could carry its verdict (homelab#4538). An
+# approver run among them, whose item could carry its verdict (homelab#4538), and a health
+# run, whose findings are in its close alone (homelab#4661). An
 # assess run reads issue text, which is not all its author's (comments, quoted logs), so it
 # writes no item whose command the operator would run: a step for the operator's hands is
 # proposed inside a `decision` item (the operator's answer to item d4q67aga, 2026-11-28).

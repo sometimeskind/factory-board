@@ -62,6 +62,7 @@ from factory_board.kinds import (
     GrantUndo,
     HeadSha,
     Health,
+    HealthResult,
     Identifier,
     IncidentResult,
     IssueWork,
@@ -2777,6 +2778,10 @@ def build_server(
         A plan run closes as planned, which wakes assess on the issue with the reason
         planned, or as operator with the decision item it wrote (create_item).
 
+        A health run closes with a one-line summary and its findings, at most 100 and an
+        empty list when it found nothing: each a key, named once, a severity (info, warn or
+        crit) and one line of evidence that points at where it shows.
+
         An approver run closes as finished once the tool gateway has its verdict, and says
         nothing more here: the board takes no verdict and no reason.
 
@@ -2808,10 +2813,10 @@ def build_server(
                         f"`pr` is a PR in the work item's repo, {held.fields.get('repo')}"
                     )
             # The decision item a close names: an assess close names its items in a list of
-            # its own, checked above, and an incident or an approver close names none.
+            # its own, checked above, and an incident, a health or an approver close names none.
             decision_id = (
                 None
-                if isinstance(result, AssessResult | IncidentResult | ApproverResult)
+                if isinstance(result, AssessResult | IncidentResult | HealthResult | ApproverResult)
                 else result.decision
             )
             if decision_id is not None:
