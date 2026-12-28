@@ -1281,10 +1281,12 @@ never the gateway's port. On the MCP's port the path is 404.
 - **A routine alert is a chore, not a page** (homelab#4657). When the group's `commonLabels`
   hold `routine="true"`, the hook writes a `manual` item for the operator, whatever
   `FACTORY_BOARD_ALERT_STAGE` says: keyed `routine:<ref>`, never urgent, due at once, naming
-  the alert and the path in its `runbook` label (or the alert's rule, when the label is
-  missing or is no path of a `.md` file). No run is started on it, and it has no incident
+  the alert and the path in its `runbook` label, a `#section` included (or the alert's rule,
+  when the label is missing or is no path of a `.md` file). One item stands for the whole group,
+  and says that Alertmanager shows which alerts are in it. No run is started on it, and it has no incident
   room. A repeat while it is open does nothing. The hook holds the item, so the operator can't
-  mark it done: the resolve closes it as `superseded` with `{"cause": "alert-resolved"}`.
+  mark it done or defer it: the resolve closes it as `superseded` with `{"cause": "alert-resolved"}`.
+  They can reject it; no new item comes then until Alertmanager notifies again.
 - In the database, `items_insert_alertmanager_alert_only` holds `process:alertmanager` to
   inserting such an item: an `assess` or an `incident` item about an alert, under its own
   key, held by nobody, or a chore's `manual` item, held by the hook and not urgent

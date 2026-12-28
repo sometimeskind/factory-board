@@ -22,7 +22,7 @@ LABELS = {
     "alertname": "WidgetKeyExpiring",
     "severity": "warning",
     "routine": "true",
-    "runbook": "docs/widgets/runbook-widget-key.md",
+    "runbook": "docs/widgets/runbook-widget-key.md#renew",
 }
 
 
@@ -46,7 +46,7 @@ async def test_a_routine_group_writes_the_operator_one_chore_and_no_page(store: 
     assert not item.urgent
     assert item.not_before is None
     assert "WidgetKeyExpiring" in item.fields["summary"]
-    assert "docs/widgets/runbook-widget-key.md" in item.fields["command"]
+    assert "docs/widgets/runbook-widget-key.md#renew" in item.fields["command"]
 
 
 async def test_a_critical_chore_is_not_urgent_either(store: Store) -> None:
@@ -82,7 +82,9 @@ async def test_the_operator_can_not_mark_a_chore_done(store: Store) -> None:
     assert await open_items(store) == [item]
 
 
-@pytest.mark.parametrize("runbook", ["", "../etc/passwd", "docs/a.md\nrm -rf", "https://x.test/a"])
+@pytest.mark.parametrize(
+    "runbook", ["", "../etc/passwd", "docs/a.md\nrm -rf", "https://x.test/a", "docs/a.md#B c"]
+)
 async def test_a_runbook_that_is_no_path_is_left_out(store: Store, runbook: str) -> None:
     assert await tell(store, runbook=runbook) == "written"
     [item] = await open_items(store)

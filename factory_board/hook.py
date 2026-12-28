@@ -86,10 +86,10 @@ CALLER = Caller(Tier.PROCESS, ALERTMANAGER_IDENTITY)
 DUE_AFTER = timedelta(minutes=5)
 
 # The labels of a routine alert's rule (homelab#4657): the mark, and its runbook's path in the
-# homelab repo.
 ROUTINE_LABEL = "routine"
 RUNBOOK_LABEL = "runbook"
-_RUNBOOK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\.md")
+# homelab repo, with the section to follow when it names one.
+_RUNBOOK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\.md(#[a-z0-9][a-z0-9_-]{0,99})?")
 
 
 def urgent_for(group: AlertGroup) -> bool:
@@ -145,6 +145,9 @@ def chore_for(notification: Notification, group: AlertGroup) -> Manual:
         command = f"Follow {runbook} in the homelab repo."
     else:
         command = "Follow the description of the alert's rule in the homelab repo."
+    # One item per group, and a group may hold several (an alert per token, say). Their own
+    # labels stay out of the item, as a page's do.
+    command += " Alertmanager shows the alert's labels, which say what it is about."
     return Manual(
         summary=f"Routine: {name} is due. This item closes by itself when the alert clears.",
         command=command,
