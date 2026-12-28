@@ -117,7 +117,9 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   no ticket under a key `alert:<ref>:<n>` of the page it holds (a CHECK, and a restrictive
   insert policy for the second, `migrations/0030_incident_fold_and_run_writes.sql`). The
   board writes one such `decision` itself, about a page whose runs fail
-  ([Claims](#claims)). An item that does not hold wakes nothing
+  ([Claims](#claims)), and the report of a serious incident, a `session` under
+  `alert:<ref>:report:<item>`, a key no one else may write under
+  (`migrations/0052_incident_report.sql`, [The incident stage](#the-incident-stage)). An item that does not hold wakes nothing
   when it closes ([What the board does by itself](#what-the-board-does-by-itself)).
 - `closes_on` is written with the item and never changed (an INSERT grant for the agent and
   process tiers, no UPDATE grant): the fact on GitHub that shows the step of an item a person
@@ -1116,6 +1118,7 @@ run holds.
   | `outcome` | `resolved` (the cause is dealt with), `handed-off` (the operator takes it on) or `none` (the page needed nothing) |
   | `summary` | What was found and done, in a line |
   | `severity` | The severity the run set: `P0`, `P1`, `P2` or `P3` (homelab#3711's labels). Needed, so a close that leaves `kind` out fits this stage's result only |
+  | `data_at_risk` | Whether the incident put data at risk, `false` when it is left out. With it, or at `P0` or `P1`, the board writes the operator a report ([The incident stage](#the-incident-stage)) |
 
   A plan run's, for an issue's `plan` item ([The plan stage](#the-plan-stage)).
 
@@ -1421,8 +1424,26 @@ may, after diagnosis ([An incident's pause](#an-incidents-pause)).
   `<page>:<n>` (the incident's own key, a colon and a number from 1). The board refuses
   `holds` false without a ticket on any other item. It may write one urgent `work` item per
   issue ([A run's tools](#a-runs-tools)), which the fix-forward limit does not count. It
-  closes with the incident result: `resolved`, `handed-off` or `none`, a `summary` and the
-  `severity` it set.
+  closes with the incident result: `resolved`, `handed-off` or `none`, a `summary`, the
+  `severity` it set and whether data was at risk (`data_at_risk`).
+- **The report** tells the operator what was done and what is left after a serious page
+  (homelab#4664, chunk 1 of homelab#4630; `migrations/0052_incident_report.sql`). It is
+  information and needs no answer.
+  - **When.** A run closes its `incident` item with the severity `P0` or `P1`, or with
+    `data_at_risk` true, whatever the outcome. The board writes it in the close's transaction.
+    An item that closes without a run's close (folded into another incident, resolved before
+    any run, closed by the operator) has none, and neither has a claim that is released or
+    runs out.
+  - **What.** One urgent `session` item for the operator that does not hold the page, keyed
+    `<page>:report:<incident item>`. Its summary has the severity, the outcome and the run's
+    summary, cut to 500 characters. Its prompt names the incident item, whose timeline says
+    what was done, and the items the run wrote, which are what is left. The person in
+    `board.operator` holds it, as they do an item about an incident's pause.
+  - **In the page's room**, one post in the board's own text, without the run's summary
+    ([Matrix](#matrix)).
+  - **Why one, and at the close**: the operator's decision `8qv6mmcs`, answered on 2026-12-27.
+    The page's own post in the room stands as the start, so nothing more is sent when a run
+    begins.
 
 ### The plan stage
 
@@ -1719,7 +1740,8 @@ a delay and nothing else. With the Matrix settings unset the task is not started
   `factory_board_matrix_outbox_sent` and `factory_board_matrix_outbox_failed{reason}` (given up).
 - **To stop it**, unset the three settings. Nothing else reads the tables.
 
-**What is posted** (`migrations/0037_incident_room_posts.sql`), each queued in the transaction of
+**What is posted** (`migrations/0037_incident_room_posts.sql`, and `migrations/0052_incident_report.sql`
+for the report), each queued in the transaction of
 what it reports, and only while Matrix is configured: the store then sets `board.matrix` to `on`
 beside `board.actor`.
 
@@ -1730,18 +1752,22 @@ beside `board.actor`.
 | A folded firing | The group fires again, folded into an open incident | That incident's |
 | The resolve | The group resolves, however long ago its item closed; one for each time it fired | Where its last firing was posted |
 | A run's close | A claim on the page's item ends: closed, released or expired | The group's, if it has one |
+| The report | A run closes the page's `incident` item at `P0` or `P1`, or with data at risk ([The incident stage](#the-incident-stage)); after the post of that close | The group's, if it has one |
 
 - The hook queues the first four with `matrix_post(key, kind)`, which takes `process:alertmanager`
   only and reads the group from its item. A group that fires again after its item closed gets a
   new page in the room it has.
-- A trigger on `claims` queues the last, with the run's outcome (and an incident's severity) or
+- A trigger on `claims` queues a run's close, with the run's outcome (and an incident's severity) or
   the release's reason, and the items the run wrote, each with its kind and the issue or PR it is
   about.
+- The trigger that writes the report's item queues its post: the severity, whether data was at
+  risk, the outcome, the item's ID and the items the run wrote, each with its kind.
 - A post is the board's own text, and points at the evidence: the group's `alertname`,
   `namespace` and `severity`, IDs and those names. It never holds a run's summary, a note, an
   annotation or a reply.
 - A post that can't be queued is left out, with an error in the log (the hook) or a warning in
-  the database's (a run's close). It never costs a page its item, or a run its close.
+  the database's (a run's close, the report). It never costs a page its item, a run its close or
+  the operator the report's item.
 
 ## Development
 

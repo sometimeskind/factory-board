@@ -1,6 +1,6 @@
 """What the incident rooms are told (homelab#4063, migrations/0037_incident_room_posts.sql):
-a page, its later notifications, its resolve and each run's close, over a real store, the
-hook's own app and a Matrix double.
+a page, its later notifications, its resolve, each run's close and a serious incident's report,
+over a real store, the hook's own app and a Matrix double.
 
 Every alert, run, repo and text here is invented.
 """
@@ -40,7 +40,7 @@ from factory_board import metrics
 from factory_board.config import ServerSettings
 from factory_board.matrix import client_for
 from factory_board.rooms import RoomSender
-from factory_board.store import Caller, Pool, Resolution, Store, Tier, make_pool
+from factory_board.store import Caller, Item, Pool, Resolution, Store, Tier, make_pool
 
 NAME = "WidgetPressHot (widgets)"
 
@@ -241,6 +241,84 @@ async def test_a_run_that_ends_without_a_close_is_posted(
         f"Run 20260101-incident-03 ended: the item was closed as rejected. Item {item.id}."
     )
     assert [kind for _, _, kind in queued(conn)] == ["page", "run", "run", "run"]
+
+
+# ---- the report of a serious incident (homelab#4664, migrations/0052_incident_report.sql) ----
+
+
+async def reports(store: Store) -> list[Item]:
+    """The operator's open `session` items: only the board writes one here."""
+    listed = await store.list_open(OPERATOR, assignee="operator", include_deferred=True)
+    return [item for item in listed if item.kind == "session"]
+
+
+async def test_a_serious_close_posts_one_report_that_quotes_nothing(
+    store: Store, conn: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    item = await held_page(store, conn)
+    run = as_run(item.id, INCIDENT_RUN, "incident")
+    work = await call_as(
+        store, run, "write_work_item", issue=TICKET, repo=REPO, files=FILES, evidence=[]
+    )
+    serious = {"severity": "P1", "data_at_risk": True, "outcome": "handed-off"}
+    result = INCIDENT_CLOSE | serious | {"summary": "A private line."}
+    await call_as(store, run, "close_my_item", result=result)
+    [report] = await reports(store)
+    assert "A private line." in report.fields["summary"]
+    # In the order of what happened: the run's close, then the report of it.
+    assert queued(conn) == [(KEY, KEY, "page"), (KEY, KEY, "run"), (KEY, KEY, "report")]
+    await sender.send_due()
+    assert matrix.only().messages[2] == (
+        f"Incident report: P1, data at risk, closed as handed-off. Item {report.id}.\n"
+        f"The run wrote item {work['item']['id']} (work)."
+    )
+    assert "private" not in json.dumps(matrix.only().messages)
+
+
+async def test_a_report_of_a_run_that_wrote_no_item_is_one_line(
+    store: Store, conn: psycopg.Connection
+) -> None:
+    item = await held_page(store, conn)
+    result = INCIDENT_CLOSE | {"severity": "P0"}
+    await call_as(store, as_run(item.id, INCIDENT_RUN, "incident"), "close_my_item", result=result)
+    [report] = await reports(store)
+    assert last(conn) == f"Incident report: P0, closed as resolved. Item {report.id}."
+
+
+async def test_a_second_resolve_after_a_report_posts_nothing(
+    store: Store, conn: psycopg.Connection
+) -> None:
+    item = await held_page(store, conn)
+    assert await notify(store, "resolved") == "held"
+    result = INCIDENT_CLOSE | {"severity": "P1"}
+    await call_as(store, as_run(item.id, INCIDENT_RUN, "incident"), "close_my_item", result=result)
+    # The report is no notification of the group's: it is resolved still.
+    assert await notify(store, "resolved") == "repeat"
+    assert [kind for _, _, kind in queued(conn)] == ["page", "resolved", "run", "report"]
+
+
+async def test_a_report_that_can_t_be_posted_is_written_all_the_same(
+    store: Store, conn: psycopg.Connection
+) -> None:
+    item = await held_page(store, conn)
+    conn.execute("ALTER TABLE matrix_outbox RENAME TO away")
+    result = INCIDENT_CLOSE | {"severity": "P1"}
+    await call_as(store, as_run(item.id, INCIDENT_RUN, "incident"), "close_my_item", result=result)
+    assert (await store.get_item(RECONCILER, item.id)).resolution is Resolution.DONE
+    assert len(await reports(store)) == 1
+
+
+@pytest.mark.parametrize("configured_later", [False, True])
+async def test_without_matrix_or_a_room_the_report_is_written_and_not_posted(
+    unset: Store, store: Store, conn: psycopg.Connection, configured_later: bool
+) -> None:
+    item = await held_page(unset, conn)
+    closing = store if configured_later else unset
+    result = INCIDENT_CLOSE | {"severity": "P1"}
+    run = as_run(item.id, INCIDENT_RUN, "incident")
+    await call_as(closing, run, "close_my_item", result=result)
+    assert len(await reports(closing)) == 1
+    assert queued(conn) == []
 
 
 # ---- folds ----

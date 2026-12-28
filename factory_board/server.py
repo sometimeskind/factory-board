@@ -214,7 +214,10 @@ of writing an item while it is open. The run writes a decision or a session item
 operator; one that does not hold the page says holds=false, with no ticket, under the key
 `<page>:<n>`. It may write one urgent work item per issue with write_work_item, naming the
 issue; the fix-forward limit does not count it. It closes as resolved, handed-off or none
-with the severity it set (P0 to P3). A page by itself never pauses the factory. An incident run
+with the severity it set (P0 to P3) and whether data was at risk (data_at_risk). At P0 or P1, or
+with data at risk, the board then writes the operator an urgent session item that reports the
+close: what was done and which items are left. It is information and needs no answer.
+A page by itself never pauses the factory. An incident run
 may, with pause_for_incident, once its diagnosis blames a factory merge, which it names. An
 urgent page does not wait on the operator: when its runs fail twice in
 a row it is tried again after a back-off, and the board writes one decision that says so, which
@@ -2769,11 +2772,14 @@ def build_server(
         one short `note` for the stage's next runs.
 
         An incident run closes as resolved, handed-off (the operator takes it on) or none
-        (the page needed nothing), with a one-line summary and the severity it set (P0 to
-        P3). The close pauses nothing and lifts no pause: a page by itself never pauses the
-        factory, and an incident run may after diagnosis (pause_for_incident). While that
-        pause stands, resolved is one of the checks the reconciler lifts it on, and any other
-        outcome leaves it to the operator, who is told.
+        (the page needed nothing), with a one-line summary, the severity it set (P0 to P3)
+        and data_at_risk, true when the incident put data at risk. At P0 or P1, or with
+        data_at_risk, the board itself writes the operator an urgent item that reports the
+        close, with the summary and the items the run wrote. The close pauses nothing and
+        lifts no pause: a page by itself never pauses the factory, and an incident run may
+        after diagnosis (pause_for_incident). While that pause stands, resolved is one of the
+        checks the reconciler lifts it on, and any other outcome leaves it to the operator,
+        who is told.
 
         A plan run closes as planned, which wakes assess on the issue with the reason
         planned, or as operator with the decision item it wrote (create_item).

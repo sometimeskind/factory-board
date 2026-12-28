@@ -24,9 +24,26 @@ def count(conn: psycopg.Connection) -> int:
     return row[0]
 
 
+REPORT = "alert:0123456789abcdef:report:abcdefgh"
+
+
+def report_row(**overrides: Any) -> dict[str, Any]:
+    """A serious incident's report, as the board writes it."""
+    return {
+        "subject_repo": None,
+        "subject_type": "finding",
+        "subject_ref": REPORT,
+        "key": REPORT,
+        "kind": "session",
+        "holds": False,
+        "created_by": "process:board",
+    } | overrides
+
+
 def test_a_valid_row_is_accepted(owner: psycopg.Connection) -> None:
     insert_row(owner)
-    assert count(owner) == 1
+    insert_row(owner, id="bcdefghj", **report_row())
+    assert count(owner) == 2
 
 
 @pytest.mark.parametrize(
@@ -114,6 +131,16 @@ def test_a_valid_row_is_accepted(owner: psycopg.Connection) -> None:
                 "key": "finding:widget-press-hot",
             },
             "items_holds_false_on_operator_issue",
+        ),
+        # A serious incident's report is a session item under the page's key and the incident
+        # item's ID, and only the board writes one (homelab#4664).
+        (report_row(kind="decision"), "items_holds_false_on_operator_issue"),
+        (report_row(key=f"{REPORT}2"), "items_holds_false_on_operator_issue"),
+        (report_row(subject_ref="another"), "items_holds_false_on_operator_issue"),
+        (report_row(created_by="run:20260101-incident-01"), "items_report_key_is_the_board_s"),
+        (
+            report_row(created_by="run:20260101-incident-01", holds=True),
+            "items_report_key_is_the_board_s",
         ),
     ],
 )

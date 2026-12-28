@@ -289,7 +289,8 @@ def test_an_incident_close_has_an_outcome_a_summary_and_a_severity(
     parsed = kinds.STAGE_RESULTS["incident"].model_validate(close)
     assert isinstance(parsed, IncidentResult)
     assert (parsed.outcome, parsed.severity) == (outcome, severity)
-    assert (parsed.wanted, parsed.friction) == ((), ())
+    assert (parsed.data_at_risk, parsed.wanted, parsed.friction) == (False, (), ())
+    assert IncidentResult.model_validate(close | {"data_at_risk": True}).data_at_risk is True
     # A close that leaves `kind` out fits the incident result and no other stage's.
     bare = {key: value for key, value in close.items() if key != "kind"}
     fits = [stage for stage, model in kinds.STAGE_RESULTS.items() if _fits(model, bare)]
@@ -315,6 +316,7 @@ def _fits(model: type[kinds.StageResult], data: dict[str, object]) -> bool:
         INCIDENT_CLOSE | {"summary": "two\nlines"},
         INCIDENT_CLOSE | {"summary": "x" * 501},
         INCIDENT_CLOSE | {"pause": True},
+        INCIDENT_CLOSE | {"data_at_risk": "the press's logbook"},
         INCIDENT_CLOSE | {"kind": "work"},
     ],
 )
@@ -351,6 +353,8 @@ def test_an_incident_run_s_item_that_does_not_hold_the_page_is_keyed_by_it(
         (f"{PAGE}:01", PAGE, "decision"),
         (f"{PAGE}:1000000", PAGE, "decision"),
         (f"{PAGE}:operator", PAGE, "decision"),
+        # The board's report of a serious incident, which no run writes (homelab#4664).
+        (f"{PAGE}:report:abcdefgh", PAGE, "session"),
         (PAGE, PAGE, "decision"),
         ("alert:fedcba9876543210:1", PAGE, "decision"),
         (f"{PAGE}:1", None, "decision"),

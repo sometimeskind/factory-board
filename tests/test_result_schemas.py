@@ -2,7 +2,8 @@
 
 tests/results/ holds the factory's committed copies, which its `factory/results/refresh.py`
 wrote from factory-board 57a5214 (sometimeskind/factory#33). The models they were built from
-have not changed since, so the board's own must match them field for field: the factory then
+have changed since in one field, an incident close's `data_at_risk` (homelab#4664), which is
+added to the copy here. So the board's own must match them field for field: the factory then
 checks a run's result against the running board instead of a copy.
 """
 

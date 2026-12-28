@@ -2001,6 +2001,10 @@ class IncidentResult(_Model):
     # The severity the run set, one of homelab#3711's labels. Needed: the other stages'
     # results have none, so a close that leaves `kind` out still fits one model only.
     severity: Severity
+    # Whether the incident put data at risk, whatever its severity. With it, or at P0 or P1, the
+    # board writes the operator a report of the close (homelab#4664,
+    # migrations/0052_incident_report.sql).
+    data_at_risk: bool = False
     # What the run did not have and would have used.
     wanted: Wanted
     # What in the code or the tooling cost the run.
@@ -2143,7 +2147,9 @@ RUN_CREATES: dict[str, frozenset[str]] = {
 WORK_WRITERS: frozenset[str] = frozenset({StageKind.ASSESS.value, StageKind.INCIDENT.value})
 
 # How an incident run keys its decision or session item that does not hold the page
-# (holds=false, no ticket): the page's key, `alert:<ref>`, and `:<n>`.
+# (holds=false, no ticket): the page's key, `alert:<ref>`, and `:<n>`. The report of a serious
+# incident is keyed `alert:<ref>:report:<item>`, and only the board writes one
+# (migrations/0052_incident_report.sql).
 INCIDENT_ITEM_KEY = re.compile(r"^(alert:[0-9a-f]{16}):[1-9][0-9]{0,5}$")
 
 
