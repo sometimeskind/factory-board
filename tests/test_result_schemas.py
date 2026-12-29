@@ -135,11 +135,13 @@ def test_every_stage_with_a_close_creates_or_releases_has_a_schema() -> None:
         "health",
         "incident",
         "plan",
+        "postmortem",
         "review",
         "work",
     }
-    # An approver's run and a health run write no item (homelab#4538, homelab#4661).
-    assert set(RESULT_STAGES) - set(RUN_CREATES) == {"approver", "health"}
+    # An approver's run, a health run and a postmortem run write no item (homelab#4538,
+    # homelab#4661, homelab#4700).
+    assert set(RESULT_STAGES) - set(RUN_CREATES) == {"approver", "health", "postmortem"}
     for stage in RESULT_STAGES:
         built = result_schema(stage, SHA_A)
         assert built["stage"] == stage
@@ -170,6 +172,18 @@ def test_health_s_close_has_its_findings_and_its_run_creates_and_releases_nothin
     assert set(finding["required"]) == {"key", "severity", "evidence"}
     assert close["$defs"]["FindingSeverity"]["enum"] == ["info", "warn", "crit"]
     assert finding["properties"]["evidence"]["maxLength"] == 500
+
+
+def test_a_postmortem_s_close_needs_its_issue_and_its_run_creates_and_releases_nothing() -> None:
+    # homelab#4700.
+    built = result_schema("postmortem", None)
+    assert (built["creates"], built["releases"], built["work"]) == ({}, {}, None)
+    close = built["close"]
+    assert set(close["properties"]) == {"kind", "summary", "issue", "wanted", "friction"}
+    assert set(close["required"]) == {"summary", "issue"}
+    assert close["additionalProperties"] is False
+    assert close["properties"]["issue"] == {"$ref": "#/$defs/Ticket"}
+    assert set(close["$defs"]["Ticket"]["required"]) == {"repo", "number"}
 
 
 @pytest.mark.parametrize("stage", ["retro", "digest", "nope", ""])

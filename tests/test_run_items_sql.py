@@ -74,11 +74,14 @@ def test_a_run_inserts_no_stage_item(
 
 
 @pytest.mark.parametrize("caller", [SESSION, RECONCILER], ids=lambda c: c.identity)
-@pytest.mark.parametrize("stage_name", [stage for stage in STAGE_KINDS if stage != "approver"])
+@pytest.mark.parametrize(
+    "stage_name", [stage for stage in STAGE_KINDS if stage not in ("approver", "postmortem")]
+)
 def test_a_session_and_the_reconciler_still_insert_one(
     app_url: str, owner: psycopg.Connection, caller: Caller, stage_name: str
 ) -> None:
-    """Every stage's but an approver's, which the gateway alone opens (0044)."""
+    """Every stage's but an approver's, which the gateway alone opens (0044), and a
+    postmortem's, which the board alone writes (0053)."""
     insert_stage_as(app_url, caller, stage_name)
     assert kinds(owner) == [(stage_name, caller.identity)]
 

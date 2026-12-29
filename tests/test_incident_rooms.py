@@ -1,6 +1,6 @@
 """What the incident rooms are told (homelab#4063, migrations/0037_incident_room_posts.sql):
-a page, its later notifications, its resolve, each run's close and a serious incident's report,
-over a real store, the hook's own app and a Matrix double.
+a page, its later notifications, its resolve, each run's close, a serious incident's report and
+the issue its postmortem filed, over a real store, the hook's own app and a Matrix double.
 
 Every alert, run, repo and text here is invented.
 """
@@ -34,7 +34,9 @@ from test_hook import (
     claim,
     notify,
 )
-from test_incident_fold import BELT, BELT_GROUP, FILES, TICKET, fold, held_page, page
+from test_incident_fold import BELT, BELT_GROUP, FILES, OTHER_RUN, TICKET, fold, held_page, page
+from test_incident_postmortem import CLOSE as POSTMORTEM_CLOSE
+from test_incident_postmortem import close_incident, looks_back
 
 from factory_board import metrics
 from factory_board.config import ServerSettings
@@ -319,6 +321,86 @@ async def test_without_matrix_or_a_room_the_report_is_written_and_not_posted(
     await call_as(closing, run, "close_my_item", result=result)
     assert len(await reports(closing)) == 1
     assert queued(conn) == []
+
+
+# ---- the postmortem's issue (homelab#4700, migrations/0053_incident_postmortem.sql) ----
+
+
+async def test_a_postmortem_s_close_posts_the_link_of_its_issue_and_quotes_nothing(
+    store: Store, conn: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    item = await held_page(store, conn)
+    await close_incident(store, item)
+    # The item by itself is not posted.
+    assert [kind for _, _, kind in queued(conn)] == ["page", "run"]
+    result = POSTMORTEM_CLOSE | {"summary": "A private line."}
+    await call_as(store, await looks_back(store), "close_my_item", result=result)
+    assert queued(conn) == [(KEY, KEY, "page"), (KEY, KEY, "run"), (KEY, KEY, "postmortem")]
+    await sender.send_due()
+    assert matrix.only().messages[2:] == [
+        f"Postmortem of item {item.id}: https://github.com/{REPO}/issues/303"
+    ]
+
+
+@pytest.mark.parametrize("configured_later", [False, True])
+async def test_without_matrix_or_a_room_the_postmortem_s_close_opens_none(
+    unset: Store, store: Store, conn: psycopg.Connection, configured_later: bool
+) -> None:
+    await close_incident(unset, await held_page(unset, conn))
+    closing = store if configured_later else unset
+    run = await looks_back(closing)
+    closed = await call_as(closing, run, "close_my_item", result=POSTMORTEM_CLOSE)
+    assert closed["status"] == "closed"
+    assert queued(conn) == []
+    assert conn.execute("SELECT key FROM matrix_rooms").fetchall() == [("space:incidents",)]
+
+
+async def test_a_postmortem_s_post_that_fails_costs_neither_the_close_nor_the_result(
+    store: Store, conn: psycopg.Connection
+) -> None:
+    await close_incident(store, await held_page(store, conn))
+    run = await looks_back(store)
+    conn.execute("ALTER TABLE matrix_outbox RENAME TO away")
+    closed = await call_as(store, run, "close_my_item", result=POSTMORTEM_CLOSE)
+    assert (closed["item"]["open"], closed["item"]["resolution"]) == (False, "done")
+    assert closed["item"]["result"]["issue"] == POSTMORTEM_CLOSE["issue"]
+
+
+async def test_a_postmortem_the_operator_closes_is_not_posted(
+    store: Store, conn: psycopg.Connection
+) -> None:
+    await close_incident(store, await held_page(store, conn))
+    [item] = await alert_items(store, "postmortem")
+    await store.close_item(OPERATOR, item.id, Resolution.REJECTED, POSTMORTEM_CLOSE)
+    assert [kind for _, _, kind in queued(conn)] == ["page", "run"]
+
+
+async def test_a_resolve_after_the_postmortem_s_post_goes_where_it_went_before(
+    store: Store, conn: psycopg.Connection
+) -> None:
+    await close_incident(store, await held_page(store, conn))
+    # The page fires again, is folded into the belt's incident, and fires once more there.
+    belt = await page(store, BELT_GROUP)
+    await claim(store, conn, belt.id, OTHER_RUN)
+    assert await notify(store, stage="incident") == "written"
+    await fold(store, belt.id, KEY, run=OTHER_RUN)
+    assert await notify(store, stage="incident") == "folded"
+    await call_as(store, await looks_back(store), "close_my_item", result=POSTMORTEM_CLOSE)
+    assert queued(conn)[-2:] == [(BELT, KEY, "folded"), (KEY, KEY, "postmortem")]
+
+    assert await notify(store, "resolved", stage="incident") == "repeat"
+    assert queued(conn)[-1] == (BELT, KEY, "resolved")
+
+
+async def test_a_second_resolve_after_a_postmortem_s_post_posts_nothing(
+    store: Store, conn: psycopg.Connection
+) -> None:
+    item = await held_page(store, conn)
+    assert await notify(store, "resolved") == "held"
+    await close_incident(store, item)
+    await call_as(store, await looks_back(store), "close_my_item", result=POSTMORTEM_CLOSE)
+    assert await notify(store, "resolved") == "repeat"
+    assert [kind for _, _, kind in queued(conn)] == ["page", "resolved", "run", "postmortem"]
 
 
 # ---- folds ----

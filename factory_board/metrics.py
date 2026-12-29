@@ -79,6 +79,7 @@ QUEUE_STAGES = (
     "plan",
     "work",
     "retro",
+    "postmortem",
 )
 CLAIMABLE_ITEMS = Gauge(
     "factory_board_claimable_items",

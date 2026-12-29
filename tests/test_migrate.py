@@ -252,6 +252,7 @@ def test_0014_applies_on_a_database_at_0013(
         "0050_routine_items",
         "0051_incident_pause_lift",
         "0052_incident_report",
+        "0053_incident_postmortem",
     ]
     with as_tier(app_url, DISPATCHER) as tier:
         tier.execute(

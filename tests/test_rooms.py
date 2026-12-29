@@ -385,7 +385,7 @@ async def test_a_new_page_invites_the_operator_who_left_to_the_same_room(
     assert (room.operator, room.invites) == ("join", 2)
 
 
-@pytest.mark.parametrize("kind", ["repeat", "folded", "resolved", "run", "report"])
+@pytest.mark.parametrize("kind", ["repeat", "folded", "resolved", "run", "report", "postmortem"])
 async def test_no_other_post_invites_the_operator_who_left(
     owner: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix, kind: str
 ) -> None:

@@ -19,7 +19,7 @@ page](#the-overview-page), homelab#3090).
 An item is one row of `items` (`migrations/0001_items.sql`):
 
 - **Who and what.** `assignee` is `operator`, a stage (`assess`, `work`, `review`,
-  `deploy-check`, `retro`, `health`, `digest`, `incident`, `plan`, `approver`) or `merge`. The subject is an `issue` or a `pr`
+  `deploy-check`, `retro`, `health`, `digest`, `incident`, `plan`, `approver`, `postmortem`) or `merge`. The subject is an `issue` or a `pr`
   (a repo and a number), or an `alert` or a `finding` (a repo optional), or nothing for an item
   that has only a `key`. `kind` fixes the typed `fields`, checked by one model per kind
   (`kinds.py`).
@@ -163,6 +163,9 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   own run's, the operator's included. Two `SECURITY DEFINER` functions, for `process:gateway`
   alone, open one (`open_approver`) and withdraw one (`withdraw_approver`)
   ([The approver stage](#the-approver-stage)).
+- A `postmortem` item (`migrations/0053_incident_postmortem.sql`) is the board's own: a trigger
+  writes it, and a CHECK keeps its key, `postmortem:<incident item>`, to `process:board` on an
+  item of any kind ([The postmortem stage](#the-postmortem-stage)).
 - What an incident's run asked for and did not write itself
   (`migrations/0049_incident_pause_claims.sql`) has a table of its own, `incident_asks`: an item
   and the `incident` item it was asked for. The process tier reads it and no tier writes it. Two
@@ -369,7 +372,7 @@ held a stream open.
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `report_issues`, `heartbeat`, `pause`, `lift_incident_pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `result_schemas`, `get_item`, `list_pipeline_items`, `list_assessments` |
-| Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `pause_for_incident`, `write_work_item`; a plan run also `my_issue_items` |
+| Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `pause_for_incident`, `write_work_item`; a plan run also `my_issue_items`; a postmortem run also `get_item`, for the incident item its own item names |
 | Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)), `whose_token` ([A run's gateway token](#a-runs-gateway-token)), `record_refusal` ([What the gateway refused](#what-the-gateway-refused)), `record_grant`, `list_revokes` ([What the gateway granted](#what-the-gateway-granted)), `open_approver`, `withdraw_approver` ([The approver stage](#the-approver-stage)), `factory_history` ([The factory's history](#the-factorys-history)) |
 
 The operator and a session also have `list_pipeline_items` and `list_assessments`: the
@@ -955,7 +958,7 @@ check the caller; no tier may write the claim columns or the counters.
   item of a stage that nobody holds, whose `not_before` has come and that waits on no open
   item, without `merge` items. The order is the `claimable` view's rank (1 anything urgent,
   which every `approver` item is, and any `incident` item, then `health`, `digest`, `review`, `deploy-check`, `assess`,
-  `plan`, `work`, `retro`), then the
+  `plan`, `work`, `retro`, `postmortem`), then the
   oldest. `last_claims` are the two claims made last, for the dispatcher's alternation rule.
   `running` are the claims that have not ended, oldest first, each with its seat and the
   seat's type.
@@ -1035,7 +1038,9 @@ check the caller; no tier may write the claim columns or the counters.
 A stage's run has four tools, and none takes an item's ID: the token says which item the
 run holds.
 
-- `my_item` reads that item, as `get_item` shows it. A run reads no other item.
+- `my_item` reads that item, as `get_item` shows it. A run reads no other item by its ID,
+  with one exception: a `postmortem` run reads the `incident` item that its own item names, with
+  `get_item` ([The postmortem stage](#the-postmortem-stage)).
 - `add_timeline_entry(text, kind)`, an `incident` run's only, adds a `note`, an `action` or
   a `severity` to the timeline of the item it holds, `fold_page(group_key_ref)` folds
   another page into it ([The incident stage](#the-incident-stage)), and
@@ -1058,7 +1063,7 @@ run holds.
 - `close_my_item` closes it as done, with the stage's result fields as the item's `result`.
   It is the run's last act. The fields are a model per stage (`STAGE_RESULTS` in
   `factory_board/kinds.py`); a stage without one can't close yet. `deploy-check`,
-  `review`, `assess`, `work`, `incident`, `plan`, `health` and `approver` have one. A deploy-check's:
+  `review`, `assess`, `work`, `incident`, `plan`, `health`, `approver` and `postmortem` have one. A deploy-check's:
 
   | Field | Holds |
   |---|---|
@@ -1143,6 +1148,14 @@ run holds.
   |---|---|
   | `outcome` | `finished`, always: the run gave its verdict to the tool gateway |
 
+  A postmortem run's, for the `postmortem` item of an incident ([The postmortem
+  stage](#the-postmortem-stage)).
+
+  | Field | Holds |
+  |---|---|
+  | `summary` | What the run found, in a line |
+  | `issue` | The issue the run filed: its `repo` and `number`. Needed, so a close that leaves `kind` out fits this stage's result only. The board posts its link in the incident's room |
+
 - `release_my_item` gives the item back with a reason the stage may give (`RUN_RELEASES`).
   A `deploy-check` whose change is not live yet releases with `not-live` and a `not_before`,
   at most a day ahead. The other reasons are the dispatcher's. A release ends the run too.
@@ -1153,7 +1166,7 @@ run holds.
   would run, and proposes a step for the operator's hands inside a `decision`. A `work`
   run writes a `decision`, for a fork, under the same rule, and an `incident` run a
   `decision` or a `session`, since it reads log lines and alert state. A `plan` run writes
-  a `decision`, for a choice the plan needs. An `approver` or a `health` run writes none. The item
+  a `decision`, for a choice the plan needs. An `approver`, a `health` or a `postmortem` run writes none. The item
   is the run's (`created_by`, `created_run`) and the operator holds it. It is urgent
   exactly when the item the run holds is urgent (homelab#3556), read from that item at the
   write, so a bump during the run counts; an open item returned in place of a new one keeps
@@ -1444,6 +1457,32 @@ may, after diagnosis ([An incident's pause](#an-incidents-pause)).
   - **Why one, and at the close**: the operator's decision `8qv6mmcs`, answered on 2026-12-27.
     The page's own post in the room stands as the start, so nothing more is sent when a run
     begins.
+- **The postmortem.** The same close, whatever its outcome and severity, writes one `postmortem`
+  item, for a run that looks back at the incident ([The postmortem
+  stage](#the-postmortem-stage)).
+
+### The postmortem stage
+
+When a run has closed an incident, another run looks back at it and files an issue on GitHub
+(homelab#4569). This is the board's half (homelab#4700, chunk 2 of homelab#4569;
+`migrations/0053_incident_postmortem.sql`). The stage itself comes with a later chunk: until then
+the items wait in the queue, unclaimed, and nothing on the board takes that for a fault.
+
+- **When.** A run closes its `incident` item, whatever the outcome. The board writes the item in
+  the close's transaction, one per incident, ever. An item that closes without a run's close
+  (folded into another incident, resolved before any run, closed by the operator) gets none, and
+  neither does a claim that is released or runs out. An item that can't be written is a warning
+  in the database's log, and the run's close stands.
+- **The item** has no subject. Its key is `postmortem:<incident item>` and its fields are
+  `{"kind": "postmortem", "incident": <the incident item's ID>}` and no more (a CHECK). It is
+  held by nobody, due now, not urgent whatever the page was, and last in the queue. The board
+  alone writes one, and alone writes an item under such a key.
+- **A run** on it reads the incident item with `get_item`: its timeline, its result, and on each
+  claim what the tool gateway granted that run (`grants`) and refused it (`wanted`). It reads no
+  other item so, writes no item and can't release its own. It closes with a `summary` and the
+  `issue` it filed ([A run's tools](#a-runs-tools)).
+- **In the incident's room** that close posts the issue's link, which the board builds from the
+  issue's repository and number ([Matrix](#matrix)).
 
 ### The plan stage
 
@@ -1740,8 +1779,8 @@ a delay and nothing else. With the Matrix settings unset the task is not started
   `factory_board_matrix_outbox_sent` and `factory_board_matrix_outbox_failed{reason}` (given up).
 - **To stop it**, unset the three settings. Nothing else reads the tables.
 
-**What is posted** (`migrations/0037_incident_room_posts.sql`, and `migrations/0052_incident_report.sql`
-for the report), each queued in the transaction of
+**What is posted** (`migrations/0037_incident_room_posts.sql`, `migrations/0052_incident_report.sql`
+for the report and `migrations/0053_incident_postmortem.sql` for the postmortem's issue), each queued in the transaction of
 what it reports, and only while Matrix is configured: the store then sets `board.matrix` to `on`
 beside `board.actor`.
 
@@ -1753,6 +1792,7 @@ beside `board.actor`.
 | The resolve | The group resolves, however long ago its item closed; one for each time it fired | Where its last firing was posted |
 | A run's close | A claim on the page's item ends: closed, released or expired | The group's, if it has one |
 | The report | A run closes the page's `incident` item at `P0` or `P1`, or with data at risk ([The incident stage](#the-incident-stage)); after the post of that close | The group's, if it has one |
+| The postmortem's issue | A run closes the `postmortem` item of the page's incident ([The postmortem stage](#the-postmortem-stage)) | The group's, if it has one |
 
 - The hook queues the first four with `matrix_post(key, kind)`, which takes `process:alertmanager`
   only and reads the group from its item. A group that fires again after its item closed gets a
@@ -1762,12 +1802,15 @@ beside `board.actor`.
   about.
 - The trigger that writes the report's item queues its post: the severity, whether data was at
   risk, the outcome, the item's ID and the items the run wrote, each with its kind.
+- A trigger on the close of a `postmortem` item queues its post: the incident item's ID and the
+  link of the issue. Like a run's close and the report, it is no notification of the group's, so
+  a later resolve goes where it would have gone without it.
 - A post is the board's own text, and points at the evidence: the group's `alertname`,
   `namespace` and `severity`, IDs and those names. It never holds a run's summary, a note, an
   annotation or a reply.
 - A post that can't be queued is left out, with an error in the log (the hook) or a warning in
-  the database's (a run's close, the report). It never costs a page its item, a run its close or
-  the operator the report's item.
+  the database's (a run's close, the report, the postmortem's issue). It never costs a page its
+  item, a run its close or its result, or the operator the report's item.
 
 ## Development
 

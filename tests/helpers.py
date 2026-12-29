@@ -278,6 +278,17 @@ RUN_SEATS = {
         "monrovia",
         "male",
     ],
+    "postmortem": [
+        "yaounde",
+        "libreville",
+        "bamako",
+        "niamey",
+        "ouagadougou",
+        "conakry",
+        "freetown",
+        "banjul",
+        "bissau",
+    ],
 }
 
 # The seats free_seat hands out: none is a run's, so the two never meet.

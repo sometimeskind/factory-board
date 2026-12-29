@@ -16,7 +16,7 @@ def test_every_stage_s_result_but_an_approver_s_takes_the_list_and_none_needs_it
     # An approver's close has no text of the run's own (homelab#4538).
     assert "wanted" not in STAGE_RESULTS["approver"].model_fields
     models = {stage: model for stage, model in STAGE_RESULTS.items() if stage != "approver"}
-    assert len(models) == 7
+    assert len(models) == 8
     for stage, model in models.items():
         field = model.model_fields["wanted"]
         assert not field.is_required() and field.default == (), stage
