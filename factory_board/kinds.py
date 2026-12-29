@@ -73,6 +73,9 @@ class StageKind(StrEnum):
     # (homelab#4538, chunk 1 of homelab#4532). The gateway opens it; the verdict goes to the
     # gateway and never to the board.
     APPROVER = "approver"
+    # A look back at an incident a run closed, which files an issue (homelab#4700, chunk 2 of
+    # homelab#4569). The board writes it at that close.
+    POSTMORTEM = "postmortem"
 
 
 # The stages an alert-born item may go to: the hook writes the one the board's setting names
@@ -1392,6 +1395,17 @@ class Approver(_Model):
     request: RequestId
 
 
+class Postmortem(_Model):
+    """A closed incident's `postmortem` item (homelab#4700): its fields name the `incident`
+    item by ID and nothing else. The board writes it when a run closes that item
+    (migrations/0053_incident_postmortem.sql), about no subject, under the key
+    `postmortem:<incident>`, once per incident and never urgent. Its run reads the incident
+    item with get_item. It is no member of StageItem: the reconciler writes none."""
+
+    kind: Literal["postmortem"] = "postmortem"
+    incident: ItemRef
+
+
 class _DailyItem(_Model):
     """An item the reconciler writes once a day (homelab#3975): the board has no clock. It is
     about no issue and no PR: its key names the day, `<kind>:<YYYY-MM-DD>`, and is all a run
@@ -2109,6 +2123,23 @@ class ApproverResult(_Model):
     outcome: Literal["finished"]
 
 
+class PostmortemResult(_Model):
+    """A postmortem run's close (homelab#4700): the issue it filed. The board posts the issue's
+    link in the incident's room, built from `issue` alone
+    (migrations/0053_incident_postmortem.sql)."""
+
+    kind: Literal["postmortem"] = "postmortem"
+    # What the run found, in a line.
+    summary: Prose
+    # The issue the run filed. Needed: the other stages' results have none, so a close that
+    # leaves `kind` out still fits one model only.
+    issue: Ticket
+    # What the run did not have and would have used.
+    wanted: Wanted
+    # What in the code or the tooling cost the run.
+    friction: Frictions
+
+
 # Not discriminated by `kind`: a run's close may leave `kind` out. Each model forbids a
 # field it does not know and needs one the others lack, so one fits at most. close_my_item
 # then holds the result to the run's own stage.
@@ -2121,6 +2152,7 @@ StageResult = (
     | PlanResult
     | HealthResult
     | ApproverResult
+    | PostmortemResult
 )
 
 # A stage's result model. A stage that is not here has no run's close yet.
@@ -2133,11 +2165,13 @@ STAGE_RESULTS: dict[str, type[StageResult]] = {
     StageKind.PLAN.value: PlanResult,
     StageKind.HEALTH.value: HealthResult,
     StageKind.APPROVER.value: ApproverResult,
+    StageKind.POSTMORTEM.value: PostmortemResult,
 }
 
 # The operator kinds a stage's run may write. A stage that is not here writes none: an
-# approver run among them, whose item could carry its verdict (homelab#4538), and a health
-# run, whose findings are in its close alone (homelab#4661). An
+# approver run among them, whose item could carry its verdict (homelab#4538), a health
+# run, whose findings are in its close alone (homelab#4661), and a postmortem run, which
+# files an issue on GitHub (homelab#4569). An
 # assess run reads issue text, which is not all its author's (comments, quoted logs), so it
 # writes no item whose command the operator would run: a step for the operator's hands is
 # proposed inside a `decision` item (the operator's answer to item d4q67aga, 2026-11-28).

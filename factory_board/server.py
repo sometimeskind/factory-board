@@ -70,6 +70,7 @@ from factory_board.kinds import (
     Number,
     OperatorItem,
     OperatorKind,
+    PostmortemResult,
     PrApprove,
     PrMerge,
     Prose,
@@ -222,6 +223,12 @@ may, with pause_for_incident, once its diagnosis blames a factory merge, which i
 urgent page does not wait on the operator: when its runs fail twice in
 a row it is tried again after a back-off, and the board writes one decision that says so, which
 needs no answer; any answer but its first option stops the page.
+
+When a run closes its incident item, whatever the outcome, the board writes one postmortem item
+that names it (`incident`), never urgent. A postmortem run reads that incident item with get_item,
+and no other item but its own (my_item). It files an issue on GitHub, writes no item, and closes
+with the issue's repo and number: the board then posts the issue's link in the incident's Matrix
+room, if it has one.
 
 An approver run decides one request pending at the tool gateway, which its item names by ID. It
 gives its verdict to the gateway and never to the board: it writes no item, releases none, and
@@ -840,12 +847,29 @@ def build_server(
         # operator's is not orphaned.
         return await call("list_items", READERS | RECONCILER, run)
 
+    async def reads_its_incident(identity: Identity, item_id: str) -> None:
+        """Refuse a run's read of an item by its ID, but a postmortem run's of the incident
+        item its own item names (homelab#4700)."""
+        own = _own(identity)
+        if own.stage != StageKind.POSTMORTEM.value:
+            raise ToolError(
+                "get_item is not a tool of this caller's tier: a run reads its item with my_item"
+            )
+        held = await store.get_item(identity.caller, own.item_id)
+        if item_id != held.fields.get("incident"):
+            raise ToolError(
+                f"a postmortem run reads the incident item its own item names, not {item_id}"
+            )
+
     async def get_item(item_id: ItemId) -> dict[str, Any]:
         """One item, open or closed, with the operator's replies on it, and for a stage's
         item the runs that claimed it, each with the requests the tool gateway refused it
-        under `wanted` and what the gateway granted it under `grants`."""
+        under `wanted` and what the gateway granted it under `grants`. A postmortem run reads
+        one item with it, the incident item its own item names; no other run has it."""
 
         async def run(identity: Identity) -> dict[str, Any]:
+            if who(identity) == "run":
+                await reads_its_incident(identity, item_id)
             item = await store.get_item(identity.caller, item_id)
             return view(
                 item,
@@ -853,7 +877,7 @@ def build_server(
                 await store.list_claims(identity.caller, item_id),
             )
 
-        return await call("get_item", EVERY_READER, run)
+        return await call("get_item", EVERY_READER | RUN, run)
 
     async def list_pipeline_items(
         repo: Annotated[
@@ -2043,9 +2067,10 @@ def build_server(
         back-off; an approver item closes at its first), then `items` lists every stage's
         item a run may be started on, with its rank (1 is anything urgent, which an approver
         item always is, then health, digest, review, deploy-check, assess, plan, work,
-        retro) and the oldest first within a rank. `last_claims` are the two claims made
-        last, newest first, for the rule that alternates assess and work. `running` are the
-        claims that have not ended, each with its seat and the seat's type: those seats are taken.
+        retro, postmortem) and the oldest first within a rank. `last_claims` are the two
+        claims made last, newest first, for the rule that alternates assess and work.
+        `running` are the claims that have not ended, each with its seat and the seat's
+        type: those seats are taken.
         `paused` is the pause that stands (since, by, reason, and for an incident's pause
         `incidents`: each incident with the merge it blames) or null: while it does, start
         only health and digest; a claim of anything else is refused, but for what an
@@ -2791,6 +2816,9 @@ def build_server(
         An approver run closes as finished once the tool gateway has its verdict, and says
         nothing more here: the board takes no verdict and no reason.
 
+        A postmortem run closes with a one-line summary and `issue`, the repo and number of
+        the issue it filed. The board itself posts the issue's link in the incident's room.
+
         """
 
         async def run(identity: Identity) -> dict[str, Any]:
@@ -2819,10 +2847,18 @@ def build_server(
                         f"`pr` is a PR in the work item's repo, {held.fields.get('repo')}"
                     )
             # The decision item a close names: an assess close names its items in a list of
-            # its own, checked above, and an incident, a health or an approver close names none.
+            # its own, checked above, and an incident, a health, an approver or a postmortem
+            # close names none.
             decision_id = (
                 None
-                if isinstance(result, AssessResult | IncidentResult | HealthResult | ApproverResult)
+                if isinstance(
+                    result,
+                    AssessResult
+                    | IncidentResult
+                    | HealthResult
+                    | ApproverResult
+                    | PostmortemResult,
+                )
                 else result.decision
             )
             if decision_id is not None:

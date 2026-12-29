@@ -663,11 +663,12 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         "SELECT proname FROM pg_proc WHERE prosecdef AND pronamespace = 'public'::regnamespace "
         "ORDER BY proname"
     ).fetchall()
-    # Eighteen are triggers' functions, which nobody can call (the cascade, below, the three of
+    # Twenty are triggers' functions, which nobody can call (the cascade, below, the three of
     # the claims, the nine of the board's own, the incident timeline's close entry, the two
     # of a retried page's decision, test_incident_backoff.py, the one that tells the operator
-    # an incident's pause stands, test_pause_lift.py, and the one that writes a serious
-    # incident's report, test_incident_report.py); the
+    # an incident's pause stands, test_pause_lift.py, the one that writes a serious
+    # incident's report, test_incident_report.py, and the two of an incident's postmortem,
+    # test_incident_postmortem.py); the
     # claims' own are pinned in test_claims_sql.py and the board's in
     # test_board_triggers_sql.py (the wait facts' wake among them) and, for the bug-seen wake,
     # test_bug_seen_wake_sql.py, and for
@@ -698,6 +699,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("items_close_retry_decision",),
         ("items_incident_timeline_close",),
         ("items_note_operator_act",),
+        ("items_post_postmortem",),
         ("items_retry_at_once",),
         ("items_stop_after_expiries",),
         ("items_tell_of_standing_pause",),
@@ -708,6 +710,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("items_write_dated_assess",),
         ("items_write_incident_report",),
         ("items_write_plan_item",),
+        ("items_write_postmortem",),
         ("lift_incident_pause",),
         ("lift_pause",),
         ("matrix_failed",),
