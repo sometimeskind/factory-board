@@ -150,7 +150,8 @@ class AssessReason(StrEnum):
     DEPLOY_CHECKS_CLOSED = "deploy-checks-closed"
     DATED = "dated"
     ALERT = "alert"
-    # The reconciler's sweep: an open issue with no open item of any kind.
+    # The reconciler's sweep: an open issue with no open item of any kind, or an open PR that
+    # nothing moves (homelab#3662).
     ORPHANED = "orphaned"
     # The reconciler: a sub-issue of this (parent) issue closed.
     SUB_ISSUE_CLOSED = "sub-issue-closed"
@@ -1322,8 +1323,9 @@ class DeployCheck(_CarryingItem):
 
 
 class Work(_PullRequestStageItem):
-    """A continuation item: work goes on, on the same branch and PR. The `work` item that
-    assess writes for an issue comes with the stages."""
+    """A continuation item: work goes on, on the same branch and PR. The reconciler writes it,
+    and so does an assess run on that PR, with write_continuation_item (homelab#3662). An
+    issue's `work` item is `IssueWork`."""
 
     kind: Literal["work"] = "work"
     head_sha: HeadSha
@@ -1814,8 +1816,8 @@ class IssueWork(_Model):
     """The `work` item of an issue: its next PR, in one repo. It is no member of StageItem.
     An assess run writes the first, with write_work_item. When a PR whose work run said
     `more` is live and healthy, the board writes the next from the one before (`follows`),
-    so one agent takes the issue from its first PR to its last. The continuation item
-    (`Work`), for a PR that goes back to work, stays the reconciler's."""
+    so one agent takes the issue from its first PR to its last. A PR that goes back to work
+    has a continuation item (`Work`) instead."""
 
     kind: Literal["work"] = "work"
     issue: Ticket
@@ -1904,7 +1906,7 @@ class AssessResult(_Model):
     rubric: tuple[RubricChecked, ...] = Field(
         min_length=len(RubricCheck), max_length=len(RubricCheck)
     )
-    # For `work` only: the `work` item the run wrote.
+    # For `work` only: the `work` item the run wrote, for its issue or as its PR's continuation.
     work: ItemRef | None = None
     # The operator's items the run wrote. Needed for `operator`, and for a `plan` without
     # `plan`.
@@ -2275,10 +2277,26 @@ def _work_schema() -> dict[str, Any]:
     return schema
 
 
+# The fields of a continuation item (`Work`) a run does not write: the board sets `kind`, and
+# the PR is the one the run assesses.
+RESULT_CONTINUATION_OMITS: tuple[str, ...] = ("kind", "repo", "number")
+
+
+def _continuation_schema() -> dict[str, Any]:
+    """Work's schema without the fields a run does not write (homelab#3662)."""
+    schema = Work.model_json_schema()
+    properties: dict[str, Any] = schema["properties"]
+    for name in RESULT_CONTINUATION_OMITS:
+        properties.pop(name, None)
+    schema["required"] = [name for name in schema.get("required", ()) if name in properties]
+    return schema
+
+
 def result_schema(stage: str, commit: str | None) -> dict[str, Any]:
     """What a `stage` run's result may hold, as JSON Schema: `close` (the stage's result
     model, or None when it has none yet), `creates` (each operator kind it may write),
-    `work` (the issue's work item, for assess only), `releases` (each reason it may release
+    `work` (the issue's work item, for assess only), `continuation` (the PR's continuation
+    item, on assess's schema only: the others lack the key), `releases` (each reason it may release
     with, and whether it needs `not_before`), `format`, and `board`: this repository, the
     commit the running board was built from (None when not known) and Pydantic's version.
 
@@ -2286,7 +2304,7 @@ def result_schema(stage: str, commit: str | None) -> dict[str, Any]:
     if stage not in RESULT_STAGES:
         raise KeyError(stage)
     result = STAGE_RESULTS.get(stage)
-    return {
+    schema: dict[str, Any] = {
         "board": {"repo": RESULT_BOARD_REPO, "commit": commit, "pydantic": pydantic.VERSION},
         "stage": stage,
         "close": None if result is None else result.model_json_schema(),
@@ -2301,6 +2319,9 @@ def result_schema(stage: str, commit: str | None) -> dict[str, Any]:
         },
         "format": RESULT_FORMAT,
     }
+    if stage == RESULT_WORK_STAGE:
+        schema["continuation"] = _continuation_schema()
+    return schema
 
 
 # --- What the tick sends (homelab#3672) ---------------------------------------------------

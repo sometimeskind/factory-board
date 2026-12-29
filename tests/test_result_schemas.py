@@ -38,6 +38,7 @@ from factory_board.kinds import (
     STAGE_RESULTS,
     AssessResult,
     IssueWork,
+    Work,
     result_schema,
 )
 from factory_board.server import build_server
@@ -101,6 +102,20 @@ def test_assess_s_work_item_is_issue_work_without_what_a_run_does_not_write() ->
     ticket = committed("incident")["creates"]["decision"]["$defs"]["Ticket"]
     assert work["$defs"]["Ticket"] == ticket
     assert work["$defs"]["PullRequest"] == committed("work")["close"]["$defs"]["PullRequest"]
+
+
+def test_assess_alone_has_a_continuation_without_what_a_run_does_not_write() -> None:
+    # homelab#3662: the PR is the one the run assesses.
+    continuation = result_schema("assess", None)["continuation"]
+    whole = Work.model_json_schema()
+    kept = ("head_sha", "cause")
+    assert continuation == {
+        **whole,
+        "properties": {name: whole["properties"][name] for name in kept},
+        "required": list(kept),
+    }
+    for stage in RESULT_STAGES:
+        assert ("continuation" in result_schema(stage, None)) == (stage == "assess")
 
 
 def test_assess_s_schema_has_chunk_closed_under_a_wait_s_facts() -> None:

@@ -50,6 +50,7 @@ from factory_board.kinds import (
     ClaimHash,
     ClosesOn,
     CommentLink,
+    ContinuationCause,
     Decision,
     DeployCheck,
     DeployOutcome,
@@ -95,6 +96,7 @@ from factory_board.kinds import (
     TickStatus,
     TimelineKind,
     Why,
+    Work,
     WorkResult,
     closes_on_refusal,
     incident_item_key_refusal,
@@ -194,9 +196,10 @@ where the stage allows it (a deploy-check whose change is not live yet), which e
 too. create_item writes an item for the operator, of the kinds the stage may write: urgent
 when the item the run holds is urgent, and never otherwise.
 
-An assess run has two more. my_issue_items reads every item about the issue it assesses,
+An assess run has three more. my_issue_items reads every item about the issue it assesses,
 open and closed, with the operator's replies. write_work_item writes the issue's work item,
-when the issue is ready for one PR, urgent when the assess item is. Its close says what it
+when the issue is ready for one PR, urgent when the assess item is. write_continuation_item, on
+a PR, sends that PR back to work, urgent likewise. Its close says what it
 decided: work, operator, wait (the board then writes the issue's next assess item for the
 date the close names), close, plan or none. A close as plan that names `plan` (why, repos,
 note) makes the board write the issue's plan item, with the assess item's staleness hash.
@@ -2413,7 +2416,7 @@ def build_server(
             work = await store.get_item(identity.caller, result.work)
             if work.kind != "work" or work.created_by != me or work.subject != held.subject:
                 raise ToolError(
-                    f"item {result.work} is not a work item this run wrote for its issue"
+                    f"item {result.work} is not a work item this run wrote for its issue or PR"
                 )
         if result.not_planned is not None:
             await names_the_operator_s_not_planned(identity, held, result.not_planned)
@@ -2545,7 +2548,10 @@ def build_server(
                     raise ToolError("an assess run's work item is for the issue it assesses")
                 subject = held.subject
             if subject is None or subject.type != SubjectType.ISSUE.value or subject.repo is None:
-                raise ToolError("this assess item is about a PR: a work item needs an issue")
+                raise ToolError(
+                    "this assess item is about a PR: a work item needs an issue "
+                    "(write_continuation_item sends the PR back to work)"
+                )
             try:
                 work = IssueWork(
                     issue=Ticket(repo=subject.repo, number=int(subject.ref)),
@@ -2590,6 +2596,55 @@ def build_server(
         return await call("write_work_item", RUN, run)
 
     write_work_item.__doc__ = f"{write_work_item.__doc__}{CONTENT_RULE}"
+
+    async def write_continuation_item(
+        head_sha: Annotated[
+            HeadSha, Field(description="the PR's head commit, as this run read it")
+        ],
+        cause: Annotated[
+            ContinuationCause, Field(description="the fact on the PR that sends it back to work")
+        ],
+    ) -> dict[str, Any]:
+        """Send the PR this run assesses back to work: write its continuation item, for a
+        work run to go on with, on the same branch and PR. For an assess run on a PR only;
+        name the item in the close as `work`, with the outcome work. Only the factory's own
+        branches are worked: for any other PR write an item for the operator instead.
+        Nobody holds the item until a work run claims it. It is urgent exactly when the
+        assess item this run holds is urgent.
+
+        At most one work item is open per PR: when one is open already, it is returned and
+        nothing is written; close with the outcome none then."""
+
+        async def run(identity: Identity) -> dict[str, Any]:
+            own = _own(identity)
+            if own.stage != StageKind.ASSESS.value:
+                raise ToolError(
+                    f"write_continuation_item is an assess run's tool, not a {own.stage} run's"
+                )
+            held = await store.get_item(identity.caller, own.item_id)
+            subject = held.subject
+            if subject is None or subject.type != SubjectType.PR.value or subject.repo is None:
+                raise ToolError("this assess item is not about a PR: only a PR has a continuation")
+            work = Work(repo=subject.repo, number=int(subject.ref), head_sha=head_sha, cause=cause)
+            created = await store.create_item(
+                identity.caller,
+                NewItem(
+                    assignee=work.kind,
+                    kind=work.kind,
+                    subject=subject,
+                    fields=work.model_dump(mode="json"),
+                    urgent=held.urgent,
+                ),
+            )
+            answer = answer_for("create", identity, created)
+            if created.existing:
+                answer["note"] = (
+                    "A work item is open for this PR already, and it is not this run's: "
+                    "close with the outcome none."
+                )
+            return answer
+
+        return await call("write_continuation_item", RUN, run)
 
     async def my_issue_items() -> dict[str, Any]:
         """Every item about the issue this run assesses or plans, open and closed, oldest
@@ -2781,7 +2836,8 @@ def build_server(
         stuck, with the decision item written for the operator first (create_item).
 
         An assess run closes with what it decided, a row per done-when item and the rubric.
-        `work` names the work item it wrote (write_work_item). `operator` and `plan` name
+        `work` names the work item it wrote (write_work_item, or write_continuation_item on
+        a PR). `operator` and `plan` name
         the items it wrote for the operator (create_item), one of which holds the issue; a
         plan has a session item among them, unless it names `plan` (why: repositories, size
         or more-chunks; repos; note), from which the board writes the issue's plan item.
@@ -2949,6 +3005,7 @@ def build_server(
         (pause_for_incident, write),
         (my_issue_items, read_only),
         (write_work_item, write),
+        (write_continuation_item, write),
         (close_my_item, final),
         (release_my_item, write),
         (pause, write),

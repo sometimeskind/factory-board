@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 import test_server
 from fastmcp.exceptions import ToolError
-from helpers import REPO
+from helpers import REPO, SHA_A, SHA_B
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 from test_alert_leads import page
@@ -295,6 +295,65 @@ async def test_the_work_item_tool_is_an_assess_run_s_on_an_issue(board: Board) -
         await board.call(on_pr, "write_work_item", repo=REPO, files=FILES)
     with pytest.raises(ToolError, match="an assess run closes with an assess result"):
         await board.call(on_pr, "close_my_item", result=PASSED)
+    assert [entry["kind"] for entry in await pipeline(board)] == ["review", "assess"]
+
+
+# ---- a PR sent back to work (homelab#3662) ----
+
+
+@pytest.mark.parametrize("urgent", [True, False], ids=["urgent", "ordinary"])
+async def test_an_assess_run_sends_its_pr_back_to_work(board: Board, urgent: bool) -> None:
+    orphaned = await board.call(
+        AS_RECONCILER, "write_stage_item", item=PR_ASSESS, reasons=["orphaned"], urgent=urgent
+    )
+    assert orphaned["item"]["reasons"] == ["orphaned"]
+    run, item_id = await assessing(board, item=PR_ASSESS, urgent=urgent)
+    assert item_id == orphaned["item"]["id"]
+    written = await board.call(run, "write_continuation_item", head_sha=SHA_A, cause="review-block")
+    work = written["item"]
+    assert (written["status"], work["kind"], work["subject"]) == (
+        "created",
+        "work",
+        f"pr {REPO}#202",
+    )
+    assert (work["held_by"], work["urgent"], work["created_by"]) == (
+        None,
+        urgent,
+        "run:20260101-assess-01",
+    )
+    assert work["fields"] == {
+        "kind": "work",
+        "repo": REPO,
+        "number": 202,
+        "head_sha": SHA_A,
+        "cause": "review-block",
+    }
+    # A second write answers with the open one, as it was.
+    again = await board.call(run, "write_continuation_item", head_sha=SHA_B, cause="conflict")
+    assert (again["status"], again["item"]["id"]) == ("already open", work["id"])
+    assert again["item"]["fields"] == work["fields"]
+    assert "outcome none" in again["note"]
+
+    no_rows: list[dict[str, Any]] = []
+    result = NONE | {"outcome": "work", "done_when": no_rows, "work": work["id"]}
+    closed = await board.call(run, "close_my_item", result=result)
+    assert (closed["item"]["id"], closed["item"]["result"]) == (item_id, result)
+    queue = await board.call(test_server.AS_DISPATCHER, "list_claimable")
+    assert [(entry["kind"], entry["subject"]) for entry in queue["items"]] == [
+        ("work", f"pr {REPO}#202")
+    ]
+
+
+async def test_the_continuation_tool_is_an_assess_run_s_on_a_pr(board: Board) -> None:
+    arguments = {"head_sha": SHA_A, "cause": "conflict"}
+    review_id = await staged(board, REVIEW)
+    await claim(board, review_id, "20260101-review-01")
+    reviewer = as_run("20260101-review-01", review_id, "review")
+    with pytest.raises(ToolError, match="is an assess run's tool, not a review run's"):
+        await board.call(reviewer, "write_continuation_item", **arguments)
+    on_issue, _ = await assessing(board, 2)
+    with pytest.raises(ToolError, match="not about a PR"):
+        await board.call(on_issue, "write_continuation_item", **arguments)
     assert [entry["kind"] for entry in await pipeline(board)] == ["review", "assess"]
 
 
