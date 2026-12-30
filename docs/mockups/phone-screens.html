@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Factory phone screens</title>
+<meta name="claude:search" content="A clickable phone mock-up of a control page for an automated work pipeline, with invented data. Four screens: what needs you, a factory floor where numbered crates move between machines with a replay slider, work streams with chunk progress, and a form to answer several decisions at once. Petrol blue with an orange accent. Also a kanban or pipeline dashboard prototype.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f5f4,#101a1d);--ink:light-dark(#14211f,#eaf1f0);--dim:light-dark(#50615f,#a3b5b5);--line:light-dark(#d3dbd9,#2a3a3e);--card:light-dark(#fff,#19272b);--steel:light-dark(#0b5c69,#0d5562);--link:light-dark(#0b5c69,#7fd0dc);--belt:light-dark(#2b3638,#060d0f);--you:light-dark(#c93a14,#ff7d57);--youbg:light-dark(#ffe6dd,#40211a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,p,ul,ol{margin:0;padding:0}ul,ol{list-style:none}
+h1{font:700 34px/1.05 "Barlow Condensed",Barlow,sans-serif}h2{font:700 21px/1.2 "Barlow Condensed",Barlow,sans-serif;margin:24px 0 8px}h3{font-size:16px;font-weight:600;line-height:1.3}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}:focus-visible{outline:3px solid var(--you);outline-offset:2px}
+header{background:var(--steel);color:#fff;padding:18px max(16px,calc(50vw - 240px)) 20px}
+header p{margin-top:4px;font-size:15px}header a{color:#fff}
+main{max-width:512px;margin:auto;padding:0 16px 170px}
+.dim{color:var(--dim);font-size:14px}
+.btn{min-height:44px;padding:9px 16px;border-radius:8px;border:1.5px solid var(--link);background:none;color:var(--link);font-weight:600}
+.btn.go{background:var(--steel);border-color:var(--steel);color:#fff}
+.btn.wide{width:100%}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+nav{position:fixed;inset:auto 0 0;background:var(--card);border-top:1px solid var(--line);display:flex;justify-content:center;padding-bottom:env(safe-area-inset-bottom,0);z-index:9}
+nav a{flex:1;max-width:128px;min-height:58px;display:grid;place-content:center;justify-items:center;text-decoration:none;color:var(--dim);font-size:14px;font-weight:600}
+nav a[aria-current]{color:var(--link);box-shadow:inset 0 3px var(--link)}nav svg{width:22px;height:22px}
+nav b{color:var(--you)}
+#bar{position:fixed;inset:auto 0 calc(58px + env(safe-area-inset-bottom,0px));z-index:8;background:var(--ink);color:var(--bg);padding:10px max(16px,calc(50vw - 240px));display:flex;gap:12px;align-items:center;justify-content:space-between;font-size:15px}
+#bar[hidden]{display:none}#bar .btn{border-color:currentColor;color:inherit;flex:none}
+summary{cursor:pointer;list-style:none;padding:12px 0;min-height:48px}summary::-webkit-details-marker{display:none}
+.ask{border-bottom:1px solid var(--line)}
+.ask summary{display:grid;grid-template-columns:74px 1fr auto;gap:10px;align-items:start}
+.tag{font-size:13px;font-weight:700;line-height:1.35;padding:2px 0;text-align:center;border-radius:5px;border:1.5px solid var(--line);white-space:nowrap}
+.tag.y{background:var(--youbg);border-color:var(--youbg);color:var(--you)}.tag.a{background:var(--steel);border-color:var(--steel);color:#fff}
+.body{padding:0 0 16px}pre{margin:10px 0 0;padding:12px;border-radius:8px;background:var(--belt);color:#e8f1f0;font:14px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.urgent{background:var(--youbg);margin:0 -16px;padding:4px 16px 6px}.urgent .ask{border:0}.urgent .tag{background:#c93a14;border-color:#c93a14;color:#fff}.urgent h2{color:var(--you);margin-top:12px}
+/* floor */
+.roof{height:22px;margin-bottom:-1px;background:var(--bg);clip-path:polygon(0 100%,0 40%,12.5% 0,12.5% 40%,25% 0,25% 40%,37.5% 0,37.5% 40%,50% 0,50% 40%,62.5% 0,62.5% 40%,75% 0,75% 40%,87.5% 0,87.5% 40%,100% 0,100% 100%)}
+header.fl{padding-bottom:12px}
+.st{display:grid;grid-template-columns:104px 1fr;position:relative;padding-bottom:16px}
+.st:not(.end)::before{content:"";position:absolute;left:44px;top:60px;bottom:0;width:16px;background:var(--belt)}
+.m{position:relative;height:66px;border-radius:10px 4px 4px 10px;background:light-dark(#b4c4c4,#30444a);display:grid;grid-template-columns:34px 1fr;align-items:center;justify-items:center}
+.m svg{width:24px;height:24px;color:light-dark(#33484a,#b9cccd)}
+.m .slot{width:58px;height:50px;border-radius:6px;background:light-dark(#8fa3a4,#1b2b30);display:grid;place-items:center}
+.on .m{background:var(--steel)}.on .m svg{color:#fff}.on .slot{background:light-dark(#07434d,#072f37)}
+.m i{position:absolute;left:0;bottom:-7px;height:5px;border-radius:3px;background:var(--you)}
+.belt{height:50px;margin-top:16px;border-bottom:14px solid var(--belt);display:flex;align-items:end;gap:3px;padding-left:5px;border-radius:0 0 7px 0;position:relative}
+.belt::after{content:"";position:absolute;left:0;right:6px;bottom:-9px;height:4px;background:repeating-linear-gradient(90deg,#8fa3a4 0 5px,transparent 5px 14px)}
+.on .belt::after{animation:mv .8s linear infinite}@keyframes mv{to{background-position:-14px 0}}
+.st p{grid-column:1/-1;padding:9px 0 0 68px;font-size:15px;line-height:1.3}
+.on .gear{animation:sp 4s linear infinite;transform-origin:12px 12px}@keyframes sp{to{transform:rotate(1turn)}}
+.cr{width:44px;height:36px;flex:none;border:0;padding:0;border-radius:4px;color:#fff;font:700 16px/1 "Barlow Condensed",sans-serif;background:var(--c);box-shadow:inset 0 0 0 2px #0003,inset 0 -8px #0002;position:relative;z-index:2}
+.cr::after{content:"";position:absolute;inset:-4px 0}
+.cr.u{outline:3px solid var(--you)}.cr.sel{outline:3px solid var(--ink)}
+.tray{background:var(--youbg);margin:0 -16px 18px;padding:10px 16px 14px}.tray div,.ship div{display:flex;flex-wrap:wrap;gap:8px 5px;margin-top:8px;min-height:36px}
+.tray h3{color:var(--you)}.tray a{color:var(--you)}
+.time{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;margin-top:10px}.time .btn{color:#fff;border-color:#fff}
+input[type=range]{width:100%;height:44px;accent-color:#ff8a66}output{font-weight:700;font-variant-numeric:tabular-nums}
+/* streams */
+.str{border-bottom:1px solid var(--line)}.str summary{display:grid;gap:6px}.top{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.top b{font-size:18px}.prog{display:flex;gap:3px}.prog span{height:14px;flex:1;max-width:48px;border-radius:3px;box-shadow:inset 0 0 0 1.5px var(--c)}.prog .d{background:var(--c)}.prog .n{background:repeating-linear-gradient(135deg,var(--c) 0 3px,transparent 3px 7px)}
+.why{display:flex;gap:10px;align-items:start;font-size:15px}.why .tag{padding:2px 8px;flex:none}
+.ch{display:grid;grid-template-columns:26px 1fr;gap:4px 8px;padding:7px 0;font-size:15px}.ch.x{color:var(--dim)}
+/* decide */
+fieldset{border:0;border-bottom:1px solid var(--line);margin:0;padding:18px 0}legend{float:left;width:100%;font-weight:600;font-size:18px;line-height:1.3;padding:0 0 10px}legend+*{clear:both}
+.op{display:grid;grid-template-columns:22px 1fr;gap:10px;align-items:start;padding:11px 12px;margin-top:6px;border-radius:8px;background:var(--card);border:1.5px solid var(--line);min-height:48px}
+.op:has(:checked){border-color:var(--link);box-shadow:inset 0 0 0 1px var(--link)}.op input{width:20px;height:20px;margin:1px 0;accent-color:var(--steel)}
+.op small{display:block;font-size:14px;color:var(--link);font-weight:500}
+textarea{width:100%;margin-top:8px;padding:10px 12px;min-height:46px;border-radius:8px;border:1.5px solid var(--line);background:var(--card);resize:vertical}
+.res{padding:12px 0;border-bottom:1px solid var(--line)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style></head><body>
+<div id="app"></div>
+<div id="bar" role="status" hidden></div>
+<nav aria-label="Screens"></nav>
+<script>{
+const $=s=>document.querySelector(s),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+// Streams: chunk = [issue or 0 when not filed, text, 'd' done | 'w' waits for a date, date text]
+const S=[
+ {k:'Garage door',c:'#9a3412',ch:[[201,'Read the door sensor','d'],[202,'Open and close from the phone','d'],[203,'Log who opened it','d'],[212,'Close it when nobody is home'],[0,'Alert when it stays open for an hour'],[0,'Show the door on the wall tablet']]},
+ {k:'Greenhouse sensors',c:'#3f6212',ch:[[231,'Collect soil moisture','d'],[232,'Chart a week of readings'],[233,'Water when it is dry'],[234,'Warn before a frost'],[0,'Report water use each month']]},
+ {k:'Energy report',c:'#1d4ed8',ch:[[251,'Read the meter every minute','d'],[252,'Compare with last year','w','a week of readings, until 5 Jan'],[0,'Send the monthly summary'],[0,'Point out devices left on']]},
+ {k:'Guest Wi-Fi',c:'#86198f',ch:[[270,'Give guests their own network','d'],[271,'Rotate the password weekly'],[273,'Open the printer to guests'],[272,'Show the code on the tablet']]},
+ {k:'Backup alarms',c:'#0f766e',ch:[[280,'Record each backup run','d'],[281,'Alert after two missed nights'],[0,'Test a restore every quarter']]},
+ {k:'Photo frame',c:'#a16207',part:1,ch:[[291,'Pick photos from an album','d'],[292,'Dim the frame at night'],[0,'Skip blurred photos']]},
+ {k:'Other',c:'#52606d',ch:[[311,'Speed up the search page'],[312,'Update the weather widget'],[313,'Remove the old cron job'],[314,'Keep or drop the fax gateway'],[315,'Choose how long logs are kept'],[320,'Printer bridge is down'],[321,'Restart the printer bridge']]}];
+const T={},SO={};S.forEach((s,i)=>s.ch.forEach(c=>{if(c[0]){T[c[0]]=c[1];SO[c[0]]=i}}));
+const ASK=[
+ {n:321,k:'Hands',u:1,q:'Restart the printer bridge',age:'20 min',b:'The incident run found it stuck on an old connection. A restart clears it.',cmd:'kubectl -n printing rollout restart deploy/printer-bridge',run:1},
+ {n:233,k:'Decide',q:'Which sensor counts when two disagree?',age:'2 days',o:['The drier reading, so plants are never left dry','The average of both','Skip watering and tell me'],r:0,y:'Overwatering by one cycle does less harm than missing one.'},
+ {n:234,k:'Decide',q:'How early should the frost warning come?',age:'2 days',o:['The evening before, at 18:00','Three hours before'],r:0,y:'You can still move plants inside in the evening.'},
+ {n:272,k:'Decide',q:'Where should the guest code appear?',age:'9 h',o:['Only on the hallway tablet','On every tablet','Nowhere until someone asks for it'],r:2,y:'The tablets are visible from the street.'},
+ {n:314,k:'Decide',q:'Nothing has used the fax gateway since March. Keep it?',age:'4 days',o:['Remove it','Keep it another year','Close as not planned'],r:0,y:'No calls in nine months, and it needs an upgrade.'},
+ {n:315,k:'Decide',q:'How long should logs be kept?',age:'1 day',o:['30 days','90 days'],r:0,y:'No search in the past year went back further than 12 days.'},
+ {n:292,k:'Session',q:'Plan the night dimming with an agent',age:'6 h',b:'The change reaches the frame’s own repository, so it needs a session with you.',cmd:'Read issue 292 and its work doc, then plan the dimming with me.'},
+ {n:273,k:'Hands',q:'Apply the firewall change for the printer',age:'1 day',b:'The plan adds one rule and changes nothing else.',cmd:'just tf network apply'},
+ {n:271,k:'Approve',q:'Weekly password rotation is ready to merge',age:'1 h',b:'The review passed. It touches the network, so it needs your approval.',cmd:'Pull request 88: 3 files, 41 lines'}];
+// Floor: route = [stage, minutes]; "you" holds an item without a seat
+const ST=[['assess','Assess',40],['plan','Plan',60],['work','Work',180],['review','Review',40],['deploy','Deploy check',30],['incident','Incident',40],['post','Postmortem',40]];
+const CAP=Object.fromEntries(ST.map(s=>[s[0],s[2]])),NM=Object.fromEntries(ST.map(s=>[s[0],s[1]]));
+const R=[[203,0,[['review',12],['deploy',10]]],[270,0,[['deploy',14]]],[280,4,[['work',44],['review',13],['deploy',11]]],[212,20,[['assess',9],['plan',22],['assess',7],['work',150]]],[271,60,[['assess',10],['work',38],['review',15],['you',1e4]]],[291,95,[['review',11],['deploy',9]]],[232,150,[['assess',12],['work',55],['review',14]]],[320,296,[['incident',31],['post',38]],1],[281,318,[['assess',9]]],[311,325,[['assess',9]]],[312,335,[['work',30]]],[313,344,[['work',25]]],[321,340,[['you',1e4]],1],[233,0,[['you',1e4]]],[234,0,[['you',1e4]]],[314,0,[['you',1e4]]],[315,0,[['you',1e4]]],[273,0,[['you',1e4]]],[292,0,[['you',1e4]]],[272,0,[['you',1e4]]]];
+const END=360,ORD=['incident','review','deploy','assess','plan','work','post'],F=[];
+{const L=R.map(r=>({n:r[0],in:r[1],p:r[2],u:!!r[3],i:-1}));
+ for(let m=0;m<=END;m++){
+  for(const x of L){if(x.i<0&&m>=x.in){x.i=0;x.t=m;x.run=0}
+   while(x.i>=0&&x.i<x.p.length&&(x.run||x.p[x.i][0]=='you')&&m-x.t>=x.p[x.i][1]){x.i++;x.t=m;x.run=0}}
+  for(const u of[true,false]){if(L.some(x=>x.run&&x.u==u))continue;
+   const q=L.filter(x=>x.u==u&&x.i>=0&&x.i<x.p.length&&!x.run&&x.p[x.i][0]!='you').sort((a,b)=>ORD.indexOf(a.p[a.i][0])-ORD.indexOf(b.p[b.i][0])||a.t-b.t)[0];
+   if(q){q.run=1;q.t=m}}
+  F.push(L.filter(x=>x.i>=0).map(x=>({n:x.n,u:x.u,at:x.i<x.p.length?x.p[x.i][0]:'done',run:x.run,t:x.t})))}}
+let st={pick:{},own:{},sent:{},closed:{},open:{},step:'form',m:END,sel:0};
+const asks=()=>ASK.filter(a=>!st.sent[a.n]&&!st.closed[a.n]);
+const frame=m=>F[m].map(x=>m==END&&(st.sent[x.n]||st.closed[x.n])&&x.at=='you'?(st.closed[x.n]||st.sent[x.n]=='gone'?{...x,at:'gone'}:{...x,at:'assess',run:0,t:END}):x).filter(x=>x.at!='gone');
+const cr=x=>`<button class="cr${x.u?' u':''}${st.sel==x.n?' sel':''}" style="--c:${S[SO[x.n]].c}" data-n="${x.n}" aria-label="Issue ${x.n}, ${esc(T[x.n])}">${x.n}</button>`;
+const dur=m=>m<60?m+' min':Math.floor(m/60)+' h'+(m%60?' '+m%60+' min':''),plural=(n,w)=>n+' '+w+(n==1?'':'s');
+const g=p=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const G={assess:g('<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>'),plan:g('<path d="M4 20 20 4v16zM10 20v-2M14 20v-2"/>'),work:g('<g class="gear"><circle cx="12" cy="12" r="5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"/></g>'),review:g('<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),deploy:g('<path d="M2 12h5l3-8 4 16 3-8h5"/>'),incident:g('<path d="M5 18v-5a7 7 0 0 1 14 0v5M3 21h18M12 2v1"/>'),post:g('<path d="M6 3h9l4 4v14H6zM9 11h7M9 15h7"/>')};
+const kind={Decide:'Decision',Session:'Session',Hands:'By hand',Approve:'Approval'};
+const now=n=>frame(END).find(x=>x.n==n);
+function where(c){const[n,,f,w]=c;
+ if(f=='d')return{r:9,t:'Done',d:1};if(f=='w')return{r:4,g:'Date',t:'Waits for '+w};
+ if(!n)return{r:8,t:'Not filed yet: waits for the chunks before it',x:1};
+ const a=asks().find(a=>a.n==n);if(a)return{r:a.u?0:1,g:kind[a.k],y:1,t:a.q,age:a.age};
+ const x=now(n);if(!x)return{r:5,g:'Agents',t:'Being checked again'};if(x.at=='done')return{r:9,t:'Shipped today',d:1};
+ return x.run?{r:2,g:'Agents',a:1,t:NM[x.at]+' running',age:dur(END-x.t)}:{r:3,g:'Agents',t:'Queued for '+NM[x.at].toLowerCase(),age:dur(END-x.t)}}
+const tag=w=>`<span class="tag${w.y?' y':w.a?' a':''}">${w.g}</span>`;
+const askRow=a=>`<details class="ask" data-k="a${a.n}"${st.open['a'+a.n]?' open':''}><summary><span class="tag${a.u?' y':''}">${kind[a.k]}</span><span><h3>${esc(a.q)}</h3><span class="dim">${S[SO[a.n]].k}, #${a.n}</span></span><span class="dim">${a.age}</span></summary><div class="body"><p>${esc(a.b)}</p><pre>${esc(a.cmd)}</pre><div class="row">${a.run?`<button class="btn go" data-close="${a.n}" data-w="Run">Run it</button>`:`<button class="btn go" data-close="${a.n}" data-w="${a.k=='Approve'?'Approved':'Done'}">${a.k=='Approve'?'Approve':'Done'}</button>`}<button class="btn" data-close="${a.n}" data-w="Deferred to tomorrow">Defer</button><button class="btn" data-close="${a.n}" data-w="Rejected">Reject</button></div></div></details>`;
+const V={
+you(){const A=asks(),u=A.filter(a=>a.u),d=A.filter(a=>a.k=='Decide'),o=A.filter(a=>!a.u&&a.k!='Decide'),r=frame(END).filter(x=>x.run);
+ return`<header><h1>${A.length?plural(A.length,'thing')+(A.length==1?' needs':' need')+' you':'Nothing needs you'}</h1><p>Factory running: ${r.map(x=>`${NM[x.at].toLowerCase()} on #${x.n}`).join(', ')}. <a href="#floor">See the floor</a></p></header><main>
+ ${u.length?`<section class="urgent"><h2>Urgent</h2>${u.map(askRow).join('')}</section>`:''}
+ ${d.length?`<h2>${plural(d.length,'decision')}</h2><ul>${d.map(a=>`<li class="top" style="padding:5px 0"><span>${esc(a.q)}</span><span class="dim" style="flex:none">${a.age}</span></li>`).join('')}</ul><div class="row"><a class="btn go wide" style="text-align:center;text-decoration:none" href="#decide">Answer them together</a></div>`:''}
+ ${o.length?`<h2>Yours to do</h2>${o.map(askRow).join('')}`:''}<p class="dim" style="margin-top:20px">Sample data: every item here is invented.</p></main>`},
+floor(){const f=frame(st.m),at=k=>f.filter(x=>x.at==k),y=at('you'),d=at('done');
+ const row=([k,name,cap],i,end)=>{const r=at(k).find(x=>x.run),q=at(k).filter(x=>!x.run).sort((a,b)=>b.u-a.u||a.t-b.t),e=r?st.m-r.t:0;
+  return`<li class="st${r?' on':''}${end?' end':''}"><div class="m">${G[k]}<span class="slot">${r?cr(r):''}</span>${r?`<i style="width:${Math.min(100,e/cap*100)}%"></i>`:''}</div><div class="belt">${q.slice(0,4).map(cr).join('')}${q.length>4?`<b>+${q.length-4}</b>`:''}</div><p><b>${name}</b> ${r?`<span>${dur(e)} of at most ${dur(cap)}</span>`:'<span class="dim">idle</span>'}${q.length?`<span class="dim">, ${q.length} queued</span>`:''}</p></li>`};
+ const h=15*60+st.m;
+ return`<header class="fl"><h1>Factory floor</h1><div class="time"><button class="btn" id="play">${timer?'Pause':'Replay 6 h'}</button><input id="scrub" type="range" min="0" max="${END}" value="${st.m}" aria-label="Time"><output>${st.m==END?'Now':Math.floor(h/60)+':'+String(h%60).padStart(2,'0')}</output></div></header><div style="background:var(--steel)"><div class="roof"></div></div><main>
+ <section class="tray"><h3>Waiting on you: ${y.length}</h3><div>${y.map(cr).join('')}</div></section>
+ <ol>${ST.slice(0,5).map((s,i)=>row(s,i)).join('')}</ol><section class="ship"><h3>Shipped since 15:00: ${d.length}</h3><div>${d.map(cr).join('')}</div></section>
+ <h2>Pages</h2><ol>${ST.slice(5).map((s,i)=>row(s,i,i==1)).join('')}</ol><p class="dim">Crate colour is the work stream. The orange bar is time used of the stage’s limit. Tap a crate to see what it is.</p></main>`},
+streams(){const L=S.map((s,i)=>{const w=s.ch.map(where),b=[...w].sort((a,b)=>a.r-b.r)[0];return{s,i,w,b}}),o=L.pop();L.sort((a,b)=>a.b.r-b.b.r);
+ const mine=L.filter(l=>l.b.y).length;
+ const one=({s,i,w,b},other)=>`<details class="str" style="--c:${s.c}" data-k="s${i}"${st.open['s'+i]?' open':''}><summary><span class="top"><b>${s.k}</b><span class="dim">${other?w.filter(x=>!x.d).length+' open':w.filter(x=>x.d).length+' of '+w.length+' done'}</span></span>${other?'':`<span class="prog">${w.map(x=>`<span class="${x.d?'d':x.x?'':'n'}"></span>`).join('')}</span>`}<span class="why">${b.g?tag(b):''}<span>${esc(b.t)}${b.age?` <span class="dim">${b.age}</span>`:''}</span></span></summary><ol class="body">${s.ch.map((c,j)=>`<li class="ch${w[j].d||w[j].x?' x':''}"><span>${other?'':j+1}</span><span>${esc(c[1])}${c[0]?` <span class="dim">#${c[0]}</span>`:''}<br><span class="dim"${w[j].y?' style="color:var(--you)"':''}>${w[j].g?w[j].g+': ':''}${esc(w[j].t)}</span></span></li>`).join('')}${s.part?'<li class="dim">One chunk lives in another repository and is not shown.</li>':''}</ol></details>`;
+ return`<header><h1>${mine} of ${L.length} streams wait on you</h1><p>Each line shows what holds the stream up. Yours come first.</p></header><main>${L.map(l=>one(l)).join('')}${one(o,1)}</main>`},
+decide(){const D=ASK.filter(a=>a.k=='Decide'),open=D.filter(a=>!st.sent[a.n]),c=open.filter(a=>ans(a));
+ if(st.step=='done')return`<header><h1>${plural(st.last.filter(x=>x[1]!='gone').length,'answer')} sent</h1><p>Those issues are now queued for assess. <a href="#floor">See them on the floor</a></p></header><main>${st.last.map(([n,r])=>{const a=D.find(a=>a.n==n);return`<div class="res"><h3>${esc(a.q)}</h3>${r=='gone'?'<p style="color:var(--you)">Not sent: this decision was closed while you were answering.</p>':`<p>${esc(r)}</p>`}</div>`}).join('')}<div class="row">${open.length?`<button class="btn go" data-step="form">Answer the other ${open.length}</button>`:''}<button class="btn" id="again">Reset the mock-up</button></div></main>`;
+ if(st.step=='check')return`<header><h1>Send ${plural(c.length,'answer')}?</h1><p>An answer closes the decision for good.</p></header><main>${c.map(a=>`<div class="res"><span class="dim">${S[SO[a.n]].k}, #${a.n}</span><h3>${esc(a.q)}</h3><p>${esc(ans(a))}</p></div>`).join('')}<p class="dim" style="margin-top:12px">${open.length-c.length?plural(open.length-c.length,'decision')+' left blank and kept open.':''}</p><div class="row"><button class="btn go" id="send">Send</button><button class="btn" data-step="form">Change</button></div></main>`;
+ let p=-1;return`<header><h1>${open.length?plural(open.length,'decision'):'No decisions left'}</h1><p>${open.length?'Answer the ones you want. Blank ones stay open.':'New ones appear here.'}</p></header><main>${open.sort((a,b)=>SO[a.n]-SO[b.n]).map(a=>{const h=SO[a.n]!=p?`<h2>${S[p=SO[a.n]].k}</h2>`:'';return h+`<fieldset><legend>${esc(a.q)}</legend>${a.o.map((o,i)=>`<label class="op"><input type="radio" id="d-${a.n}-${i}" name="d-${a.n}" data-d="${a.n}" value="${i}"${st.pick[a.n]===i?' checked':''}><span>${esc(o)}${a.r==i?`<small>Recommended: ${esc(a.y)}</small>`:''}</span></label>`).join('')}<textarea id="own-${a.n}" data-own="${a.n}" rows="1" aria-label="Your own answer" placeholder="Or your own answer">${esc(st.own[a.n]||'')}</textarea></fieldset>`}).join('')}${open.length?'':'<div class="row"><button class="btn" id="again">Reset the mock-up</button></div>'}</main>`}};
+const ans=a=>st.own[a.n]?.trim()||(st.pick[a.n]>=0?a.o[st.pick[a.n]]:'');
+const I={you:['You','<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'],floor:['Floor','<path d="M3 21V9l6 4V9l6 4V4h5v17z"/>'],streams:['Streams','<path d="M4 6h16M4 12h10M4 18h13"/>'],decide:['Decide','<path d="m4 12 5 5L20 6"/>']};
+let view='you',timer=0,toast=null;
+function bar(){const b=$('#bar');let h='';
+ if(toast)h=`<span>${esc(toast.t)}</span><button class="btn" id="undo">Undo</button>`;
+ else if(view=='decide'&&st.step=='form'){const c=ASK.filter(a=>a.k=='Decide'&&!st.sent[a.n]&&ans(a)).length;if(c)h=`<span>${plural(c,'answer')} ready</span><button class="btn" data-step="check">Review</button>`}
+ else if(view=='floor'&&st.sel){const x=frame(st.m).find(x=>x.n==st.sel);if(x)h=`<span><b>#${x.n} ${esc(T[x.n])}</b><br>${S[SO[x.n]].k}. ${x.at=='you'?'Waiting on you':x.at=='done'?'Shipped':x.run?NM[x.at]+' for '+dur(st.m-x.t):'Queued for '+NM[x.at].toLowerCase()+' for '+dur(st.m-x.t)}</span><button class="btn" id="desel">Close</button>`}
+ b.hidden=!h;if(b.innerHTML!=h)b.innerHTML=h}
+function draw(move){const old={};if(move&&!calm)document.querySelectorAll('.cr').forEach(e=>old[e.dataset.n]=e.getBoundingClientRect());
+ const keep=view=='floor'&&$('#scrub'),html=V[view]();
+ if(keep){const t=document.createElement('template');t.innerHTML=html;$('main').replaceWith(t.content.querySelector('main'));$('output').textContent=t.content.querySelector('output').textContent;$('#play').textContent=timer?'Pause':'Replay 6 h';keep.value=st.m}
+ else $('#app').innerHTML=html;const n=asks().length;
+ $('nav').innerHTML=Object.entries(I).map(([k,[t,p]])=>`<a href="#${k}"${k==view?' aria-current="page"':''}>${g(p)}<span>${t}${k=='you'&&n?` <b>${n}</b>`:''}</span></a>`).join('');bar();
+ if(move&&!calm)document.querySelectorAll('.cr').forEach(e=>{const a=old[e.dataset.n],b=e.getBoundingClientRect();
+  if(!a)e.animate([{opacity:0,transform:'scale(.4)'},{opacity:1,transform:'none'}],250);else if(Math.abs(a.x-b.x)+Math.abs(a.y-b.y)>3)e.animate([{transform:`translate(${a.x-b.x}px,${a.y-b.y}px)`},{transform:'none'}],{duration:420,easing:'ease-in-out'})})}
+const sig=m=>F[m].map(x=>x.n+x.at+x.run).join();
+function stop(){clearInterval(timer);timer=0}
+function play(){if(st.m>=END)st.m=0;timer=setInterval(()=>{const a=st.m;st.m=Math.min(END,st.m+1);
+  if(sig(a)!=sig(st.m)||st.m%5==0||st.m==END){if(st.m==END)stop();draw(sig(a)!=sig(st.m))}},75);draw(1)}
+function go(){stop();const h=location.hash.slice(1);view=V[h]?h:'you';if(view!='floor')st.m=END;if(view=='decide'&&st.step=='done'&&!st.last)st.step='form';draw();scrollTo(0,0)}
+addEventListener('hashchange',()=>{toast=null;go()});
+addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;const d=t.dataset;
+ if(d.n){st.sel=st.sel==d.n?0:+d.n;draw()}
+ else if(t.id=='desel'){st.sel=0;draw()}
+ else if(t.id=='play'){if(timer){stop();draw()}else play()}
+ else if(d.close){st.closed[d.close]=1;toast={t:`#${d.close}: ${d.w}`,n:d.close};draw()}
+ else if(t.id=='undo'){delete st.closed[toast.n];toast=null;draw()}
+ else if(d.step){st.step=d.step;draw();scrollTo(0,0)}
+ else if(t.id=='send'){st.last=ASK.filter(a=>a.k=='Decide'&&!st.sent[a.n]&&ans(a)).map(a=>[a.n,a.n==315?'gone':ans(a)]);st.last.forEach(([n,r])=>st.sent[n]=r=='gone'?'gone':'sent');st.step='done';draw();scrollTo(0,0)}
+ else if(t.id=='again'){st={pick:{},own:{},sent:{},closed:{},open:{},step:'form',m:END,sel:0};location.hash='you';go()}});
+addEventListener('input',e=>{const d=e.target.dataset;if(d.d)st.pick[d.d]=+e.target.value;if(d.own)st.own[d.own]=e.target.value;
+ if(e.target.id=='scrub'){const a=st.m;stop();st.m=+e.target.value;const v=st.m;draw(sig(a)!=sig(v))}else bar()});
+addEventListener('toggle',e=>{if(e.target.dataset?.k)st.open[e.target.dataset.k]=e.target.open},true);
+window.claude?.hot?.snapshot?.(()=>({st}));
+const start=d=>{if(d?.st)st={...st,...d.st};go()};
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data);
+}</script></body></html>
