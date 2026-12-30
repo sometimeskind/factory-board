@@ -1503,6 +1503,7 @@ def build_server(
         - `chain-build:<repo>:<pr>`: carried
         - `chain-digest:<repo>:<pr>`: carried
         - `orphaned-limit:<repo>:<issue>`: closed, assessed
+        - `orphaned-pr-limit:<repo>:<pr>:<12 of the head>`: head-moved, merged, closed
 
         The result records the cause. Any other key or cause is refused. A decision the
         operator answered first is closed, and keeps its answer."""
@@ -2639,7 +2640,9 @@ def build_server(
             answer = answer_for("create", identity, created)
             if created.existing:
                 answer["note"] = (
-                    "A work item is open for this PR already, and it is not this run's: "
+                    "This run wrote this PR's work item already: name it in the close."
+                    if created.item.created_by == identity.caller.identity
+                    else "A work item is open for this PR already, and it is not this run's: "
                     "close with the outcome none."
                 )
             return answer

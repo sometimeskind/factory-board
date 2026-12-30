@@ -955,7 +955,7 @@ CLOSES_ON_KINDS: dict[str, tuple[str, ...]] = {
 # the repo's last name part, the PR (the issue, for orphaned-limit) and, where the question is
 # about one commit, the first 12 of the head; reverted-version's last part is the revert's PR.
 # The SQL's board_supersede_causes lists the same
-# (migrations/0039_supersede_reconciler_decisions.sql).
+# (migrations/0055_orphaned_pr_limit.sql).
 SUPERSEDE_CAUSES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (
         re.compile(r"dependency-block:[^:/#]+:[0-9]+:[0-9a-f]{12}"),
@@ -975,6 +975,10 @@ SUPERSEDE_CAUSES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (re.compile(r"chain-build:[^:/#]+:[0-9]+"), ("carried",)),
     (re.compile(r"chain-digest:[^:/#]+:[0-9]+"), ("carried",)),
     (re.compile(r"orphaned-limit:[^:/#]+:[0-9]+"), ("closed", "assessed")),
+    (
+        re.compile(r"orphaned-pr-limit:[^:/#]+:[0-9]+:[0-9a-f]{12}"),
+        ("head-moved", "merged", "closed"),
+    ),
 )
 
 

@@ -499,7 +499,9 @@ def test_a_decision_under_another_key_is_not_superseded(
 def test_no_other_item_under_the_key_is_superseded(
     app_url: str, owner: psycopg.Connection, row: dict[str, Any]
 ) -> None:
-    for item_id, (key, causes) in zip(IDS[:9], SUPERSEDED_ON.items(), strict=True):
+    for item_id, (key, causes) in zip(
+        IDS[: len(SUPERSEDED_ON)], SUPERSEDED_ON.items(), strict=True
+    ):
         write_decision(app_url, item_id, key=key, **row)
         with pytest.raises(psycopg.Error) as exc:
             supersede(app_url, causes[0], item_id=item_id)

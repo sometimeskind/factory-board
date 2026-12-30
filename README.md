@@ -512,7 +512,8 @@ under a key that names the question. When the fact it asked about goes away (the
 merged, the bot moved the head), nobody needs the answer. So `close_for_fact` with
 `superseded` true closes such a decision, though the operator holds it, when its key and the
 cause are in this table (homelab#4181, homelab#4376,
-`migrations/0039_supersede_reconciler_decisions.sql`):
+`migrations/0039_supersede_reconciler_decisions.sql`,
+`migrations/0055_orphaned_pr_limit.sql`):
 
 | Key | Causes |
 |---|---|
@@ -525,6 +526,7 @@ cause are in this table (homelab#4181, homelab#4376,
 | `chain-build:<repo>:<pr>` | `carried` |
 | `chain-digest:<repo>:<pr>` | `carried` |
 | `orphaned-limit:<repo>:<issue>` | `closed`, `assessed` |
+| `orphaned-pr-limit:<repo>:<pr>:<12 of the head>` | `head-moved`, `merged`, `closed` |
 
 - **`<repo>`** is the last part of the repo's name, with no owner.
 - **The result** is `{"cause": <cause>}`. It answers nothing for the operator: it takes the
@@ -770,6 +772,8 @@ its `refresh.py`). It is the dispatcher's, read-only.
   issue's `work` item as an assess close carries it, `IssueWork` without `kind`, `issue`,
   `follows` and `done_when`, which the board and the runner fill. Those leave its
   `properties` and `required`, and every definition stays, as `refresh.py` keeps them.
+  `continuation` is on assess's alone too: the item that sends the PR the run assesses back to
+  work, `Work` without `kind`, `repo` and `number`, cut the same way.
   `releases` holds each reason its run may release with, and whether it needs `not_before`
   (only `not-live`). `format` says how the result file holds them.
 - `board` names this repository, the commit the image was built from and Pydantic's version.
@@ -1612,8 +1616,8 @@ issue since the operator last acted on it (SQLSTATE `BRD04`; the store raises
 
 - Counted: a `work` item about the issue, created by a `run:` identity or by the board
   (the next item, below), however it closed.
-- Not counted: a continuation item (about its PR, written by the reconciler) and a
-  session's `work` item.
+- Not counted: a continuation item (about its PR, written by the reconciler or by an assess
+  run on that PR) and a session's `work` item.
 - Writing the `work` item that is still open again is not a fourth: the open one stands.
 
 **The issue's next work item** (`migrations/0017_work_run.sql`). One agent takes an issue
