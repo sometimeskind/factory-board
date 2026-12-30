@@ -74,6 +74,9 @@ class OperatorEntry:
     free_text: bool = False
     url: str | None = None
     options: tuple[str, ...] = ()
+    # The number of the option a decision's writer recommends, from 1, and why.
+    recommended: int | None = None
+    recommended_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -250,9 +253,14 @@ def _operator_entry(item: Item, now: datetime) -> OperatorEntry:
     except (ToolError, ValueError):
         # One item that can't be shown does not cost the operator the page.
         return entry
-    options: tuple[str, ...] = ()
     if item.kind == OperatorKind.DECISION.value:
-        options = tuple(shown["fields"]["options"])
+        fields = shown["fields"]
+        entry = replace(
+            entry,
+            options=tuple(fields["options"]),
+            recommended=fields.get("recommended"),
+            recommended_reason=fields.get("recommended_reason"),
+        )
     return replace(
         entry,
         fits=True,
@@ -261,7 +269,6 @@ def _operator_entry(item: Item, now: datetime) -> OperatorEntry:
         commands=tuple(shown["commands"]),
         free_text=shown["free_text"],
         url=shown["url"],
-        options=options,
     )
 
 

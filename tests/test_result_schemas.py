@@ -2,8 +2,9 @@
 
 tests/results/ holds the factory's committed copies, which its `factory/results/refresh.py`
 wrote from factory-board 57a5214 (sometimeskind/factory#33). The models they were built from
-have changed since in one field, an incident close's `data_at_risk` (homelab#4664), which is
-added to the copy here. So the board's own must match them field for field: the factory then
+have changed since in three fields, which are added to the copies here: an incident close's
+`data_at_risk` (homelab#4664), and a decision's `recommended` and `recommended_reason`
+(homelab#4742). So the board's own must match them field for field: the factory then
 checks a run's result against the running board instead of a copy.
 """
 
@@ -131,6 +132,24 @@ def test_assess_s_schema_has_chunk_closed_under_a_wait_s_facts() -> None:
     assert chunk_closed["additionalProperties"] is False
     chunk = chunk_closed["properties"]["chunk"]
     assert (chunk["type"], chunk["exclusiveMinimum"]) == ("integer", 0)
+
+
+async def test_a_run_s_decision_may_recommend_an_option(board: Board) -> None:
+    # homelab#4742: in the schema of every stage whose run may write a decision, as served.
+    served = (await board.call(AS_DISPATCHER, "result_schemas"))["stages"]
+    writers = {stage for stage, kinds in RUN_CREATES.items() if "decision" in kinds}
+    assert "work" in writers
+    for stage in writers:
+        decision = served[stage]["creates"]["decision"]
+        number, none = decision["properties"]["recommended"]["anyOf"]
+        assert number == {"type": "integer", "minimum": 1, "maximum": 10}
+        assert none == {"type": "null"}
+        reason, none = decision["properties"]["recommended_reason"]["anyOf"]
+        assert reason == {"type": "string", "minLength": 1, "maxLength": 500}
+        assert none == {"type": "null"}
+        # A decision without them is still one, and any other field is still refused.
+        assert decision["required"] == ["summary", "options"]
+        assert decision["additionalProperties"] is False
 
 
 def test_only_a_deploy_check_releases_and_needs_a_time() -> None:

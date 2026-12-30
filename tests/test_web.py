@@ -906,6 +906,30 @@ async def test_the_board_panel_shows_the_operator_s_items_marked(
     assert f'href="https://github.com/{REPO}/pull/202"' in entry_of(page, merge)
 
 
+async def test_the_board_panel_marks_a_decision_s_recommended_option(
+    settings: ServerSettings, store: Store
+) -> None:
+    decision = choice(101, "cool it", "leave it", "sell it")
+    advice = {"recommended": 2, "recommended_reason": f"It cools by itself {HOSTILE}"}
+    advised = replace(decision, fields={**decision.fields, **advice})
+    item = await written(store, SESSION, advised)
+    plain = await written(store, SESSION, choice(102, "cool it", "leave it"))
+
+    # page_of finds no `<script` and no `<form` in it.
+    page = await page_of(settings, store)
+    entry = entry_of(page, item)
+    # The mark and the reason are inside the second option, and on no other.
+    options = entry.split("<p>Options:</p>", 1)[1]
+    first, second, third = (part.split("</li>", 1)[0] for part in options.split("<li>")[1:])
+    assert (first, third) == ("cool it", "sell it")
+    assert second.startswith("leave it")
+    assert f"<strong>Recommended:</strong> It cools by itself {ESCAPED}" in second
+    assert "Recommended" not in entry_of(page, plain)
+    # Nothing is preselected: the page has no control, so none is checked or selected.
+    for control in ("<input", "<select", "<option", "checked", "selected"):
+        assert control not in page
+
+
 async def test_the_board_panel_shows_a_command_built_from_checked_fields(
     settings: ServerSettings, store: Store
 ) -> None:

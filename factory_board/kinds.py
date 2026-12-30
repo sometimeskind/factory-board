@@ -777,15 +777,40 @@ class MusicTool(_OperatorItem):
         )
 
 
+# How many options a decision has at most.
+MAX_OPTIONS = 10
+
+
 class Decision(_OperatorItem):
     kind: Literal["decision"] = "decision"
     # A sentence each.
-    options: tuple[Prose, ...] = Field(min_length=2, max_length=10)
+    options: tuple[Prose, ...] = Field(min_length=2, max_length=MAX_OPTIONS)
+    # The option its writer recommends, by its number from 1 as `answer` counts them, and why,
+    # in a sentence (homelab#4742): both or neither. Advice only: nothing is chosen by it. Left
+    # out of the fields when None, so a decision without them reads as before.
+    recommended: Annotated[int, Field(strict=True, ge=1, le=MAX_OPTIONS)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    recommended_reason: Prose | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _options_differ(self) -> Self:
         if len(set(self.options)) != len(self.options):
             raise ValueError("the options must differ")
+        return self
+
+    @model_validator(mode="after")
+    def _recommends_one_of_the_options_with_a_reason(self) -> Self:
+        if self.recommended is None:
+            if self.recommended_reason is not None:
+                raise ValueError("recommended_reason is set but recommended is not")
+            return self
+        if self.recommended_reason is None:
+            raise ValueError("recommended needs a recommended_reason")
+        if self.recommended > len(self.options):
+            raise ValueError(
+                f"recommended is the number of an option, from 1 to {len(self.options)}"
+            )
         return self
 
     def render(self, subject: Subject) -> Rendered:
