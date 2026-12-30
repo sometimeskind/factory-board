@@ -1,8 +1,8 @@
 """The runs' records widened (homelab#3677): a record also holds how the harness said the run
 ended, its calls through the Grafana gate, what the egress check did with its writes, and
-what it wanted; the board stores it on the claim, and factory_history returns each claim
-with its record. The board and its helpers are test_server.py's. Every name and number
-here is invented.
+what it wanted, and since homelab#3107 the variant it ran under; the board stores it on the
+claim, and factory_history returns each claim with its record. The board and its helpers are
+test_server.py's. Every name and number here is invented.
 """
 
 from __future__ import annotations
@@ -30,7 +30,8 @@ ASKER = "20260101-assess-01"
 RECORDED = "20260101-review-01"
 UNRECORDED = "20260101-review-02"
 
-NEW_FIELDS = ("harness_end", "grafana", "egress", "wanted")
+VARIANT_FIELDS = ("effort", "harness", "role_sha")
+NEW_FIELDS = ("harness_end", "grafana", "egress", "wanted", *VARIANT_FIELDS)
 WANT: dict[str, Any] = {"capability": "web", "effect": "blocked", "why": "the upstream changelog"}
 WIDE: dict[str, Any] = {
     "run": RECORDED,
@@ -46,6 +47,9 @@ WIDE: dict[str, Any] = {
     "grafana": {"calls": 4, "refused": 1, "line_queries": 2},
     "egress": {"checked": 9, "refused": 0},
     "wanted": [{"capability": "metrics", "effect": "slower", "why": "in Prometheus only"}],
+    "effort": "high",
+    "harness": "claude",
+    "role_sha": "0123456789ab",
 }
 
 
@@ -129,6 +133,7 @@ async def test_a_record_without_the_new_fields_is_stored_as_before(
     assert run.record == NewRunRecord(**bare)
     assert (run.record.harness_end, run.record.grafana, run.record.egress) == (None, None, None)
     assert run.record.wanted is None
+    assert (run.record.effort, run.record.harness, run.record.role_sha) == (None, None, None)
 
 
 async def test_the_same_widened_record_again_changes_nothing(
@@ -151,6 +156,9 @@ async def test_the_same_widened_record_again_changes_nothing(
         {"egress": None},
         {"wanted": []},
         {"wanted": None},
+        {"effort": "medium"},
+        {"harness": None},
+        {"role_sha": "ba9876543210"},
     ],
 )
 async def test_a_record_that_differs_in_a_new_field_is_refused(
@@ -184,6 +192,10 @@ BAD_RECORDS: dict[str, dict[str, Any]] = {
     "six wants": WIDE | {"wanted": SIX_WANTS},
     "an unknown capability": WIDE | {"wanted": [WANT | {"capability": "root"}]},
     "an unknown field in a want": WIDE | {"wanted": [WANT | {"note": "x"}]},
+    "an effort outside its pattern": WIDE | {"effort": "High"},
+    "a harness with a space": WIDE | {"harness": "claude code"},
+    "a role hash in capitals": WIDE | {"role_sha": "0123456789AB"},
+    "a whole role hash": WIDE | {"role_sha": "0" * 64},
     "a want on two lines": WIDE | {"wanted": [WANT | {"why": "one\ntwo"}]},
 }
 
@@ -199,8 +211,10 @@ async def test_report_run_refuses_a_new_field_that_is_not_typed_and_bounded(
 
 
 INSERT = (
-    "INSERT INTO run_records (run, outcome, minutes, harness_end, grafana, egress, wanted) "
-    "VALUES (%(run)s, 'ready', 12, %(harness_end)s, %(grafana)s, %(egress)s, %(wanted)s)"
+    "INSERT INTO run_records (run, outcome, minutes, harness_end, grafana, egress, wanted, "
+    "effort, harness, role_sha) "
+    "VALUES (%(run)s, 'ready', 12, %(harness_end)s, %(grafana)s, %(egress)s, %(wanted)s, "
+    "%(effort)s, %(harness)s, %(role_sha)s)"
 )
 
 
@@ -220,6 +234,10 @@ INSERT = (
         ("egress", Jsonb(3)),
         ("wanted", Jsonb({"capability": "web"})),
         ("wanted", Jsonb([WANT] * 6)),
+        ("effort", "High"),
+        ("harness", "claude code"),
+        ("role_sha", "0123456789AB"),
+        ("role_sha", "0123456789a"),
     ],
 )
 async def test_the_table_holds_the_new_fields_bounds(
@@ -235,6 +253,9 @@ async def test_the_table_holds_the_new_fields_bounds(
         "grafana": Jsonb({"calls": 0, "line_queries": 1_000_000}),
         "egress": Jsonb({}),
         "wanted": Jsonb([WANT]),
+        "effort": "high",
+        "harness": "agy",
+        "role_sha": "0123456789ab",
     }
     owner.execute(INSERT, row | good)
     assert len(records(owner)) == 1
