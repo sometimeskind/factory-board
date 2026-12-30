@@ -372,7 +372,7 @@ held a stream open.
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `report_issues`, `heartbeat`, `pause`, `lift_incident_pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `result_schemas`, `get_item`, `list_pipeline_items`, `list_assessments` |
-| Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`; an incident run also `add_timeline_entry`, `fold_page`, `pause_for_incident`, `write_work_item`; a plan run also `my_issue_items`; a postmortem run also `get_item`, for the incident item its own item names |
+| Run | `my_item`, `close_my_item`, `release_my_item`, `create_item`; an assess run also `my_issue_items`, `write_work_item`, `write_continuation_item`; an incident run also `add_timeline_entry`, `fold_page`, `pause_for_incident`, `write_work_item`; a plan run also `my_issue_items`; a postmortem run also `get_item`, for the incident item its own item names |
 | Gateway | `list_runs`, `record_run` ([The gateway's runs](#the-gateways-runs)), `whose_token` ([A run's gateway token](#a-runs-gateway-token)), `record_refusal` ([What the gateway refused](#what-the-gateway-refused)), `record_grant`, `list_revokes` ([What the gateway granted](#what-the-gateway-granted)), `open_approver`, `withdraw_approver` ([The approver stage](#the-approver-stage)), `factory_history` ([The factory's history](#the-factorys-history)) |
 
 The operator and a session also have `list_pipeline_items` and `list_assessments`: the
@@ -1093,7 +1093,7 @@ run holds.
   | `summary` | The reason, in a line |
   | `done_when` | A row per done-when item of the issue: `item`, `state` (`met`, `unmet`, `cannot-judge`), `evidence`, a pointer, and how the item is verified: `kind` (`ci`, `probe` or `operator`; optional until the assess role writes it, homelab#3638) and `probe`, which the kind `probe` needs and no other kind takes ([Probes](#probes)). A `wait` has a row that can't be judged; a `close` has every row met, and at least one, unless it names `not_planned` |
   | `rubric` | Every check once (`verifiable`, `one-behaviour`, `prs-alone`, `located`), each with an `outcome` and a `note`, which a `fail` needs. `work` has no failed check |
-  | `work` | For `work` only: the `work` item the run wrote with `write_work_item` |
+  | `work` | For `work` only: the `work` item the run wrote with `write_work_item`, or on a PR with `write_continuation_item` |
   | `items` | The operator's items the run wrote. `operator` and `plan` need one that holds the issue (its ticket is the issue, `holds` true); a `plan` has a `session` item among them, unless it names `plan`; `none` has no item |
   | `plan` | For `plan` only, on an assess item about an issue (homelab#4046): `why` (`repositories`, `size` or `more-chunks`: the work gate failed on the repository count or the size alone), `repos` (1 to 10, each once) and an optional `note`. The board writes the issue's `plan` item from it, in the close's transaction (`migrations/0031_plan_kind.sql`), and the close then needs no item of the operator's. Left out of the result when not given |
   | `wait` | For `wait` only: `not_before` (ahead, at most 90 days), `note`, and optionally `on`, the facts the issue waits for (homelab#4115): 1 to 10, each once, each one of `{"fact": "issue-closed", "repo", "number"}`, `{"fact": "pr-merged", "repo", "number"}`, `{"fact": "pr-live", "repo", "number"}`, `{"fact": "item-closed", "id"}` and `{"fact": "chunk-closed", "repo", "number", "chunk"}`. The last (homelab#4662) is a chunk of a parent issue's `## Order` list, whose issue may not be filed yet: `repo` and `number` name the parent, `chunk` is the chunk's number in the list, from 1, and the fact is true once the chunk's issue is closed. The board writes the issue's next `assess` item from it, in the close's transaction (`migrations/0016_assess_run.sql`): reason `dated`, the note in its fields, and the facts as `waits_on` (`migrations/0032_waits_on.sql`), which `list_pipeline_items` shows the reconciler. `not_before` stays the fallback. A fact that comes true wakes the item before it, with the reason `waited-fact` and the fact in `woken_by`: the reconciler wakes `issue-closed`, `pr-merged` and `chunk-closed`, the board `item-closed` and `pr-live` ([What the board does by itself](#what-the-board-does-by-itself)). An `item-closed` or `pr-live` fact that is true already when the close is written wakes the item at once (`migrations/0034_wait_facts_wake.sql`): it is due now, with `["dated", "waited-fact"]` and those facts in `woken_by`. When a wake waited on the held item, the item that wake wrote takes the reason, the note and the facts and stays due now |
@@ -1180,7 +1180,7 @@ run holds.
   (`migrations/0016_assess_run.sql`), and a run that holds an open `incident` item may
   insert one `work` item per issue, held by nobody
   (`migrations/0030_incident_fold_and_run_writes.sql`).
-- An assess run has two more tools. `my_issue_items` reads every item about its issue,
+- An assess run has three more tools. `my_issue_items` reads every item about its issue,
   open and closed, each with the operator's replies: the items whose subject is the issue,
   and the operator's PR and keyed items that name it as their ticket; the newest 50. A `plan`
   run has `my_issue_items` too, for the issue it plans.
@@ -1193,6 +1193,12 @@ run holds.
   first without a bump. An open one is returned in its place, with its own urgency. The board refuses
   a fourth since the operator last acted on the issue (`BRD04`); the run then writes a
   `decision` item and closes as `operator`.
+- On an assess item about a PR, `write_continuation_item(head_sha, cause)` sends that PR back to
+  work (homelab#3662): it writes the PR's continuation item (`Work`), urgent exactly when the
+  `assess` item is, and the close names it as `work`. The PR is the one the item is about; an
+  open `work` item on it is returned in its place. The database holds the run to that PR
+  (`migrations/0054_assess_continuation.sql`). The board doesn't know the PR's branch: that only
+  the factory's own is worked is the assess role's rule.
 - An incident run writes a `work` item with `write_work_item` too, naming the issue in
   `issue` (`{"repo", "number"}`, which an assess run leaves out): one per issue, urgent as
   the page is, with no `input_hash`. The fix-forward limit neither counts it nor refuses it

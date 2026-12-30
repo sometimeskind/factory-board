@@ -199,6 +199,65 @@ def test_a_run_whose_assess_claim_ended_inserts_no_work_item(
         insert_work_as_run(app_url)
 
 
+# ---- an assess run's continuation item (0054) ----
+
+CONTINUATION: dict[str, object] = {"subject_type": "pr", "subject_ref": "202"}
+
+
+def holds_pr_assess(owner: psycopg.Connection, expires: str = "1 hour") -> None:
+    """The run of helpers.RUN holds PR 202's open assess item."""
+    insert_stage_row(
+        owner,
+        "eeeeeeee",
+        assignee="assess",
+        subject_type="pr",
+        subject_ref="202",
+        claimed_by=RUN.identity,
+    )
+    owner.execute(
+        "UPDATE items SET claim_expires = now() + %s::interval WHERE kind = 'assess'", (expires,)
+    )
+
+
+def test_an_assess_run_on_a_pr_inserts_its_continuation_item(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    holds_pr_assess(owner)
+    insert_work_as_run(app_url, **CONTINUATION)
+    assert kinds(owner) == [("assess", VALID_CREATOR), ("work", RUN.identity)]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"subject_ref": "203"},
+        {"subject_repo": "example/other"},
+        {"subject_type": "issue"},
+        {"claimed_by": RUN.identity},
+        {"assignee": "review"},
+        {"assignee": "merge"},
+    ],
+    ids=["another pr", "another repo", "an issue", "held", "a review item", "a merge item"],
+)
+def test_an_assess_run_on_a_pr_inserts_no_other_stage_item(
+    app_url: str, owner: psycopg.Connection, overrides: dict[str, object]
+) -> None:
+    holds_pr_assess(owner)
+    with pytest.raises(errors.InsufficientPrivilege, match="items_insert_no_run_stage_item"):
+        insert_work_as_run(app_url, **(CONTINUATION | overrides))
+
+
+def test_a_run_whose_pr_assess_claim_ended_inserts_no_continuation(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    holds_pr_assess(owner, expires="-1 minute")
+    with pytest.raises(errors.InsufficientPrivilege, match="items_insert_no_run_stage_item"):
+        insert_work_as_run(app_url, **CONTINUATION)
+
+
+# ---- the dated item of a wait ----
+
+
 def test_a_wait_whose_date_does_not_parse_closes_and_writes_nothing(
     app_url: str, owner: psycopg.Connection
 ) -> None:
