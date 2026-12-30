@@ -673,6 +673,10 @@ class NewRunRecord:
     grafana: dict[str, int] | None = None
     egress: dict[str, int] | None = None
     wanted: list[dict[str, Any]] | None = None
+    # Since migrations/0056: the rest of the variant beside `model`.
+    effort: str | None = None
+    harness: str | None = None
+    role_sha: str | None = None
 
 
 @dataclass(frozen=True)
@@ -720,6 +724,9 @@ _RUN_RECORD_COLUMNS = (
     "grafana",
     "egress",
     "wanted",
+    "effort",
+    "harness",
+    "role_sha",
 )
 # The record's columns that hold JSON.
 _RUN_RECORD_JSON = frozenset({"grafana", "egress", "wanted"})

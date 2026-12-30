@@ -743,10 +743,13 @@ hold counts and names only: no text from a run's stream.
   it may also hold how the harness said the run ended (`harness_end`, a state name that may
   hold `_`), the run's calls through the Grafana gate and what the egress check did with its
   writes (`grafana` and `egress`, each at most 20 counts by name), and the capabilities its
-  result said it wanted (`wanted`, as a stage's close carries it). Each is optional, and a
-  record without them is stored as before. A run that was never claimed is refused. A claim takes one record: the same
-  record sent again answers `already-recorded` and changes nothing (the tick retries after a
-  failed call), and a different one is refused. The gateway's `record_run` is another tool
+  result said it wanted (`wanted`, as a stage's close carries it). Since
+  `migrations/0056_run_record_variant.sql` (homelab#3107) it may hold the rest of the variant
+  the run ran under beside its model: the effort (`effort`), the program that ran the model
+  (`harness`) and the first 12 hex digits of a hash of the role's text (`role_sha`). Each is
+  optional, and a record without them is stored as before. A run that was never claimed is
+  refused. A claim takes one record: the same record sent again answers `already-recorded` and
+  changes nothing (the tick retries after a failed call), and a different one is refused. The gateway's `record_run` is another tool
   ([The gateway's runs](#the-gateways-runs)).
 - Every field is typed and bounded, and every state name (outcome, gate, action, model, tool
   name, seat, run) must match a pattern; an unknown field is refused, not stored. The

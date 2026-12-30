@@ -2440,6 +2440,9 @@ class TickStatus(_Model):
 # state name that may hold `_` (homelab#3677). The SQL's CHECK
 # (migrations/0026_run_records_widened_and_history_gate.sql) uses the same pattern.
 HarnessEnd = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,39}$")]
+# The first 12 hex digits of the hash of a role's text and scripts (homelab#3107). The SQL's
+# CHECK (migrations/0056_run_record_variant.sql) uses the same pattern.
+RoleSha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{12}$")]
 # The name of a count in a run's record (`calls`, `refused`, `line_queries`).
 CountName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,39}$")]
 # How many names a map of counts holds.
@@ -2463,8 +2466,13 @@ class RunRecord(_Model):
     w7_start: Points | None = None
     w7_end: Points | None = None
     minutes: RunMinutes
-    # The model the run started on.
+    # The variant the run ran under (homelab#3107): the model it started on, the effort its
+    # role's settings named, the program that ran the model (`claude`, `agy`), and the role's
+    # text and scripts.
     model: ModelId | None = None
+    effort: StateName | None = None
+    harness: StateName | None = None
+    role_sha: RoleSha | None = None
     # How the harness said the run ended (homelab#3677).
     harness_end: HarnessEnd | None = None
     # The run's calls through the Grafana gate, and what the egress check did with its
