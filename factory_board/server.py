@@ -443,6 +443,12 @@ def claim_view(claim: Claim) -> dict[str, Any]:
     return out
 
 
+def claims_view(claims: Sequence[Claim]) -> dict[str, Any]:
+    """An item's claims as a list of items shows them: under `claims`, and nothing when no
+    run claimed it."""
+    return {"claims": [claim_view(claim) for claim in claims]} if claims else {}
+
+
 def refusals_view(refusals: Sequence[Refusal]) -> dict[str, Any]:
     """What the tool gateway refused, as a claim or an item shows it: under `wanted`, and
     nothing when it refused nothing. A run's own `wanted` is in its result and its record."""
@@ -882,6 +888,16 @@ def build_server(
 
         return await call("get_item", EVERY_READER | RUN, run)
 
+    async def assessed_views(identity: Identity, items: Sequence[Item]) -> list[dict[str, Any]]:
+        """Listed items, each closed assess item with its claims: when its run was claimed is
+        when the assessment began (homelab#4771). What the gateway refused or granted a run is
+        not on the claim here, as it is in get_item."""
+        ids = [
+            item.id for item in items if item.kind == StageKind.ASSESS.value and not item.is_open
+        ]
+        claims = await store.claims_by_item(identity.caller, ids)
+        return [view(item) | claims_view(claims.get(item.id, ())) for item in items]
+
     async def list_pipeline_items(
         repo: Annotated[
             Repo | None, Field(description="only this repo's items; none for every repo")
@@ -896,7 +912,8 @@ def build_server(
         and pr-merge item, and the operator's open items the caller wrote itself. An item
         lists under `wanted` the requests the tool gateway refused its runs, each with its
         run; what a run itself wanted is in the item's result. Under `grants` it lists what
-        the gateway granted its runs, each with its run and its state."""
+        the gateway granted its runs, each with its run and its state. A closed assess item
+        has the runs that claimed it under `claims`, oldest first."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             if closed_since is not None and closed_since.tzinfo is None:
@@ -907,10 +924,10 @@ def build_server(
             granted = await store.list_grants(identity.caller, ids)
             return {
                 "items": [
-                    view(item)
-                    | refusals_view(refused.get(item.id, ()))
-                    | grants_view(granted.get(item.id, ()))
-                    for item in items
+                    shown
+                    | refusals_view(refused.get(shown["id"], ()))
+                    | grants_view(granted.get(shown["id"], ()))
+                    for shown in await assessed_views(identity, items)
                 ]
             }
 
@@ -918,11 +935,12 @@ def build_server(
 
     async def list_assessments(repo: Repo) -> dict[str, Any]:
         """For each issue of a repo that was ever assessed: its last closed assess item, with
-        the staleness hash it was assessed under and its result."""
+        the staleness hash it was assessed under, its result and, under `claims`, the runs
+        that claimed it, oldest first."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             items = await store.last_assessments(identity.caller, repo)
-            return {"items": [view(item) for item in items]}
+            return {"items": await assessed_views(identity, items)}
 
         return await call("list_assessments", EVERY_READER, run)
 

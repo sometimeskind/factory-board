@@ -1060,6 +1060,10 @@ check the caller; no tier may write the claim columns or the counters.
   claimed, how the claim ended (`closed`, `released` with its reason, `expired`), and what
   the tool gateway refused the run ([What the gateway refused](#what-the-gateway-refused))
   and granted it ([What the gateway granted](#what-the-gateway-granted)).
+- `list_assessments` and `list_pipeline_items` show a closed `assess` item's `claims` too, oldest
+  first, without what the gateway refused and granted: the reconciler counts from the
+  `claimed_at` of the last one, when the assessment began (homelab#4771). The key is absent on
+  an item no run claimed, and on an open item or another stage's in these lists.
 
 ### A run's tools
 
