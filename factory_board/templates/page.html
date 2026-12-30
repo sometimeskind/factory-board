@@ -38,7 +38,9 @@
 <p>Options:</p>
 <ol>
 {% for option in item.options %}
-<li>{{ option }}</li>
+<li>{{ option }}{% if loop.index == item.recommended %}
+<p><strong>Recommended:</strong> {{ item.recommended_reason }}</p>
+{% endif %}</li>
 {% endfor %}
 </ol>
 {% endif %}

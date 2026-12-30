@@ -43,9 +43,15 @@ renders each one's command and picks its machine, except where the writer picks:
 | `terraform-apply` | module (`talos`, `backblaze`, `desec`, `cloudflare`, `tailscale`, `hetzner`, `uptimerobot`, `silhouette`), the PR, `expected_plan` | `just plan-<module>`, then `just apply-<module>`; for `silhouette`, `just infra/silhouette/tf plan`, then `just infra/silhouette/tf apply`, both from the root of a `sometimeskind/factory` checkout | `workstation` |
 | `kubectl` | one of four actions: `rollout restart`, `create job` from a CronJob, `delete`, `annotate` (an Argo CD refresh), each with its namespace and names, checked against Kubernetes' name patterns | a bare `kubectl …` | `phone-vm`, or `workstation` with `break_glass` and its reason |
 | `music-tool` | a tool and its arguments | the tool call | `browser` |
-| `decision` | 2 to 10 distinct options | none | none |
+| `decision` | 2 to 10 distinct options; optionally the one its writer recommends, `recommended` and `recommended_reason` | none | none |
 | `session` | a prompt, shown as free text | the prompt | `pilot` |
 | `manual` | a free-text command and its machine | the command | the writer's: `browser`, `phone-vm`, `workstation`, `pilot`, or `other` with a `place` |
+
+A `decision` may name the option its writer recommends (homelab#4742): `recommended` is the
+option's number, counted from 1 as `answer` counts them, and `recommended_reason` says why, in
+one sentence. They go together: one without the other is refused, and so is a number that is no
+option's. It is advice only. Nothing is preselected, and the operator answers as before. A
+decision without them has neither field.
 
 ## Layout
 
@@ -345,7 +351,7 @@ own database and nothing else: not Prometheus, not GitHub.
 
 | Panel | Shows | From | Its age |
 |---|---|---|---|
-| Board, waiting on the operator | The operator's open items, deferred ones included: what can be done now (urgent first, then the oldest), then what waits on another item, then what is deferred. Each has its kind, ID, subject and summary, its command and where to run it as `get_item` renders them, and a decision its options. Urgent, deferred and waiting ones are marked | `list_open` | The time of the request |
+| Board, waiting on the operator | The operator's open items, deferred ones included: what can be done now (urgent first, then the oldest), then what waits on another item, then what is deferred. Each has its kind, ID, subject and summary, its command and where to run it as `get_item` renders them, and a decision its options, the recommended one marked with its reason. Urgent, deferred and waiting ones are marked | `list_open` | The time of the request |
 | Board, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The same |
 | Issues | Every open issue in the reconciler's snapshot, oldest first, with its state and the state's reason, and a parent's open sub-issues under it | `issue_snapshot` ([The issue snapshot](#the-issue-snapshot)) | When each repo's snapshot was received |
 | Factory, the pause and the seats | The pause with its reason, and an incident's with its incidents and the merges they blame. Each run that is going: its seat, stage, item, issue or PR, its minutes against the cap (marked once the claim ran out), and its turns, tool calls by tool name and last activity | `pause_state`, `running_claims`; the progress from `tick_status`, by the run's ID ([What the tick reports](#what-the-tick-reports)) | The time of the request; for the progress, the time of the tick's last pass (`at`) |
@@ -362,7 +368,8 @@ own database and nothing else: not Prometheus, not GitHub.
 - **Read-only.** The page has no form and asks for no change. A claim that ran out is
   counted by the dispatcher's `list_claimable`, not by the page.
 - **Escaping.** Jinja2 escapes every value. Text an agent wrote (a summary, a command, an
-  option, an issue's title) is shown as it is written, with no Markdown.
+  option, a recommendation's reason, an issue's title) is shown as it is written, with no
+  Markdown.
 - **An item whose fields no longer fit its kind** is listed with a line that says so, without
   its command. An empty list says that it is empty, and so does a tick status, a snapshot or a
   run record that was never reported.

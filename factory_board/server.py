@@ -1094,6 +1094,9 @@ def build_server(
         Commands are built from checked fields; only `manual` and `session` carry your own
         text, which the operator is shown as unchecked.
 
+        A decision may name the option you recommend: `recommended`, its number from 1, and
+        `recommended_reason`, why, in one sentence. Give both or neither.
+
         `after` names items this one waits on, for a step that makes sense only once another
         is done: until they are closed the operator can't mark it done or answer it. If one
         of them is rejected or closed with a reply, this item is closed with it. It is set

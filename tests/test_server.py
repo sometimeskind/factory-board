@@ -481,6 +481,51 @@ async def test_answer_takes_an_option_or_a_text(board: Board) -> None:
         await board.call(AS_OPERATOR, "answer", item_id=await board.create(MANUAL), option=1)
 
 
+RECOMMENDED: dict[str, Any] = {"recommended": 2, "recommended_reason": "It cools by itself."}
+
+
+async def test_a_decision_s_recommended_option_is_listed_and_got_with_its_reason(
+    board: Board,
+) -> None:
+    item_id = await board.create(DECISION | RECOMMENDED)
+    (listed,) = (await board.call(AS_OPERATOR, "list_items"))["items"]
+    got = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    for entry in (listed, got):
+        assert entry["id"] == item_id
+        assert entry["fields"] == DECISION | RECOMMENDED
+
+    # It is advice: the operator still answers, with any option.
+    with pytest.raises(ToolError, match="give an option or a text"):
+        await board.call(AS_OPERATOR, "answer", item_id=item_id)
+    await board.call(AS_OPERATOR, "answer", item_id=item_id, option=1)
+    closed = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    assert closed["result"] == {"option": 1, "answer": "cool it"}
+
+
+async def test_a_decision_with_no_recommendation_is_listed_and_got_as_before(board: Board) -> None:
+    item_id = await board.create(DECISION)
+    (listed,) = (await board.call(AS_OPERATOR, "list_items"))["items"]
+    got = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    assert listed["fields"] == got["fields"] == DECISION
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"recommended": 2},
+        {"recommended_reason": "It cools by itself."},
+        RECOMMENDED | {"recommended": 0},
+        RECOMMENDED | {"recommended": 3},
+    ],
+)
+async def test_half_a_recommendation_or_one_of_no_option_is_refused(
+    board: Board, change: dict[str, Any]
+) -> None:
+    with pytest.raises(ToolError, match="recommended"):
+        await board.call(AS_SESSION, "create_item", item=DECISION | change)
+    assert (await board.call(AS_OPERATOR, "list_items"))["items"] == []
+
+
 async def test_reply_closes_a_held_item_and_only_attaches_to_another(board: Board) -> None:
     held = await board.create(MANUAL)
     replied = await board.call(AS_OPERATOR, "reply", item_id=held, text="did it by hand")

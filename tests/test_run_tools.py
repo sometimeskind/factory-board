@@ -387,6 +387,13 @@ async def test_stuck_closes_with_the_decision_the_run_wrote(board: Board) -> Non
     assert answered["status"].startswith("answered")
 
 
+async def test_a_run_s_decision_keeps_its_recommended_option(board: Board) -> None:
+    run, _, _ = await running(board)
+    advice = {"recommended": 1, "recommended_reason": "It has not cooled in a day."}
+    mine = (await board.call(run, "create_item", item=RUN_DECISION | advice))["item"]
+    assert mine["fields"] == RUN_DECISION | advice
+
+
 async def test_a_run_writes_only_the_kinds_its_stage_may(board: Board) -> None:
     run, _, _ = await running(board)
     with pytest.raises(ToolError, match="a deploy-check run writes decision items, not a manual"):

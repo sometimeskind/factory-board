@@ -913,6 +913,54 @@ def test_a_bad_decision_is_refused(options: list[object]) -> None:
     assert "options" in refused(item("decision", options=options))
 
 
+RECOMMENDED: dict[str, object] = {
+    "recommended": 2,
+    "recommended_reason": "The old widget has no spare parts.",
+}
+
+
+def test_a_decision_may_recommend_an_option_with_a_reason() -> None:
+    options = ["Keep the old widget.", "Replace it with the new one."]
+    plain = parse_operator_item(item("decision", options=options))
+    parsed = parse_operator_item(item("decision", options=options, **RECOMMENDED))
+    assert isinstance(parsed, Decision)
+    assert (parsed.recommended, parsed.recommended_reason) == (
+        2,
+        "The old widget has no spare parts.",
+    )
+    dumped = parsed.model_dump(mode="json")
+    assert dumped == plain.model_dump(mode="json") | RECOMMENDED
+    assert parse_operator_item(dumped) == parsed
+    # The operator's confirmation is of the question, not of the advice.
+    assert parsed.render(ISSUE) == plain.render(ISSUE)
+
+
+def test_a_decision_without_a_recommendation_has_no_field_of_one() -> None:
+    data = item("decision", options=["One.", "Two."])
+    for given in (data, {**data, "recommended": None, "recommended_reason": None}):
+        assert parse_operator_item(given).model_dump(mode="json") == data
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"recommended": 1}, "recommended needs a recommended_reason"),
+        ({"recommended_reason": "It is cheaper."}, "recommended is not"),
+        ({**RECOMMENDED, "recommended": 0}, "greater than or equal to 1"),
+        ({**RECOMMENDED, "recommended": -1}, "greater than or equal to 1"),
+        ({**RECOMMENDED, "recommended": 3}, "the number of an option, from 1 to 2"),
+        ({**RECOMMENDED, "recommended": 11}, "less than or equal to 10"),
+        ({**RECOMMENDED, "recommended": "2"}, "valid integer"),
+        ({**RECOMMENDED, "recommended": True}, "valid integer"),
+        ({**RECOMMENDED, "recommended_reason": ""}, "at least 1 character"),
+        ({**RECOMMENDED, "recommended_reason": "two\nlines"}, "control or format character"),
+        ({**RECOMMENDED, "recommended_reason": "r" * 501}, "at most 500 characters"),
+    ],
+)
+def test_a_bad_recommendation_is_refused(fields: dict[str, object], message: str) -> None:
+    assert message in refused(item("decision", options=["One.", "Two."], **fields))
+
+
 def test_session() -> None:
     prompt = "Plan example/repo#101: split it into sub-issues and write the work doc."
     parsed = parse_operator_item(item("session", prompt=prompt))
