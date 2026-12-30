@@ -1281,6 +1281,66 @@ async def test_the_last_assessment_of_each_issue(board: Board, conn: Any) -> Non
     assert listed[0]["result"] == {"outcome": "none"}
 
 
+async def assessed_by_a_second_run(board: Board, conn: Any) -> str:
+    """An assess item whose first claim ran out and whose second run closed it; its ID."""
+    item_id = await staged(board, ASSESS)
+    await claim(board, item_id, "20260101-assess-01", input_hash="h1")
+    lapse(conn, item_id)
+    await queue(board)
+    await claim(board, item_id, "20260101-assess-02", input_hash="h1")
+    conn.execute(
+        "UPDATE items SET closed_at = now(), resolution = 'done', result = %s WHERE id = %s",
+        ('{"outcome": "none"}', item_id),
+    )
+    return item_id
+
+
+async def shows_its_claims(board: Board, listed: dict[str, Any]) -> None:
+    """A listed item has its two claims, oldest first, as get_item shows them."""
+    claims = listed.get("claims", [])
+    assert [(entry["run"], entry["ending"]) for entry in claims] == [
+        ("20260101-assess-01", "expired"),
+        ("20260101-assess-02", "closed"),
+    ]
+    began = [datetime.fromisoformat(entry["claimed_at"]) for entry in claims]
+    assert began[0] < began[1] < datetime.fromisoformat(listed["closed_at"])
+    shown = await board.call(AS_RECONCILER, "get_item", item_id=listed["id"])
+    assert claims == shown["claims"]
+
+
+async def test_the_last_assessments_show_when_a_run_claimed_them(board: Board, conn: Any) -> None:
+    """homelab#4771: the reconciler counts from the claim, not from the close."""
+    item_id = await assessed_by_a_second_run(board, conn)
+    # The last one of issue 102 was dropped before a run claimed it.
+    dropped = await staged(board, ASSESS | {"issue": {"repo": REPO, "number": 102}})
+    await board.call(AS_RECONCILER, "close_for_fact", item_id=dropped, cause="held")
+    listed = (await board.call(AS_RECONCILER, "list_assessments", repo=REPO))["items"]
+    assert [entry["id"] for entry in listed] == [item_id, dropped]
+    await shows_its_claims(board, listed[0])
+    assert "claims" not in listed[1]
+
+
+async def test_the_pipeline_s_closed_assessments_show_when_a_run_claimed_them(
+    board: Board, conn: Any
+) -> None:
+    """homelab#4771: when the last assess item was dropped without a run, the reconciler
+    takes the one before it from this list."""
+    item_id = await assessed_by_a_second_run(board, conn)
+    dropped = await staged(board, ASSESS)
+    await board.call(AS_RECONCILER, "close_for_fact", item_id=dropped, cause="held")
+    # An open item and another stage's are listed without theirs.
+    held = await staged(board, ASSESS)
+    await claim(board, held, "20260101-assess-03", input_hash="h1")
+    review = await staged(board, REVIEW)
+    await claim(board, review, "20260101-review-01")
+    await board.call(AS_OPERATOR, "reject", item_id=review, reason="not now")
+    since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    listed = {entry["id"]: entry for entry in await pipeline(board, closed_since=since)}
+    await shows_its_claims(board, listed[item_id])
+    assert (listed[held]["open"], listed[review]["open"]) == (True, False)
+    assert [each for each in (dropped, held, review) if "claims" in listed[each]] == []
+
+
 # ---- the dispatcher ----
 
 WORK: dict[str, Any] = {
