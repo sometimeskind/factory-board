@@ -1716,6 +1716,23 @@ class Store:
             )
             return [_claim(row) for row in await cur.fetchall()]
 
+    async def claims_by_item(
+        self, caller: Caller, item_ids: Sequence[str]
+    ) -> dict[str, tuple[Claim, ...]]:
+        """These items' claims, by item, oldest first. An item with none is left out."""
+        async with self._as(caller) as conn:
+            cur = await conn.cursor(row_factory=dict_row).execute(
+                sql.SQL(
+                    "SELECT {} FROM claims AS c JOIN items AS i ON i.id = c.item_id "
+                    "WHERE c.item_id = ANY(%s) ORDER BY c.claimed_at, c.run"
+                ).format(_CLAIM),
+                (list(item_ids),),
+            )
+            found: dict[str, tuple[Claim, ...]] = {}
+            for row in await cur.fetchall():
+                found[row["item_id"]] = (*found.get(row["item_id"], ()), _claim(row))
+        return found
+
     async def running_claims(self, caller: Caller) -> list[Claim]:
         """The claims that have not ended, oldest first: the seats that are taken."""
         async with self._as(caller) as conn:
