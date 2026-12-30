@@ -59,6 +59,7 @@ SUPERSEDED_ON: dict[str, tuple[str, ...]] = {
     "chain-build:repo:202": ("carried",),
     "chain-digest:repo:202": ("carried",),
     "orphaned-limit:repo:101": ("closed", "assessed"),
+    "orphaned-pr-limit:repo:202:aaaaaaaaaaaa": ("head-moved", "merged", "closed"),
 }
 SUPERSEDING = [(key, cause) for key, causes in SUPERSEDED_ON.items() for cause in causes]
 # Every cause in the table under the keys it is not for, and causes that are in no row. A
@@ -88,6 +89,7 @@ NOT_SUPERSEDED_KEYS = [
     "chain-digest:repo:202:1",
     "a-chain-digest:repo:202",
     "orphaned-limit:repo:101:1",
+    "orphaned-pr-limit:repo:202",
     "chain-other:repo:202",
 ]
 

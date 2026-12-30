@@ -332,7 +332,7 @@ async def test_an_assess_run_sends_its_pr_back_to_work(board: Board, urgent: boo
     again = await board.call(run, "write_continuation_item", head_sha=SHA_B, cause="conflict")
     assert (again["status"], again["item"]["id"]) == ("already open", work["id"])
     assert again["item"]["fields"] == work["fields"]
-    assert "outcome none" in again["note"]
+    assert "name it in the close" in again["note"] and "outcome none" not in again["note"]
 
     no_rows: list[dict[str, Any]] = []
     result = NONE | {"outcome": "work", "done_when": no_rows, "work": work["id"]}
@@ -342,6 +342,15 @@ async def test_an_assess_run_sends_its_pr_back_to_work(board: Board, urgent: boo
     assert [(entry["kind"], entry["subject"]) for entry in queue["items"]] == [
         ("work", f"pr {REPO}#202")
     ]
+
+
+async def test_another_s_open_continuation_is_told_apart_from_the_run_s_own(board: Board) -> None:
+    run, _ = await assessing(board, item=PR_ASSESS)
+    other = {"kind": "work", "repo": REPO, "number": 202, "head_sha": SHA_A, "cause": "conflict"}
+    written = await board.call(AS_RECONCILER, "write_stage_item", item=other)
+    found = await board.call(run, "write_continuation_item", head_sha=SHA_A, cause="conflict")
+    assert found["item"]["id"] == written["item"]["id"]
+    assert "not this run's" in found["note"] and "outcome none" in found["note"]
 
 
 async def test_the_continuation_tool_is_an_assess_run_s_on_a_pr(board: Board) -> None:
