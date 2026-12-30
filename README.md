@@ -62,6 +62,7 @@ renders each one's command and picks its machine, except where the writer picks:
 | `factory_board/rooms.py` | The sender of the incident rooms' outbox ([Matrix](#matrix)) |
 | `migrations/` | Numbered SQL migrations, shipped in the image ([rules](migrations/README.md)) |
 | `dev/roles.sql` | The five roles, for a throwaway database. Not a migration and not in the image |
+| `docs/mockups/` | Mock-ups of the page, with invented data. Not in the image ([The next version of the page](#the-next-version-of-the-page)) |
 | `tests/` | Tests against a real Postgres |
 
 ## Roles
@@ -267,6 +268,19 @@ A page for the operator's browser, beside the MCP on the same port (`factory_boa
 It shows a signed-in member of the operator group what waits on them, what the stages will
 take next, where every open issue stands and what the factory is doing ([What the page
 shows](#what-the-page-shows)).
+
+### The next version of the page
+
+`docs/mockups/phone-screens.html` shows the page as it is to become on a phone (homelab#3090,
+chunks 9 to 16): the screens You, Floor, Streams and Decide. Open the file in a browser. Every
+item in it is invented.
+
+- **Take from it** which screens there are, what each shows and in what order, the wording, and
+  how answering several decisions goes: choose, review, send, a result for each.
+- **Don't take its code.** It is one file that draws itself with an inline script and loads its
+  fonts from Google. The page renders on the server, and its `Content-Security-Policy` allows
+  neither.
+- Where it and homelab#3090 differ, the issue is right.
 
 **The page paths**, all under `/board`:
 
