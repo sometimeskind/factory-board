@@ -53,7 +53,8 @@ def as_owner(superuser_url: str) -> str:
 def without_fsync(superuser: psycopg.Connection) -> Generator[None]:
     """The server doesn't wait for its disk. A dropped database costs a checkpoint of the whole
     server, one at a time, and with fsync each waits for the files of every process's databases.
-    What the tests write needs to survive nothing. The setting is the server's, and is put back."""
+    What the tests write needs to survive nothing. The setting is the server's: the first
+    process to finish puts it back, which only makes the last tests of the others slower."""
     superuser.execute("ALTER SYSTEM SET fsync = off")
     superuser.execute("SELECT pg_reload_conf()")
     try:
@@ -94,11 +95,12 @@ class Databases:
         superuser's URL for it. One that an earlier session left behind is replaced."""
         self.drop(name)
         # file_copy: the default writes the copy through the shared buffers, and the next
-        # checkpoint, which any process's drop forces, would have all of it to write out.
+        # checkpoint, which any process's drop forces, would have all of it to write out. It is
+        # the faster one only without fsync.
         self.superuser.execute(
-            sql.SQL(
-                "CREATE DATABASE {} TEMPLATE {} OWNER board_owner STRATEGY file_copy"
-            ).format(sql.Identifier(name), sql.Identifier(template))
+            sql.SQL("CREATE DATABASE {} TEMPLATE {} OWNER board_owner STRATEGY file_copy").format(
+                sql.Identifier(name), sql.Identifier(template)
+            )
         )
         return make_conninfo(self.url, dbname=name)
 
