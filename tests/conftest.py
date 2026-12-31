@@ -11,9 +11,15 @@ store as board_app, the way they do in a deployment.
 
 from __future__ import annotations
 
+import cProfile
+import io
 import os
-from collections.abc import AsyncIterator, Iterator
+import pstats
+import time
+from collections import defaultdict
+from collections.abc import AsyncIterator, Generator, Iterator
 from pathlib import Path
+from typing import Any
 
 import psycopg
 import pytest
@@ -25,6 +31,103 @@ from factory_board.store import Pool, Store, make_pool
 
 ENV_VAR = "FACTORY_BOARD_TEST_DATABASE_URL"
 ROLES_SQL = Path(__file__).resolve().parent.parent / "dev" / "roles.sql"
+
+# A profile of the suite, for one CI run (homelab#4826). The next commit takes it out.
+_fixtures: dict[str, list[float]] = defaultdict(list)
+_phases: dict[str, list[float]] = defaultdict(list)
+_files: dict[str, list[float]] = defaultdict(list)
+_profile = cProfile.Profile()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_fixture_setup(fixturedef: Any) -> Generator[None, Any, Any]:
+    start = time.perf_counter()
+    try:
+        return (yield)
+    finally:
+        _fixtures[fixturedef.argname].append(time.perf_counter() - start)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
+    profiled = item.path.name == "test_closes_on.py"
+    if profiled:
+        _profile.enable()
+    try:
+        return (yield)
+    finally:
+        if profiled:
+            _profile.disable()
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    _phases[report.when].append(report.duration)
+    _files[f"{report.location[0]} {report.when}"].append(report.duration)
+
+
+def _table(out: Any, title: str, rows: dict[str, list[float]], least: float) -> None:
+    out.section(title)
+    for name, took in sorted(rows.items(), key=lambda row: -sum(row[1])):
+        if sum(took) >= least:
+            each = 1000 * sum(took) / len(took)
+            out.write_line(f"{sum(took):8.1f} s {len(took):6d} x {each:8.1f} ms  {name}")
+
+
+def _bench(out: Any, url: str) -> None:
+    """What a copy of a migrated template would cost here, by strategy."""
+    out.section("bench: a database per test")
+    took: dict[str, list[float]] = defaultdict(list)
+    with psycopg.connect(url, autocommit=True) as conn:
+        for name in ("fsync", "synchronous_commit", "shared_buffers", "max_connections"):
+            row = conn.execute(f"SHOW {name}").fetchone()
+            out.write_line(f"{name} = {row and row[0]}")
+        conn.execute("CREATE DATABASE bench_template OWNER board_owner")
+        owner = make_conninfo(
+            url, dbname="bench_template", user="board_owner", password="board_owner"
+        )
+        apply_migrations(owner, DEFAULT_MIGRATIONS_DIR)
+        size = conn.execute("SELECT pg_database_size('bench_template')").fetchone()
+        out.write_line(f"template size = {size and size[0]}")
+
+        def timed(label: str, statement: str) -> None:
+            start = time.perf_counter()
+            conn.execute(statement)
+            took[label].append(time.perf_counter() - start)
+
+        for strategy in ("wal_log", "file_copy"):
+            for number in range(20):
+                name = f"bench_{strategy}_{number}"
+                timed(
+                    f"create {strategy}",
+                    f"CREATE DATABASE {name} TEMPLATE bench_template STRATEGY {strategy}",
+                )
+                with psycopg.connect(make_conninfo(url, dbname=name)) as other:
+                    other.execute("CREATE TABLE used (id integer)")
+                timed(f"drop at once, {strategy}", f"DROP DATABASE {name} WITH (FORCE)")
+            for number in range(20):
+                name = f"bench_{strategy}_{number}"
+                conn.execute(f"CREATE DATABASE {name} TEMPLATE bench_template STRATEGY {strategy}")
+            for number in range(20):
+                name = f"bench_{strategy}_{number}"
+                timed(f"drop later, {strategy}", f"DROP DATABASE {name} WITH (FORCE)")
+        conn.execute("DROP DATABASE bench_template WITH (FORCE)")
+    _table(out, "bench: times", took, 0)
+
+
+def pytest_terminal_summary(terminalreporter: Any) -> None:
+    out = terminalreporter
+    out.section("profile")
+    out.write_line(f"cpus = {os.cpu_count()}")
+    _table(out, "profile: phases", _phases, 0)
+    _table(out, "profile: fixtures, each without the ones it asks for", _fixtures, 1)
+    _table(out, "profile: files", _files, 5)
+    text = io.StringIO()
+    stats = pstats.Stats(_profile, stream=text)
+    stats.sort_stats("cumulative").print_stats(70)
+    stats.sort_stats("tottime").print_stats(30)
+    out.section("profile: calls of test_closes_on.py")
+    out.write_line(text.getvalue())
+    _bench(out, os.environ[ENV_VAR])
 
 
 def apply_roles(superuser_url: str) -> None:
