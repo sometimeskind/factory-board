@@ -2539,7 +2539,8 @@ class GrantOutcome(StrEnum):
 # --- The issue snapshot (homelab#4122) ---------------------------------------------------
 # Every open issue in the factory's repos with its state, as the reconciler computes it, for
 # the overview page and a gauge per issue. The SQL's CHECKs (migrations/0033_issue_snapshot.sql,
-# the states in 0040_waiting_issue_state.sql) use the same names and bounds.
+# the states in 0040_waiting_issue_state.sql, the sub-issues elsewhere in
+# 0057_snapshot_outside_sub_issues.sql) use the same names and bounds.
 
 
 class IssueState(StrEnum):
@@ -2574,6 +2575,8 @@ MAX_ISSUE_LABELS = 20
 # How many repos one report names, and how many issues it holds in all.
 MAX_SNAPSHOT_REPOS = 20
 MAX_SNAPSHOT_ISSUES = 2000
+# How many sub-issues an issue may have, as GitHub bounds it.
+MAX_SUB_ISSUES = 100
 
 
 def _labels_differ(labels: tuple[str, ...]) -> tuple[str, ...]:
@@ -2584,7 +2587,8 @@ def _labels_differ(labels: tuple[str, ...]) -> tuple[str, ...]:
 
 class ReportedIssue(_Model):
     """One open issue in the snapshot. `parent` is the number of its parent issue, in the
-    same repo, when it has one."""
+    same repo, when it has one. `outside_sub_issues` is how many of its open sub-issues are
+    in repos the snapshot does not cover (homelab#4795)."""
 
     repo: Repo
     number: Number
@@ -2598,6 +2602,7 @@ class ReportedIssue(_Model):
         AfterValidator(_labels_differ),
     ] = ()
     parent: Number | None = None
+    outside_sub_issues: Annotated[int, Field(strict=True, ge=0, le=MAX_SUB_ISSUES)] = 0
 
     @model_validator(mode="after")
     def _not_its_own_parent(self) -> Self:

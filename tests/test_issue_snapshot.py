@@ -307,6 +307,32 @@ async def test_the_page_reads_it_oldest_first_with_sub_issues_under_their_parent
     assert numbers(snapshot.issues) == [1, 10, [12, 11, [13]], 14, 5]
 
 
+async def test_the_count_of_sub_issues_elsewhere_is_stored_and_read_back(
+    board: Board, store: Store
+) -> None:
+    # homelab#4795. The two bounds, a sub-issue with a count of its own under its parent, and
+    # an issue reported without the field.
+    await board.report(
+        [REPO],
+        [
+            entry(10, outside_sub_issues=100),
+            entry(11, days=1, parent=10, outside_sub_issues=3),
+            entry(12, days=2, outside_sub_issues=0),
+            entry(13, days=3),
+        ],
+    )
+    parent, zero, without = (await store.issue_snapshot(OPERATOR)).issues
+    assert (parent.number, parent.outside_sub_issues) == (10, 100)
+    assert [(sub.number, sub.outside_sub_issues) for sub in parent.sub_issues] == [(11, 3)]
+    assert (zero.number, zero.outside_sub_issues) == (12, 0)
+    assert (without.number, without.outside_sub_issues) == (13, 0)
+
+    # The next report's count takes its place, as the rest of the issue does.
+    await board.report([REPO], [entry(10)])
+    (issue,) = (await store.issue_snapshot(OPERATOR)).issues
+    assert issue.outside_sub_issues == 0
+
+
 async def test_a_loop_of_parents_loses_no_issue(store: Store) -> None:
     looped = [
         NewSnapshotIssue(REPO, 21, "Widget press 21", OPENED, "queue", "ready", parent=22),
@@ -342,6 +368,12 @@ BAD_REPORTS: dict[str, dict[str, Any]] = {
     "its own parent": report([REPO], [entry(101, parent=101)]),
     "a number below 1": report([REPO], [entry(0)]),
     "a number as a string": report([REPO], [entry(101) | {"number": "101"}]),
+    "sub-issues elsewhere below 0": report([REPO], [entry(101, outside_sub_issues=-1)]),
+    "sub-issues elsewhere above 100": report([REPO], [entry(101, outside_sub_issues=101)]),
+    "a fraction of sub-issues elsewhere": report([REPO], [entry(101, outside_sub_issues=1.5)]),
+    "sub-issues elsewhere as a string": report([REPO], [entry(101, outside_sub_issues="3")]),
+    "sub-issues elsewhere as a boolean": report([REPO], [entry(101, outside_sub_issues=True)]),
+    "sub-issues elsewhere as null": report([REPO], [entry(101, outside_sub_issues=None)]),
     "a time with no offset": report([REPO], [entry(101, created_at="2026-01-01T08:00:00")]),
     "no title": report([REPO], [{k: v for k, v in entry(101).items() if k != "title"}]),
     "a repo outside its pattern": report(["example repo"], [entry(101, repo="example repo")]),
@@ -397,6 +429,8 @@ async def test_a_report_at_the_bounds_is_stored(board: Board, store: Store) -> N
         ("labels", [f"label-{i}" for i in range(21)]),
         ("parent", 101),
         ("parent", 0),
+        ("outside_sub_issues", -1),
+        ("outside_sub_issues", 101),
         ("number", 0),
     ],
 )
@@ -413,13 +447,15 @@ def test_the_table_holds_the_same_bounds(
         "reason": "ready",
         "labels": ["bug"],
         "parent": None,
+        "outside_sub_issues": 0,
     }
     row = valid | {column: value}
     with pytest.raises(errors.CheckViolation):
         owner.execute(
             "INSERT INTO snapshot_issues (repo, number, title, created_at, state, reason, "
-            "labels, parent) VALUES (%(repo)s, %(number)s, %(title)s, %(created_at)s, "
-            "%(state)s, %(reason)s, %(labels)s, %(parent)s)",
+            "labels, parent, outside_sub_issues) VALUES (%(repo)s, %(number)s, %(title)s, "
+            "%(created_at)s, %(state)s, %(reason)s, %(labels)s, %(parent)s, "
+            "%(outside_sub_issues)s)",
             row,
         )
 

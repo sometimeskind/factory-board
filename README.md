@@ -808,11 +808,15 @@ board stores what the reconciler computes (homelab#4122, `migrations/0033_issue_
   them, `pipeline` while a stage's item is open on it, or `waiting` while its next assess is
   deferred to a date, homelab#3538), the state's `reason` (a short
   phrase, at most 200 characters), its `labels` (at most 20, each once and of at most 50
-  characters) and its `parent`'s number in the same repo, when it has one.
+  characters), its `parent`'s number in the same repo, when it has one, and
+  `outside_sub_issues`, how many of its open sub-issues are in repos the snapshot does not
+  cover (a whole number from 0 to 100, and 0 when left out; homelab#4795,
+  `migrations/0057_snapshot_outside_sub_issues.sql`). No page shows that count yet.
 - Every field is typed and bounded: an unknown field, a state outside the list, a string past
-  its bound, with a control or format character or with a space at either end, an issue in
-  a repo not named or listed twice, and an issue that is its own parent are refused, and
-  nothing is stored. The migration's CHECKs hold the same bounds.
+  its bound, with a control or format character or with a space at either end, a count
+  outside its range or not a whole number, an issue in a repo not named or listed twice, and
+  an issue that is its own parent are refused, and nothing is stored. The migrations' CHECKs
+  hold the same bounds.
 - **The page's read** is the store's `issue_snapshot`: the repos with when each was received,
   and their issues oldest first, each with its open sub-issues under it (`sub_issues`, oldest
   first too). An issue whose parent is not in the snapshot, closed or in another repo, stands
