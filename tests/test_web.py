@@ -1064,11 +1064,11 @@ async def test_you_says_in_one_line_whether_the_factory_runs_and_what(
     assert text_of(await line()) == "Factory running: no run is going."
 
     await running(store, "20260101-review-01", "tokyo", 202)
-    assess = await written(store, RECONCILER, replace(stage("assess", 101), reasons=("new",)))
+    work = await written(store, RECONCILER, stage("work", 101))
     await store.claim_item(
-        DISPATCHER, assess.id, "20260101-assess-01", 30, seat="cairo", seat_type="normal"
+        DISPATCHER, work.id, "20260101-work-01", 30, seat="canberra", seat_type="normal"
     )
-    going = "review on repo#202, assess on repo#101"
+    going = "review on repo#202, work on repo#101"
     state = await line()
     assert text_of(state) == f"Factory running: {going}."
     assert f'<a href="https://github.com/{REPO}/pull/202">repo#202</a>' in state
