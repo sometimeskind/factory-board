@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% from "parts.html" import facts, options with context %}
+{% block title %}You{% endblock %}
+
+{% block header %}
+{% set factory = overview.factory %}
+{% set count = factory.waiting.now %}
+<h1>{% if count == 1 %}1 thing needs you{% elif count %}{{ count }} things need you{% else %}Nothing needs you now{% endif %}</h1>
+<p id="state">Factory {% if factory.pause %}<strong>paused</strong>{% else %}running{% endif %}: {% for seat in factory.seats %}{{ seat.stage }}{% if seat.about.short %} on <a href="{{ seat.about.url }}">{{ seat.about.short }}</a>{% endif %}{% if seat.ran_out %} (ran out){% endif %}{% if not loop.last %}, {% endif %}{% else %}no run is going{% endfor %}.</p>
+{% endblock %}
+
+{% block main %}
+{% for group in overview.groups %}
+<section{% if group.title == "Urgent" %} class="urgent"{% endif %}>
+<h2>{{ group.title }}</h2>
+{% for item in group.items %}
+<details id="item-{{ item.id }}">
+<summary>{% if group.mixed %}<span class="tag">{{ item.kind }}</span> {% endif %}<span class="line">{% if item.urgent and group.title != "Urgent" %}<strong>[urgent]</strong> {% endif %}{{ item.summary if item.fits else item.about.label }}</span> <span class="dim">{{ ago(item.created_at) }}</span></summary>
+<div class="body">
+{{ facts(item) }}
+{% if item.fits %}
+{% if item.commands %}
+<p>{% if item.free_text %}Free text, as its writer put it{% else %}Command{% endif %}{% if item.where %} ({{ item.where }}){% endif %}:</p>
+{% for command in item.commands %}
+<pre>{{ command }}</pre>
+{% endfor %}
+{% endif %}
+{% if item.url %}
+<p><a href="{{ item.url }}">{{ item.url }}</a></p>
+{% endif %}
+{% if item.options %}
+<p>Options:</p>
+{{ options(item) }}
+{% endif %}
+{% else %}
+<p>This item's fields do not fit its kind any more, so its command can't be shown.</p>
+{% endif %}
+</div>
+</details>
+{% endfor %}
+</section>
+{% else %}
+<p>Nothing waits on the operator.</p>
+{% endfor %}
+
+<section>
+<h2>More</h2>
+<ul class="links">
+<li><a href="{{ links.issues }}">Every open issue and its state</a></li>
+<li><a href="{{ links.factory }}">The factory: its pause, seats, queue and numbers</a></li>
+</ul>
+</section>
+<p class="dim">Read from the board's items and claims: {{ when(overview.read_at) }}.</p>
+{% endblock %}

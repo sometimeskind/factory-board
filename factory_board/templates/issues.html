@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% from "parts.html" import snapshot_ages with context %}
+{% block title %}Issues{% endblock %}
+
+{% block header %}
+<h1>Issues</h1>
+<p>Every open issue, oldest first, with its state.</p>
+{% endblock %}
+
+{% block main %}
+{% if overview.issues.repos %}
+<p class="dim">From the reconciler's last report on each repository:</p>
+{{ snapshot_ages(overview.issues.repos) }}
+{% if overview.issues.issues %}
+<ul class="issues">
+{% for issue in overview.issues.issues recursive %}
+<li><a href="https://github.com/{{ issue.repo }}/issues/{{ issue.number }}">{{ issue.repo }}#{{ issue.number }}</a> {{ issue.title }}: <strong>{{ issue.state }}</strong> ({{ issue.reason }}), opened {{ when(issue.created_at) }}{% if issue.sub_issues %}
+<ul>{{ loop(issue.sub_issues) }}</ul>
+{% endif %}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>No open issue.</p>
+{% endif %}
+{% else %}
+<p>No issue snapshot yet: the reconciler has not reported one.</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,31 @@
+{# What several pages show the same way. Import it "with context": the macros use `when`. #}
+
+{% macro subject(about) -%}
+{% if about.url %}<a href="{{ about.url }}">{{ about.label }}</a>{% else %}{{ about.label }}{% endif %}
+{%- endmacro %}
+
+{# An operator's item: its kind, ID and marks, what it is about and its age. #}
+{% macro facts(item) %}
+<p class="dim"><strong>{{ item.kind }}</strong> {{ item.id }}{% if item.urgent %} <strong>[urgent]</strong>{% endif %}{% if item.deferred_until %} <strong>[deferred]</strong> until {{ when(item.deferred_until) }}{% endif %}{% if item.waiting_on %} <strong>[waiting]</strong> on {{ item.waiting_on | join(", ") }}{% endif %}</p>
+<p class="dim">{{ subject(item.about) }}, written {{ when(item.created_at) }}</p>
+{% endmacro %}
+
+{# A decision's options, the recommended one marked. Nothing here can be chosen. #}
+{% macro options(item) %}
+<ol class="options">
+{% for option in item.options %}
+<li>{{ option }}{% if loop.index == item.recommended %}
+<p class="recommended"><strong>Recommended:</strong> {{ item.recommended_reason }}</p>
+{% endif %}</li>
+{% endfor %}
+</ol>
+{% endmacro %}
+
+{# When each repo's issues were last reported. #}
+{% macro snapshot_ages(repos) %}
+<ul class="dim">
+{% for repo in repos %}
+<li>{{ repo.repo }}: {{ when(repo.received_at) }}</li>
+{% endfor %}
+</ul>
+{% endmacro %}

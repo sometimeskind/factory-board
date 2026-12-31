@@ -1,24 +1,24 @@
-"""What the overview page shows, read from the store.
+"""What the overview pages show, read from the store.
 
-`read` reads as the signed-in operator, so the page sees what the operator's tier sees and no
-more. It only reads: the claims that ran out are the dispatcher's to count, not the page's.
+`read` reads as the signed-in operator, so a page sees what the operator's tier sees and no
+more. It only reads: the claims that ran out are the dispatcher's to count, not the pages'.
 
 What an item shows is `server.view`'s, the same command and options the operator's tools
-return. The template (`templates/page.html`) escapes every value.
+return. The templates (`templates/*.html`) escape every value.
 """
 
 from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
-from factory_board.kinds import GITHUB_URL, OperatorKind, SeatStatus, TickStatus
+from factory_board.kinds import GITHUB_URL, OperatorKind, SeatStatus, SubjectType, TickStatus
 from factory_board.server import view
 from factory_board.store import (
     Caller,
@@ -28,6 +28,7 @@ from factory_board.store import (
     Item,
     Pause,
     RunCount,
+    SnapshotIssue,
     Store,
     TickSnapshot,
 )
@@ -41,6 +42,29 @@ _PAST_THE_CAP = timedelta(minutes=10)
 # The periods the runs are added up over.
 _PERIODS = (("Last 24 hours", timedelta(hours=24)), ("Last 7 days", timedelta(days=7)))
 
+# You's headings, in its order: what can be done now, the urgent items before the others by
+# kind, then what can't. Each with whether its items are of several kinds.
+_URGENT = "Urgent"
+_BY_HAND = "By hand"
+_WAITING = "Waiting on another item"
+_DEFERRED = "Deferred"
+_HEADINGS = {
+    _URGENT: True,
+    "Decisions": False,
+    "Sessions": False,
+    _BY_HAND: True,
+    "Approvals": True,
+    _WAITING: True,
+    _DEFERRED: True,
+}
+# A kind that is not here is a step by hand, so no item is ever left out.
+_KIND_HEADINGS = {
+    OperatorKind.DECISION.value: "Decisions",
+    OperatorKind.SESSION.value: "Sessions",
+    OperatorKind.PR_APPROVE.value: "Approvals",
+    OperatorKind.PR_MERGE.value: "Approvals",
+}
+
 
 @dataclass(frozen=True)
 class About:
@@ -48,6 +72,8 @@ class About:
 
     label: str
     url: str | None = None
+    # `repo#101`, for what has a page on GitHub.
+    short: str | None = None
 
 
 @dataclass(frozen=True)
@@ -57,6 +83,8 @@ class OperatorEntry:
     id: str
     kind: str
     about: About
+    # The issue it is about, by its repo and number; None when it is about anything else.
+    issue: tuple[str, int] | None
     created_at: datetime
     urgent: bool
     # Set while the item's `not_before` is ahead.
@@ -77,6 +105,27 @@ class OperatorEntry:
     # The number of the option a decision's writer recommends, from 1, and why.
     recommended: int | None = None
     recommended_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class Group:
+    """The operator's open items under one of You's headings."""
+
+    title: str
+    # True when they may be of several kinds, so each one's line names its own.
+    mixed: bool
+    items: tuple[OperatorEntry, ...]
+
+
+@dataclass(frozen=True)
+class Stream:
+    """The open decisions of one work stream."""
+
+    # The stream's issue; None for Other, the decisions of no stream.
+    about: About | None
+    # The issue's title; None when the snapshot does not hold the issue (it is closed).
+    title: str | None
+    decisions: tuple[OperatorEntry, ...]
 
 
 @dataclass(frozen=True)
@@ -209,15 +258,26 @@ class Factory:
 
 @dataclass(frozen=True)
 class Overview:
-    """The page's data, and when it was read."""
+    """The pages' data, and when it was read."""
 
     read_at: datetime
-    # What can be done now first, then the waiting items, then the deferred ones.
-    operator: tuple[OperatorEntry, ...]
+    # The operator's open items under You's headings, in its order. None is empty.
+    groups: tuple[Group, ...]
+    # Every open decision by its work stream, Other last. None is empty.
+    streams: tuple[Stream, ...]
     # In the order the dispatcher takes them.
     queue: tuple[QueueEntry, ...]
     issues: IssueSnapshot
     factory: Factory
+
+    @property
+    def decisions(self) -> int:
+        """How many decisions are open."""
+        return sum(len(stream.decisions) for stream in self.streams)
+
+
+def _short(repo: str, number: int | str) -> str:
+    return f"{repo.rpartition('/')[2]}#{number}"
 
 
 def _about(item: Item) -> About:
@@ -233,7 +293,16 @@ def _about(item: Item) -> About:
     return About(
         f"{subject.type} {subject.repo}#{subject.ref}",
         f"{GITHUB_URL}/{subject.repo}/{path}/{subject.ref}",
+        _short(subject.repo, subject.ref),
     )
+
+
+def _issue(item: Item) -> tuple[str, int] | None:
+    subject = item.subject
+    if subject is None or subject.type != SubjectType.ISSUE.value or subject.repo is None:
+        return None
+    # A CHECK holds an issue's ref to a number.
+    return subject.repo, int(subject.ref)
 
 
 def _operator_entry(item: Item, now: datetime) -> OperatorEntry:
@@ -242,6 +311,7 @@ def _operator_entry(item: Item, now: datetime) -> OperatorEntry:
         id=item.id,
         kind=item.kind,
         about=_about(item),
+        issue=_issue(item),
         created_at=item.created_at,
         urgent=item.urgent,
         deferred_until=item.not_before if deferred else None,
@@ -270,6 +340,72 @@ def _operator_entry(item: Item, now: datetime) -> OperatorEntry:
         free_text=shown["free_text"],
         url=shown["url"],
     )
+
+
+def _heading(entry: OperatorEntry) -> str:
+    if entry.deferred_until is not None:
+        return _DEFERRED
+    if entry.waiting_on:
+        return _WAITING
+    if entry.urgent:
+        return _URGENT
+    return _KIND_HEADINGS.get(entry.kind, _BY_HAND)
+
+
+def _groups(entries: Sequence[OperatorEntry]) -> tuple[Group, ...]:
+    """The operator's open items under You's headings, each in the order of `entries`."""
+    found: dict[str, list[OperatorEntry]] = {}
+    for entry in entries:
+        found.setdefault(_heading(entry), []).append(entry)
+    return tuple(
+        Group(title, mixed, tuple(found[title]))
+        for title, mixed in _HEADINGS.items()
+        if title in found
+    )
+
+
+def _flat(issues: Sequence[SnapshotIssue]) -> Iterator[SnapshotIssue]:
+    for issue in issues:
+        yield issue
+        yield from _flat(issue.sub_issues)
+
+
+def _stream_of(issue: SnapshotIssue | None) -> tuple[str, int] | None:
+    """The work stream of an issue: its parent, or itself when it has open sub-issues, in its
+    own repo or elsewhere. None for an issue with neither, or not in the snapshot."""
+    if issue is None:
+        return None
+    if issue.parent is not None:
+        return issue.repo, issue.parent
+    if issue.sub_issues or issue.outside_sub_issues:
+        return issue.repo, issue.number
+    return None
+
+
+def _streams(entries: Sequence[OperatorEntry], snapshot: IssueSnapshot) -> tuple[Stream, ...]:
+    """The decisions among `entries` by work stream: the stream of the first one first, and
+    Other last."""
+    issues = {(issue.repo, issue.number): issue for issue in _flat(snapshot.issues)}
+    found: dict[tuple[str, int], list[OperatorEntry]] = {}
+    other: list[OperatorEntry] = []
+    for entry in entries:
+        if entry.kind != OperatorKind.DECISION.value:
+            continue
+        stream = None if entry.issue is None else _stream_of(issues.get(entry.issue))
+        if stream is None:
+            other.append(entry)
+        else:
+            found.setdefault(stream, []).append(entry)
+    streams: list[Stream] = []
+    for (repo, number), decisions in found.items():
+        issue = issues.get((repo, number))
+        about = About(
+            f"{repo}#{number}", f"{GITHUB_URL}/{repo}/issues/{number}", _short(repo, number)
+        )
+        streams.append(Stream(about, None if issue is None else issue.title, tuple(decisions)))
+    if other:
+        streams.append(Stream(None, None, tuple(other)))
+    return tuple(streams)
 
 
 def _queue_entry(claimable: Claimable) -> QueueEntry:
@@ -427,17 +563,19 @@ async def _factory(
 
 
 async def read(store: Store, caller: Caller, now: datetime) -> Overview:
-    """The page's data at `now`, as the caller's tier reads it."""
+    """The pages' data at `now`, as the caller's tier reads it."""
     items = await store.list_open(caller, assignee="operator", include_deferred=True)
     entries = [_operator_entry(item, now) for item in items]
     # The store lists the waiting items last; the deferred ones go after them.
     entries.sort(key=lambda entry: entry.deferred_until is not None)
     queue = [_queue_entry(claimable) for claimable in await store.list_claimable(caller)]
+    issues = await store.issue_snapshot(caller)
     return Overview(
         read_at=now,
-        operator=tuple(entries),
+        groups=_groups(entries),
+        streams=_streams(entries, issues),
         queue=tuple(queue),
-        issues=await store.issue_snapshot(caller),
+        issues=issues,
         factory=await _factory(store, caller, now, entries, queue),
     )
 
@@ -458,5 +596,5 @@ def relative(when: datetime, now: datetime) -> str:
 
 
 def stamp(when: datetime, now: datetime) -> str:
-    """A time as the page shows it: in UTC, and relative to `now`."""
+    """A time as the pages show it: in UTC, and relative to `now`."""
     return f"{when.astimezone(UTC):%Y-%m-%d %H:%M} UTC ({relative(when, now)})"

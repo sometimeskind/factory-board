@@ -11,8 +11,8 @@ It is built for one homelab's pipeline and is not a general to-do service.
 Live in the homelab's cluster (homelab `kubernetes/factory-board/`): the operator uses it
 through the claude.ai connector, the homelab's sessions and nightly write items for the
 operator, and the factory's tick reconciles, dispatches and closes runs through it. The
-overview page shows the board, the issues and the factory, read-only ([The overview
-page](#the-overview-page), homelab#3090).
+overview page shows what needs the operator, the open decisions, the issues and the factory,
+read-only ([The overview page](#the-overview-page), homelab#3090).
 
 ## Items
 
@@ -62,8 +62,8 @@ decision without them has neither field.
 | `factory_board/store.py` | The store: items, their edges and replies, read and written as the caller's tier |
 | `factory_board/listener.py` | The MCP's listener and how it stops ([Tools](#tools)) |
 | `factory_board/hook.py` | The Alertmanager hook, on a port of its own ([The Alertmanager hook](#the-alertmanager-hook)) |
-| `factory_board/web.py`, `factory_board/templates/` | The overview page and its browser sign-in ([The overview page](#the-overview-page)) |
-| `factory_board/overview.py` | What the overview page shows, read from the store ([What the page shows](#what-the-page-shows)) |
+| `factory_board/web.py`, `factory_board/templates/` | The overview's pages, their stylesheet and the browser sign-in ([The overview page](#the-overview-page)) |
+| `factory_board/overview.py` | What the pages show, read from the store ([What each page shows](#what-each-page-shows)) |
 | `factory_board/matrix.py` | A Matrix client that acts as the bot `@factory` ([Matrix](#matrix)) |
 | `factory_board/rooms.py` | The sender of the incident rooms' outbox ([Matrix](#matrix)) |
 | `migrations/` | Numbered SQL migrations, shipped in the image ([rules](migrations/README.md)) |
@@ -270,16 +270,18 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 
 ## The overview page
 
-A page for the operator's browser, beside the MCP on the same port (`factory_board/web.py`).
-It shows a signed-in member of the operator group what waits on them, what the stages will
-take next, where every open issue stands and what the factory is doing ([What the page
-shows](#what-the-page-shows)).
+Pages for the operator's phone or browser, beside the MCP on the same port
+(`factory_board/web.py`). Two are screens with a tab in the bar at the bottom of every page: You
+(what needs the operator) and Decide (every open decision, by work stream). Links on You lead
+to the rest: where every open issue stands, and what the factory is doing ([What each page
+shows](#what-each-page-shows)).
 
 ### The next version of the page
 
 `docs/mockups/phone-screens.html` shows the page as it is to become on a phone (homelab#3090,
-chunks 9 to 16): the screens You, Floor, Streams and Decide. Open the file in a browser. Every
-item in it is invented.
+chunks 9 to 16): the screens You, Floor, Streams and Decide. You and Decide are built, to read
+only (homelab#4811); Streams, Floor and answering from the page are not. Open the file in a
+browser. Every item in it is invented.
 
 - **Take from it** which screens there are, what each shows and in what order, the wording, and
   how answering several decisions goes: choose, review, send, a result for each.
@@ -292,7 +294,11 @@ item in it is invented.
 
 | Path | Does |
 |---|---|
-| `GET /board` | The page. Signed out, it starts the sign-in |
+| `GET /board` | You. Signed out, it starts the sign-in, as the three below do |
+| `GET /board/decide` | Decide |
+| `GET /board/issues` | The issues |
+| `GET /board/factory` | The factory |
+| `GET /board/board.css` | The pages' stylesheet (`templates/board.css`). It holds no board data and needs no sign-in |
 | `GET /board/login` | Starts the sign-in |
 | `GET /board/callback` | Where Pocket ID sends the browser back |
 
@@ -300,17 +306,18 @@ item in it is invented.
 the image can ship before the cluster has the key. The MCP endpoint and its auth are the same
 either way.
 
-**Private route only.** On every page path, the login and the callback included, a request
-whose route header (`FACTORY_BOARD_ROUTE_HEADER`) is not exactly one `private` gets 404,
-before anything else: before a redirect to Pocket ID and before a cookie is read.
+**Private route only.** On every page path, the stylesheet, the login and the callback
+included, a request whose route header (`FACTORY_BOARD_ROUTE_HEADER`) is not exactly one
+`private` gets 404, before anything else: before a redirect to Pocket ID and before a cookie is
+read.
 
 **The sign-in** is an authorization-code flow against Pocket ID with the board's own client
 (`FACTORY_BOARD_OIDC_CLIENT_ID` and `_SECRET`), not through the MCP's login proxy:
 
-1. A signed-out request to `/board`, or any request to `/board/login`, is redirected to
-   Pocket ID's authorization endpoint (from `FACTORY_BOARD_OIDC_CONFIG_URL`) with the scopes
-   `openid profile groups`, a fresh `state` and `nonce`, and a PKCE challenge (`S256`). The
-   three, with the PKCE verifier, are held in the pre-login cookie.
+1. A signed-out request to one of the four pages, or any request to `/board/login`, is
+   redirected to Pocket ID's authorization endpoint (from `FACTORY_BOARD_OIDC_CONFIG_URL`) with
+   the scopes `openid profile groups`, a fresh `state` and `nonce`, and a PKCE challenge
+   (`S256`). The three, with the PKCE verifier, are held in the pre-login cookie.
 2. Pocket ID sends the browser to `/board/callback`. A `state` that is missing or is not the
    pre-login cookie's is refused (400) before the code goes anywhere. The pre-login cookie is
    cleared, whatever comes of the callback.
@@ -321,7 +328,7 @@ before anything else: before a redirect to Pocket ID and before a cookie is read
 4. The user must be in `FACTORY_BOARD_OPERATOR_GROUP`, the group the MCP's operator tier
    checks, and have a usable `preferred_username`. Anyone else gets 403, no cookie and no
    board data.
-5. A member gets the session cookie and is sent to `/board`.
+5. A member gets the session cookie and is sent to `/board`, whichever page they came from.
 
 **The callback URL the operator adds.** The board's client in Pocket ID needs a second
 callback URL beside the login proxy's: `<FACTORY_BOARD_BASE_URL>/board/callback`.
@@ -341,18 +348,22 @@ page has no verb.
 
 **Every page response** carries a `Content-Security-Policy` that allows no script at all
 (`default-src 'none'; script-src 'none'`, no `unsafe-inline`), `Cache-Control: no-store` and
-`Referrer-Policy: no-referrer`. The policy allows no style either, so the page is plain HTML.
+`Referrer-Policy: no-referrer`. The one thing a page loads is the board's own stylesheet
+(`style-src 'self'`): a `<style>` element, a `style` attribute and anything from another host
+are refused, web fonts included.
 
-### What the page shows
+### What each page shows
 
 `factory_board/overview.py` reads the store for each request, as `human:<username>` at the
 operator's tier, and only for a signed-in member on the private route. It reads the board's
 own database and nothing else: not Prometheus, not GitHub.
 
-| Panel | Shows | From | Its age |
+| Page and part | Shows | From | Its age |
 |---|---|---|---|
-| Board, waiting on the operator | The operator's open items, deferred ones included: what can be done now (urgent first, then the oldest), then what waits on another item, then what is deferred. Each has its kind, ID, subject and summary, its command and where to run it as `get_item` renders them, and a decision its options, the recommended one marked with its reason. Urgent, deferred and waiting ones are marked | `list_open` | The time of the request |
-| Board, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The same |
+| You, the line on top | Whether the factory is running or paused, and each run that is going: its stage and its issue or PR (the stage alone for a run on neither). Why it is paused is on the factory's page | `pause_state`, `running_claims` | The time of the request |
+| You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, and a decision's options, the recommended one marked with its reason | `list_open` | The same |
+| Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, the recommended one marked with its reason | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
+| Factory, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The time of the request |
 | Issues | Every open issue in the reconciler's snapshot, oldest first, with its state and the state's reason, and a parent's open sub-issues under it | `issue_snapshot` ([The issue snapshot](#the-issue-snapshot)) | When each repo's snapshot was received |
 | Factory, the pause and the seats | The pause with its reason, and an incident's with its incidents and the merges they blame. Each run that is going: its seat, stage, item, issue or PR, its minutes against the cap (marked once the claim ran out), and its turns, tool calls by tool name and last activity | `pause_state`, `running_claims`; the progress from `tick_status`, by the run's ID ([What the tick reports](#what-the-tick-reports)) | The time of the request; for the progress, the time of the tick's last pass (`at`) |
 | Factory, usage windows | The points of the 5-hour and the weekly window, and when each resets | `tick_status` | The tick's last pass |
@@ -360,13 +371,14 @@ own database and nothing else: not Prometheus, not GitHub.
 | Factory, waiting on the operator | The operator's open items in counts, and how old the oldest is of those that can be done now | `list_open` | The time of the request |
 | Factory, throughput and cost | The runs recorded over the last 24 hours and the last 7 days, in all and by stage: how they ended, their minutes, cost and weekly window points, and their models | `run_counts` | The time of the request, and since when runs are recorded (`first_run_record`): there is no backfill |
 
-- **Not on the page**, since the board does not hold it: the gates' shares, a weekly forecast,
+- **Not on any page**, since the board does not hold it: the gates' shares, a weekly forecast,
   and the model of a run that is going (a run's record names it, once the run is collected).
+- **Usage, throughput and cost** are on the factory's page only, never on You or Decide.
 - **A run's points** are how far the weekly window rose while it went. Runs side by side count
   the same points twice, and a run over which the window was reset counts none.
 - **Times** are in UTC, each with how long ago or ahead it is.
-- **Read-only.** The page has no form and asks for no change. A claim that ran out is
-  counted by the dispatcher's `list_claimable`, not by the page.
+- **Read-only.** The pages have no form and ask for no change. A claim that ran out is
+  counted by the dispatcher's `list_claimable`, not by a page.
 - **Escaping.** Jinja2 escapes every value. Text an agent wrote (a summary, a command, an
   option, a recommendation's reason, an issue's title) is shown as it is written, with no
   Markdown.
@@ -374,6 +386,21 @@ own database and nothing else: not Prometheus, not GitHub.
   its command. An empty list says that it is empty, and so does a tick status, a snapshot or a
   run record that was never reported.
 - **When the database can't be read**, the answer is 503, with the reason in the log only.
+
+#### A decision's work stream
+
+It is told from the issue the decision is about, as [the issue snapshot](#the-issue-snapshot)
+has it:
+
+- the issue's parent, when it has one. A parent that is closed is not in the snapshot, so its
+  number stands without a title;
+- else the issue itself, when it has open sub-issues, in its own repo or elsewhere
+  (`outside_sub_issues`);
+- else Other, which comes last: an issue with neither, one the snapshot does not hold, and a
+  decision about a PR or a finding.
+
+The streams are in the order of their first decision, and a stream's decisions in the order You
+would list them: what can be done now (urgent first, then the oldest), waiting, deferred.
 
 ## Tools
 
@@ -793,7 +820,7 @@ its `refresh.py`). It is the dispatcher's, read-only.
 
 ### The issue snapshot
 
-The overview page's issues panel shows every open issue in the factory's repos, oldest first,
+The overview's issues page shows every open issue in the factory's repos, oldest first,
 with its state (homelab#3090). An issue's state has one definition, the reconciler's, and the
 board stores what the reconciler computes (homelab#4122, `migrations/0033_issue_snapshot.sql`).
 
@@ -811,7 +838,8 @@ board stores what the reconciler computes (homelab#4122, `migrations/0033_issue_
   characters), its `parent`'s number in the same repo, when it has one, and
   `outside_sub_issues`, how many of its open sub-issues are in repos the snapshot does not
   cover (a whole number from 0 to 100, and 0 when left out; homelab#4795,
-  `migrations/0057_snapshot_outside_sub_issues.sql`). No page shows that count yet.
+  `migrations/0057_snapshot_outside_sub_issues.sql`). Decide reads that count to tell a work
+  stream ([A decision's work stream](#a-decisions-work-stream)); no page shows it yet.
 - Every field is typed and bounded: an unknown field, a state outside the list, a string past
   its bound, with a control or format character or with a space at either end, a count
   outside its range or not a whole number, an issue in a repo not named or listed twice, and
