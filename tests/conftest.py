@@ -3,26 +3,25 @@
 There is no fake and no skip: a test that needs the database fails without one.
 Locally `just test` starts a throwaway Postgres in podman; CI runs a postgres service.
 
-The variable names a superuser on a database that holds nothing else. The fixtures use it
-to create the board's roles (dev/roles.sql) and to empty the `public` schema before every
-test. The code under test never connects with it: migrations run as board_owner and the
-store as board_app, the way they do in a deployment.
+The variable names a superuser on a server that holds nothing else. The fixtures use it to
+create the board's roles (dev/roles.sql) and the databases of the tests: a template, with the
+shipped migrations applied once, and for every test a database of its own, dropped after it.
+The database is a copy of the template for a test that asks for `migrated`, itself or through
+another fixture, and an empty one for any other. The code under test never connects as the
+superuser: migrations run as board_owner and the store as board_app, the way they do in a
+deployment.
 """
 
 from __future__ import annotations
 
-import cProfile
-import io
 import os
-import pstats
-import time
-from collections import defaultdict
-from collections.abc import AsyncIterator, Generator, Iterator
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import psycopg
 import pytest
+from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from factory_board.config import DEFAULT_MIGRATIONS_DIR
@@ -32,108 +31,49 @@ from factory_board.store import Pool, Store, make_pool
 ENV_VAR = "FACTORY_BOARD_TEST_DATABASE_URL"
 ROLES_SQL = Path(__file__).resolve().parent.parent / "dev" / "roles.sql"
 
-# A profile of the suite, for one CI run (homelab#4826). The next commit takes it out.
-_fixtures: dict[str, list[float]] = defaultdict(list)
-_phases: dict[str, list[float]] = defaultdict(list)
-_files: dict[str, list[float]] = defaultdict(list)
-_profile = cProfile.Profile()
-
-
-@pytest.hookimpl(wrapper=True)
-def pytest_fixture_setup(fixturedef: Any) -> Generator[None, Any, Any]:
-    start = time.perf_counter()
-    try:
-        return (yield)
-    finally:
-        _fixtures[fixturedef.argname].append(time.perf_counter() - start)
-
-
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
-    profiled = item.path.name == "test_closes_on.py"
-    if profiled:
-        _profile.enable()
-    try:
-        return (yield)
-    finally:
-        if profiled:
-            _profile.disable()
-
-
-def pytest_runtest_logreport(report: pytest.TestReport) -> None:
-    _phases[report.when].append(report.duration)
-    _files[f"{report.location[0]} {report.when}"].append(report.duration)
-
-
-def _table(out: Any, title: str, rows: dict[str, list[float]], least: float) -> None:
-    out.section(title)
-    for name, took in sorted(rows.items(), key=lambda row: -sum(row[1])):
-        if sum(took) >= least:
-            each = 1000 * sum(took) / len(took)
-            out.write_line(f"{sum(took):8.1f} s {len(took):6d} x {each:8.1f} ms  {name}")
-
-
-def _bench(out: Any, url: str) -> None:
-    """What a copy of a migrated template would cost here, by strategy."""
-    out.section("bench: a database per test")
-    took: dict[str, list[float]] = defaultdict(list)
-    with psycopg.connect(url, autocommit=True) as conn:
-        for name in ("fsync", "synchronous_commit", "shared_buffers", "max_connections"):
-            row = conn.execute(f"SHOW {name}").fetchone()
-            out.write_line(f"{name} = {row and row[0]}")
-        conn.execute("CREATE DATABASE bench_template OWNER board_owner")
-        owner = make_conninfo(
-            url, dbname="bench_template", user="board_owner", password="board_owner"
-        )
-        apply_migrations(owner, DEFAULT_MIGRATIONS_DIR)
-        size = conn.execute("SELECT pg_database_size('bench_template')").fetchone()
-        out.write_line(f"template size = {size and size[0]}")
-
-        def timed(label: str, statement: str) -> None:
-            start = time.perf_counter()
-            conn.execute(statement)
-            took[label].append(time.perf_counter() - start)
-
-        for strategy in ("wal_log", "file_copy"):
-            for number in range(20):
-                name = f"bench_{strategy}_{number}"
-                timed(
-                    f"create {strategy}",
-                    f"CREATE DATABASE {name} TEMPLATE bench_template STRATEGY {strategy}",
-                )
-                with psycopg.connect(make_conninfo(url, dbname=name)) as other:
-                    other.execute("CREATE TABLE used (id integer)")
-                timed(f"drop at once, {strategy}", f"DROP DATABASE {name} WITH (FORCE)")
-            for number in range(20):
-                name = f"bench_{strategy}_{number}"
-                conn.execute(f"CREATE DATABASE {name} TEMPLATE bench_template STRATEGY {strategy}")
-            for number in range(20):
-                name = f"bench_{strategy}_{number}"
-                timed(f"drop later, {strategy}", f"DROP DATABASE {name} WITH (FORCE)")
-        conn.execute("DROP DATABASE bench_template WITH (FORCE)")
-    _table(out, "bench: times", took, 0)
-
-
-def pytest_terminal_summary(terminalreporter: Any) -> None:
-    out = terminalreporter
-    out.section("profile")
-    out.write_line(f"cpus = {os.cpu_count()}")
-    _table(out, "profile: phases", _phases, 0)
-    _table(out, "profile: fixtures, each without the ones it asks for", _fixtures, 1)
-    _table(out, "profile: files", _files, 5)
-    text = io.StringIO()
-    stats = pstats.Stats(_profile, stream=text)
-    stats.sort_stats("cumulative").print_stats(70)
-    stats.sort_stats("tottime").print_stats(30)
-    out.section("profile: calls of test_closes_on.py")
-    out.write_line(text.getvalue())
-    _bench(out, os.environ[ENV_VAR])
+# What Postgres itself makes an empty database from. Nothing can connect to it or change it.
+EMPTY = "template0"
 
 
 def apply_roles(superuser_url: str) -> None:
     """Create the five roles and give the database to board_owner. Safe to repeat."""
     with psycopg.connect(superuser_url, autocommit=True) as conn:
         conn.execute(ROLES_SQL.read_bytes())
+
+
+def as_owner(superuser_url: str) -> str:
+    return make_conninfo(superuser_url, user="board_owner", password="board_owner")
+
+
+@dataclass(frozen=True)
+class Databases:
+    """Makes and drops the tests' databases, over one connection held for the session."""
+
+    superuser: psycopg.Connection
+    url: str
+    prefix: str
+
+    @property
+    def template(self) -> str:
+        """The name of the migrated database."""
+        return f"{self.prefix}_template"
+
+    def create(self, name: str, template: str) -> str:
+        """A copy of the template, which board_owner owns as in the cluster. Returns the
+        superuser's URL for it. One that an earlier session left behind is replaced."""
+        self.drop(name)
+        self.superuser.execute(
+            sql.SQL("CREATE DATABASE {} TEMPLATE {} OWNER board_owner").format(
+                sql.Identifier(name), sql.Identifier(template)
+            )
+        )
+        return make_conninfo(self.url, dbname=name)
+
+    def drop(self, name: str) -> None:
+        """Drop it if it is there, with any connection a test left open."""
+        self.superuser.execute(
+            sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+        )
 
 
 @pytest.fixture(scope="session")
@@ -153,19 +93,32 @@ def _test_database_url() -> str:  # pyright: ignore[reportUnusedFunction]
     return url
 
 
+@pytest.fixture(scope="session")
+def _databases(  # pyright: ignore[reportUnusedFunction]
+    _test_database_url: str,
+) -> Iterator[Databases]:
+    """The session's databases, with the template migrated as board_owner."""
+    with psycopg.connect(_test_database_url, autocommit=True) as superuser:
+        databases = Databases(superuser, _test_database_url, superuser.info.dbname)
+        template_url = databases.create(databases.template, EMPTY)
+        apply_migrations(as_owner(template_url), DEFAULT_MIGRATIONS_DIR)
+        yield databases
+        databases.drop(databases.template)
+
+
 @pytest.fixture
-def database_url(_test_database_url: str) -> str:
-    """The superuser's URL, with the public schema as a new database has it."""
-    with psycopg.connect(_test_database_url, autocommit=True) as conn:
-        conn.execute("DROP SCHEMA public CASCADE")
-        conn.execute("CREATE SCHEMA public AUTHORIZATION pg_database_owner")
-        conn.execute("GRANT USAGE ON SCHEMA public TO PUBLIC")
-    return _test_database_url
+def database_url(request: pytest.FixtureRequest, _databases: Databases) -> Iterator[str]:
+    """The superuser's URL for this test's own database: a copy of the migrated template when
+    the test asks for `migrated`, and otherwise as a new database is."""
+    template = _databases.template if "migrated" in request.fixturenames else EMPTY
+    name = f"{_databases.prefix}_one"
+    yield _databases.create(name, template)
+    _databases.drop(name)
 
 
 @pytest.fixture
 def conn(database_url: str) -> Iterator[psycopg.Connection]:
-    """An autocommit superuser connection to the emptied test database."""
+    """An autocommit superuser connection to the test's database."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         yield connection
 
@@ -173,7 +126,7 @@ def conn(database_url: str) -> Iterator[psycopg.Connection]:
 @pytest.fixture
 def owner_url(database_url: str) -> str:
     """The URL the migrations run with: board_owner, which owns the tables."""
-    return make_conninfo(database_url, user="board_owner", password="board_owner")
+    return as_owner(database_url)
 
 
 @pytest.fixture
@@ -183,9 +136,9 @@ def app_url(database_url: str) -> str:
 
 
 @pytest.fixture
-def migrated(owner_url: str) -> None:
-    """The shipped migrations, applied as board_owner."""
-    apply_migrations(owner_url, DEFAULT_MIGRATIONS_DIR)
+def migrated(database_url: str) -> None:
+    """The shipped migrations are applied: `database_url` sees this name and copies the
+    template. Ask for it as an argument, never with `request.getfixturevalue`."""
 
 
 @pytest.fixture
