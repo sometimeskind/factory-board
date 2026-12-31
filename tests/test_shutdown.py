@@ -151,7 +151,11 @@ async def held_call(served: Served, conn: psycopg.Connection) -> AsyncGenerator[
     }
 
     def blocked() -> bool:
-        row = conn.execute("SELECT count(*) FROM pg_locks WHERE NOT granted").fetchone()
+        # In this test's database: pg_locks shows the whole server's, other tests' included.
+        row = conn.execute(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND database = "
+            "(SELECT oid FROM pg_database WHERE datname = current_database())"
+        ).fetchone()
         return row is not None and row[0] > 0
 
     with conn.transaction():

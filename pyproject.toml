@@ -35,6 +35,9 @@ factory_board = ["templates/*.html", "templates/*.css"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# One process per CPU, each with databases of its own (tests/conftest.py). `-n 0` runs in one.
+# worksteal: one that has run its tests takes some of another's, so none waits at the end.
+addopts = "-n auto --dist worksteal"
 
 [tool.ruff]
 line-length = 100

@@ -106,7 +106,8 @@ def issuer() -> Iterator[str]:
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
     holder["url"] = f"http://127.0.0.1:{server.server_port}"
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    # shutdown() waits for the next poll, which is half a second apart by default.
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     yield holder["url"]
     server.shutdown()
 

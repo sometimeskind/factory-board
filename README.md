@@ -1757,7 +1757,7 @@ wake assess.
 | `FACTORY_BOARD_DATABASE_URL` | The board's Postgres as `board_app`: what the server and the store connect with |
 | `FACTORY_BOARD_MIGRATE_DATABASE_URL` | The same database as `board_owner`: what `migrate` connects with. The server does not need it |
 | `FACTORY_BOARD_MIGRATIONS_DIR` | Where the migrations are. Defaults to `migrations/` beside the package; the image sets `/app/migrations` |
-| `FACTORY_BOARD_TEST_DATABASE_URL` | Tests only: a superuser on a Postgres the tests may empty |
+| `FACTORY_BOARD_TEST_DATABASE_URL` | Tests only: a superuser on a Postgres server the tests may make and drop databases on |
 | `FACTORY_BOARD_BASE_URL` | The server's public URL, as claude.ai reaches it |
 | `FACTORY_BOARD_OIDC_CONFIG_URL` | Pocket ID's discovery document |
 | `FACTORY_BOARD_OIDC_CLIENT_ID`, `FACTORY_BOARD_OIDC_CLIENT_SECRET` | The board's client in Pocket ID: the login proxy's and the overview page's |
@@ -1897,14 +1897,26 @@ just check          # all of the above
 ```
 
 The tests need a real Postgres and fail without one; nothing is skipped or faked. To run them
-outside `just`, point `FACTORY_BOARD_TEST_DATABASE_URL` at a superuser on an empty database and
-run `pytest`.
+outside `just`, point `FACTORY_BOARD_TEST_DATABASE_URL` at a superuser on a Postgres server that
+holds nothing else and run `pytest`.
 
-The fixtures use that superuser for two things only: to run `dev/roles.sql` once (it creates
-the roles and makes `board_owner` the database's owner), and to drop and recreate the `public`
-schema before every test. The code under test never connects with it: the migrations run as
-`board_owner` and the store as `board_app`, with the URLs the fixtures derive from the one
-variable and the passwords in `dev/roles.sql`.
+The fixtures (`tests/conftest.py`) use that superuser for three things only: to run
+`dev/roles.sql` (it creates the roles), to make and drop databases, each owned by
+`board_owner`, and to turn the server's `fsync` off while the tests run (`ALTER SYSTEM`, reset
+at the end; a run that is killed leaves it off). The code under test never connects with it:
+the migrations run as `board_owner` and the store as `board_app`, with the URLs the fixtures
+derive from the one variable and the passwords in `dev/roles.sql`.
+
+- **The tests run in parallel**, in one process per CPU (pytest-xdist, `-n auto` in
+  `pyproject.toml`). `just test -n 0` runs them in one.
+- **Every test has a database of its own**, dropped after it. Each process applies the shipped
+  migrations once, to a template, and a test that asks for `migrated` (or for a fixture that
+  does, such as `store`) gets a copy of it. Any other test gets an empty database, and the tests
+  of the migrations apply them to that. So a new migration costs each process one run of it, and
+  not each test.
+- **The server is shared**, the roles above all: a test that changes a role asks for
+  `roles_alone`, which keeps the other processes' tests off the server meanwhile, and one that
+  reads a view of the whole server (`pg_locks`) keeps to its own database.
 
 Tests and fixtures use made-up issue numbers, repos, commands and names. Nothing in this repo
 comes from a real tracker or a real cluster; keep it that way.
