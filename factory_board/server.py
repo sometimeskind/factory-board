@@ -1646,10 +1646,12 @@ def build_server(
         answers with when it received it. Each issue: its repo and number, its title, when
         it was opened, its state (parked, operator, blocked, review, someone-else, queue, or
         pipeline while a stage's item is open on it), the state's reason as a short phrase,
-        its labels and its parent's number in the same repo when it has one. Typed and
-        bounded: an unknown field, a string outside its pattern or bound (a title of at most
-        256 characters on one line, with no control or format character and no space at
-        either end), or a value past its bound is refused, and nothing is stored."""
+        its labels, its parent's number in the same repo when it has one, and
+        outside_sub_issues, how many of its open sub-issues are in repos the snapshot does
+        not cover (a whole number from 0 to 100; 0 when left out). Typed and bounded: an
+        unknown field, a string outside its pattern or bound (a title of at most 256
+        characters on one line, with no control or format character and no space at either
+        end), or a value past its bound is refused, and nothing is stored."""
 
         async def run(identity: Identity) -> dict[str, Any]:
             refusal = snapshot_refusal(repos, issues)
@@ -1668,6 +1670,7 @@ def build_server(
                         reason=issue.reason,
                         labels=issue.labels,
                         parent=issue.parent,
+                        outside_sub_issues=issue.outside_sub_issues,
                     )
                     for issue in issues
                 ],

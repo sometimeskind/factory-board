@@ -326,6 +326,14 @@ async def test_the_descriptions_say_who_lifts_which_pause(board: Board) -> None:
     assert "any other outcome leaves it to the operator" in told["close_my_item"]
 
 
+async def test_report_issues_names_the_count_of_sub_issues_elsewhere(board: Board) -> None:
+    async with Client(board.server) as client:
+        tools = {tool.name: tool.description or "" for tool in await client.list_tools()}
+    description = " ".join(tools["report_issues"].split())
+    assert "outside_sub_issues, how many of its open sub-issues are in repos" in description
+    assert "from 0 to 100; 0 when left out" in description
+
+
 async def test_the_mcp_s_port_does_not_serve_the_alertmanager_hook(board: Board) -> None:
     """The hook has a listener of its own (factory_board/hook.py), on another port."""
     app = board.server.http_app()

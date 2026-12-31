@@ -79,5 +79,6 @@ Plain SQL, applied in order by `factory_board/migrate.py` and shipped in the ima
 | `0054_assess_continuation.sql` | An assess run on a PR may send it back to work (homelab#3662): `items_insert_no_run_stage_item` replaced, so a run holding a PR's open `assess` item may insert that PR's continuation item, a `work` item about the PR held by nobody. The rest of the policy is 0030's |
 | `0055_orphaned_pr_limit.sql` | The reconciler takes back its decision about an open PR that nothing moves (homelab#3662): `board_supersede_causes` replaced, with a row for the key `orphaned-pr-limit:<repo>:<pr>:<12 of the head>` and the causes `head-moved`, `merged` and `closed` |
 | `0056_run_record_variant.sql` | The variant a run ran under (homelab#3107): `run_records` takes `effort`, `harness` and `role_sha` beside `model`, inserted by the process tier with the rest and held to their patterns by CHECKs |
+| `0057_snapshot_outside_sub_issues.sql` | A parent's open sub-issues in repos the issue snapshot does not cover (homelab#4795, chunk 1 of homelab#4743): `snapshot_issues` takes `outside_sub_issues`, how many there are, from 0 to 100 by a CHECK and 0 by default, inserted by the process tier with the rest |
 
 The `schema_migrations` table is created by the runner itself.

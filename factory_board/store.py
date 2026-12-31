@@ -781,7 +781,9 @@ class History:
 @dataclass(frozen=True)
 class NewSnapshotIssue:
     """An open issue as the reconciler reports it (migrations/0033_issue_snapshot.sql): its
-    state is the reconciler's, and `parent` is its parent issue's number in the same repo."""
+    state is the reconciler's, and `parent` is its parent issue's number in the same repo.
+    `outside_sub_issues` is how many of its open sub-issues are in repos the snapshot does not
+    cover (migrations/0057_snapshot_outside_sub_issues.sql)."""
 
     repo: str
     number: int
@@ -791,6 +793,7 @@ class NewSnapshotIssue:
     reason: str
     labels: tuple[str, ...] = ()
     parent: int | None = None
+    outside_sub_issues: int = 0
 
 
 @dataclass(frozen=True)
@@ -2477,8 +2480,9 @@ class Store:
             if issues:
                 await cur.executemany(
                     "INSERT INTO snapshot_issues "
-                    "(repo, number, title, created_at, state, reason, labels, parent) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                    "(repo, number, title, created_at, state, reason, labels, parent, "
+                    "outside_sub_issues) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     [
                         (
                             issue.repo,
@@ -2489,6 +2493,7 @@ class Store:
                             issue.reason,
                             list(issue.labels),
                             issue.parent,
+                            issue.outside_sub_issues,
                         )
                         for issue in issues
                     ],
@@ -2503,8 +2508,8 @@ class Store:
             cur = await conn.execute("SELECT repo, received_at FROM issue_snapshots ORDER BY repo")
             repos = tuple(SnapshotRepo(*row) for row in await cur.fetchall())
             cur = await conn.execute(
-                "SELECT repo, number, title, created_at, state, reason, labels, parent "
-                "FROM snapshot_issues ORDER BY created_at, repo, number"
+                "SELECT repo, number, title, created_at, state, reason, labels, parent, "
+                "outside_sub_issues FROM snapshot_issues ORDER BY created_at, repo, number"
             )
             rows = await cur.fetchall()
         issues = [
@@ -2517,6 +2522,7 @@ class Store:
                 reason=row[5],
                 labels=tuple(row[6]),
                 parent=row[7],
+                outside_sub_issues=row[8],
             )
             for row in rows
         ]
