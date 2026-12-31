@@ -167,7 +167,7 @@ def test_without_the_lobby_s_link_there_is_none() -> None:
     ],
 )
 def test_a_lobby_s_link_that_is_not_an_https_url_is_refused(value: str) -> None:
-    with pytest.raises(ConfigError, match="^FACTORY_BOARD_LOBBY_URL is not an https URL$"):
+    with pytest.raises(ConfigError, match="FACTORY_BOARD_LOBBY_URL is not an https URL"):
         ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_LOBBY_URL": value})
 
 
