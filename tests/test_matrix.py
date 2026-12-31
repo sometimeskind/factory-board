@@ -242,6 +242,54 @@ async def test_send_puts_under_the_caller_s_transaction_id(
         assert body(request) == {"msgtype": "m.text", "body": "The page fired."}
 
 
+async def test_send_a_notice_in_a_thread(matrix: MatrixClient, synapse: Synapse) -> None:
+    synapse.body = {"event_id": "$message"}
+    await matrix.send(ROOM, "txn-1", "It fired again.", notice=True, thread="$page")
+    assert body(synapse.only()) == {
+        "msgtype": "m.notice",
+        "body": "It fired again.",
+        "m.relates_to": {
+            "rel_type": "m.thread",
+            "event_id": "$page",
+            "is_falling_back": True,
+            "m.in_reply_to": {"event_id": "$page"},
+        },
+    }
+
+
+async def test_the_room_an_alias_names(matrix: MatrixClient, synapse: Synapse) -> None:
+    synapse.body = {"room_id": ROOM, "servers": ["example.test"]}
+    assert await matrix.room_of("#operations:example.test") == ROOM
+    request = synapse.only()
+    assert_as_bot(request)
+    assert request.method == "GET"
+    assert raw_path(request) == f"{API}/directory/room/%23operations%3Aexample.test"
+
+
+async def test_an_alias_that_names_no_room_is_none_and_a_refusal_an_error(
+    matrix: MatrixClient, synapse: Synapse
+) -> None:
+    synapse.status = 404
+    synapse.body = {"errcode": "M_NOT_FOUND"}
+    assert await matrix.room_of("#operations:example.test") is None
+    synapse.status = 403
+    synapse.body = {"errcode": "M_FORBIDDEN"}
+    with pytest.raises(MatrixError, match=r"^room_of: Synapse answered 403 M_FORBIDDEN$"):
+        await matrix.room_of("#operations:example.test")
+
+
+async def test_the_maker_of_a_room_is_its_create_event_s_sender(
+    matrix: MatrixClient, synapse: Synapse
+) -> None:
+    synapse.body = {"sender": "@pilot:example.test", "content": {"creator": BOT}}
+    assert await matrix.maker_of(ROOM) == "@pilot:example.test"
+    request = synapse.only()
+    assert_as_bot(request)
+    assert request.method == "GET"
+    assert raw_path(request) == f"{API}/rooms/{ROOM_SEGMENT}/state/m.room.create/"
+    assert request.url.params["format"] == "event"
+
+
 async def test_send_needs_a_transaction_id(matrix: MatrixClient, synapse: Synapse) -> None:
     with pytest.raises(ValueError, match="transaction ID"):
         await matrix.send(ROOM, "", "The page fired.")

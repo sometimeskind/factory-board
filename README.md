@@ -1780,6 +1780,7 @@ wake assess.
 | `FACTORY_BOARD_MATRIX_URL` | Synapse's base URL, `http` or `https` ([Matrix](#matrix)) |
 | `FACTORY_BOARD_MATRIX_USER_ID` | The bot's Matrix ID, `@factory:<server>` |
 | `FACTORY_BOARD_MATRIX_TOKEN_FILE` | A file that holds the bot's application-service token, read for each request. While it is missing, empty or unreadable the board runs, logs an error at start-up and keeps the posts for later. The three Matrix settings are all set or none: a partial set, or a malformed URL or user ID, is refused at start-up. Unset, the board has no Matrix client |
+| `FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS`, `FACTORY_BOARD_MATRIX_OPERATIONS_MAKER` | The Operations room, which every incident is then posted to: its alias (`#<name>:<server>`) and the Matrix ID of the bot that must have made it ([Matrix](#matrix)). Both are set or neither, and only with the three above; anything else, or a malformed one, is refused at start-up. Unset, each alert group has a room of its own |
 
 `python -m factory_board migrate` applies the pending migrations and exits. A command asks
 only for the URL it needs, and fails by name when that one is missing.
@@ -1796,8 +1797,11 @@ and no device.
   event in its initial state when a Space is given. `create_space(name, key)` makes a Space the
   same way.
 - `add_to_space(space, room)`: the `m.space.child` state event on the Space.
-- `send(room, txn_id, text)`: a plain message, a `PUT` under the caller's transaction ID, so
-  a retried send stays one message.
+- `send(room, txn_id, text, notice, thread)`: a plain message, a `PUT` under the caller's
+  transaction ID, so a retried send stays one message. It is an `m.text`, or an `m.notice` with
+  `notice`, and goes in the thread under the event `thread` when one is given.
+- `room_of(alias)` and `maker_of(room)`: the room an alias names, if any, and the account that
+  made a room.
 - `joined_rooms()`, `key_of(room)` and `ensure_invited(room)`: which rooms the bot is in, the
   key a room it made carries, and an invite for the operator where they have none.
 - `whoami()`: the user ID Synapse takes the calls for.
@@ -1847,12 +1851,43 @@ a delay and nothing else. With the Matrix settings unset the task is not started
   `factory_board_matrix_outbox_pending{reason}` (unsent posts, by why the last try failed; empty
   before one did), `factory_board_matrix_outbox_oldest_pending_timestamp_seconds` (0 with none),
   `factory_board_matrix_outbox_sent` and `factory_board_matrix_outbox_failed{reason}` (given up).
-- **To stop it**, unset the three settings. Nothing else reads the tables.
+- **To stop it**, unset the three settings (and the Operations room's two, which need them).
+  Nothing else reads the tables.
+
+**The Operations room** (homelab#4822, chunk 2 of homelab#4820;
+`migrations/0058_operations_room.sql`). With `FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS` and
+`FACTORY_BOARD_MATRIX_OPERATIONS_MAKER` set, every post goes to the one room the alias names, a
+thread per page, in place of a room per group. The outbox and its rules are the same: one post at a
+time, a page's posts in order, the same transaction ID on a retry, given up after a day.
+
+- **The board never makes this room**, and makes no other while the settings are there. It invites
+  nobody to it. The rooms that exist are left alone, and get no more posts.
+- **The room is looked up for each post**, and has to be right: the alias names a room, the board is
+  in it, and the maker in the setting made it. Until then the posts wait under the retries above,
+  one try a pass, and the metric's `reason` says why: `operations-room-missing`,
+  `operations-room-not-joined` or `operations-room-wrong-maker`.
+- **Where a post goes** follows from what it tells the room, `event_kind` in the outbox:
+
+  | Kind | Posts | Where | Type |
+  |---|---|---|---|
+  | `incident-start` | The page | The main timeline | `m.text` |
+  | `incident-close` | A claim that ended with the close of the page's item | The main timeline | `m.text` |
+  | `incident-postmortem` | The postmortem's issue | The main timeline | `m.text` |
+  | `incident-update` | A repeat, a folded firing, the resolve, a claim that was released or ran out, the report | The page's thread | `m.notice` |
+
+- **The page's thread** hangs on the message the page became, which the outbox keeps once it is
+  sent. A group that pages again after its item closed has a new page, and so a new thread. A folded
+  firing goes in its incident's thread, and a resolve in the thread of the page the group's last
+  firing was told under. When the page was never sent to this room (it was given up, or went to its
+  group's room before the settings were there), what follows it goes to the main timeline, still as
+  notices.
+- **The settings are read when a post is sent**, not when it is queued: posts that wait when they
+  are set go to the Operations room, and ones that wait when they are unset to their group's.
 
 **What is posted** (`migrations/0037_incident_room_posts.sql`, `migrations/0052_incident_report.sql`
 for the report and `migrations/0053_incident_postmortem.sql` for the postmortem's issue), each queued in the transaction of
 what it reports, and only while Matrix is configured: the store then sets `board.matrix` to `on`
-beside `board.actor`.
+beside `board.actor`. The rooms are those without the Operations room's settings.
 
 | Post | When | Room |
 |---|---|---|

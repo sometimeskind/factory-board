@@ -18,6 +18,15 @@ are done, whatever Matrix does.
   does, and an invite that fails costs the page nothing.
 - **A room Synapse no longer serves** is made again, once per post.
 
+With the Operations room configured (homelab#4822, `OperationsRoom` in config.py) every post goes
+to that one room instead, and no room is made, invited to or looked for by its key:
+
+- **The room is another bot's.** Before each post its alias is resolved, and the board checks that
+  it is in the room and that the configured bot made it. Until all three hold, the posts wait under
+  the retries above, with a reason that says which one does not.
+- **A page, a run's close and a postmortem's link** go to the main timeline. Every other post is a
+  notice in its page's thread, or in the main timeline when that page was never sent there.
+
 Nothing here reads a message.
 """
 
@@ -26,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from factory_board.config import OperationsRoom
 from factory_board.matrix import Matrix, MatrixError
 from factory_board.store import Caller, RoomPost, Store, Tier
 
@@ -46,11 +56,22 @@ LEASE_SECONDS = 120
 INVITE_SECONDS = 20.0
 MAX_WAIT_SECONDS = 1800.0
 
+# The kind of an event that goes in its page's thread, as a notice (migrations/0058).
+UPDATE = "incident-update"
+# Why a post waits for the Operations room, as the metric's `reason`: its alias names no room,
+# the board is not in that room, or another account than the configured bot made it.
+NO_ROOM = "operations-room-missing"
+NOT_IN_ROOM = "operations-room-not-joined"
+WRONG_MAKER = "operations-room-wrong-maker"
+
 
 class RoomSender:
-    def __init__(self, store: Store, matrix: Matrix) -> None:
+    def __init__(
+        self, store: Store, matrix: Matrix, operations: OperationsRoom | None = None
+    ) -> None:
         self._store = store
         self._matrix = matrix
+        self._operations = operations
 
     async def run(self) -> None:
         """Send what is due, for as long as the server runs."""
@@ -69,7 +90,10 @@ class RoomSender:
         while (post := await self._store.take_post(CALLER, LEASE_SECONDS)) is not None:
             try:
                 async with asyncio.timeout(TRY_SECONDS):
-                    await self._deliver(post)
+                    if self._operations is None:
+                        event, room = await self._deliver(post)
+                    else:
+                        event, room = await self._deliver_to(self._operations, post)
             except Exception as exc:
                 failure = exc if isinstance(exc, MatrixError) else None
                 if failure is not None:
@@ -91,7 +115,7 @@ class RoomSender:
                 if failure is None or failure.outage:
                     return min(wait or 0.0, MAX_WAIT_SECONDS)
             else:
-                await self._store.post_sent(CALLER, post)
+                await self._store.post_sent(CALLER, post, event, room)
                 log.info(
                     "[MATRIX] post=%s room=%s verb=sent attempt=%s",
                     post.id,
@@ -100,19 +124,42 @@ class RoomSender:
                 )
         return 0.0
 
-    async def _deliver(self, post: RoomPost) -> None:
+    async def _deliver_to(self, operations: OperationsRoom, post: RoomPost) -> tuple[str, str]:
+        """Sends a post to the Operations room. Answers the message's event and the room's ID."""
+        room = await self._operations_room(operations)
+        kind, page = await self._store.post_place(CALLER, post, room)
+        if kind == UPDATE:
+            sent = self._matrix.send(room, post.txn_id, post.body, notice=True, thread=page)
+        else:
+            sent = self._matrix.send(room, post.txn_id, post.body)
+        return await sent, room
+
+    async def _operations_room(self, operations: OperationsRoom) -> str:
+        """The room's ID, looked up for each post: the alias may come to name another room. A
+        room that is not right yet is an outage: every other post would fail as this one."""
+        room = await self._matrix.room_of(operations.alias)
+        if room is None:
+            raise MatrixError("the Operations room's alias names no room", NO_ROOM)
+        if room not in await self._matrix.joined_rooms():
+            raise MatrixError("the board is not in the Operations room", NOT_IN_ROOM)
+        if await self._matrix.maker_of(room) != operations.maker:
+            raise MatrixError("another account made the Operations room", WRONG_MAKER)
+        return room
+
+    async def _deliver(self, post: RoomPost) -> tuple[str, str]:
+        """Sends a post to its group's room. Answers the message's event and the room's ID."""
         room = post.room_id
         if room is None:
             room = await self._open_room(post)
         elif post.kind == "page":
             await self._invite(post, room)
         try:
-            await self._matrix.send(room, post.txn_id, post.body)
+            return await self._matrix.send(room, post.txn_id, post.body), room
         except MatrixError as exc:
             if not await self._forgotten(post, post.room_key, room, exc):
                 raise
             room = await self._open_room(post)
-            await self._matrix.send(room, post.txn_id, post.body)
+            return await self._matrix.send(room, post.txn_id, post.body), room
 
     async def _invite(self, post: RoomPost, room: str) -> None:
         """Invites the operator to a room they have left, before the page is sent to it, so

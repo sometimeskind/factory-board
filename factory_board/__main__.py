@@ -86,8 +86,9 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
             background = [asyncio.create_task(refresh(store))]
             # What the hook queued goes out here, apart from it: the hook never waits on Matrix.
             matrix = client_for(settings, http)
-            if matrix is not None:
-                background.append(asyncio.create_task(RoomSender(store, matrix).run()))
+            if matrix is not None and settings.matrix is not None:
+                sender = RoomSender(store, matrix, settings.matrix.operations)
+                background.append(asyncio.create_task(sender.run()))
             # Its own listener, so nothing the gateway routes to the MCP's port reaches it.
             hook = uvicorn.Server(
                 uvicorn.Config(

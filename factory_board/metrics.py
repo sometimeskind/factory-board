@@ -126,8 +126,9 @@ ISSUE_SNAPSHOT_AGE = Gauge(
     ["repo"],
 )
 # The incident rooms' outbox (homelab#4063), read only when Matrix is configured. `reason` is
-# why the last try failed, Synapse's error code or a short name, and empty before one did. A
-# post that is given up is `failed`, a day after it was queued.
+# why the last try failed, Synapse's error code or a short name (rooms.py has the ones about the
+# Operations room), and empty before one did. A post that is given up is `failed`, a day after it
+# was queued.
 MATRIX_PENDING = Gauge(
     "factory_board_matrix_outbox_pending",
     "Posts to the incident rooms that are not sent yet, by why the last try failed",

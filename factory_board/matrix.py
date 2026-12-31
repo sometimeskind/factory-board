@@ -91,9 +91,26 @@ class Matrix(Protocol):
         """Lists `room` as a child of `space`. Answers the state event's ID."""
         ...
 
-    async def send(self, room: str, txn_id: str, text: str) -> str:
-        """Sends `text` to `room` as a plain message. The caller's transaction ID makes a
-        retry the same message. Answers the event's ID."""
+    async def room_of(self, alias: str) -> str | None:
+        """The ID of the room an alias names, or None for an alias that names none."""
+        ...
+
+    async def maker_of(self, room: str) -> str | None:
+        """The user ID of the account that made a room the bot is in."""
+        ...
+
+    async def send(
+        self,
+        room: str,
+        txn_id: str,
+        text: str,
+        *,
+        notice: bool = False,
+        thread: str | None = None,
+    ) -> str:
+        """Sends `text` to `room` as a plain message: an `m.text`, or an `m.notice`, which
+        pushes nothing, and in the thread under the event `thread` when one is given. The
+        caller's transaction ID makes a retry the same message. Answers the event's ID."""
         ...
 
 
@@ -234,12 +251,44 @@ class MatrixClient:
         )
         return self._text("add_to_space", answer, "event_id")
 
-    async def send(self, room: str, txn_id: str, text: str) -> str:
+    async def room_of(self, alias: str) -> str | None:
+        try:
+            answer = await self._call("room_of", "GET", f"/directory/room/{_segment(alias)}")
+        except MatrixError as exc:
+            if exc.status != 404:
+                raise
+            return None
+        return self._text("room_of", answer, "room_id")
+
+    async def maker_of(self, room: str) -> str | None:
+        # The event's sender, as for `key_of`: what its content says anybody can write.
+        path = f"/rooms/{_segment(room)}/state/m.room.create/"
+        event = await self._call("maker_of", "GET", path, query={"format": "event"})
+        sender: object = event.get("sender")
+        return sender if isinstance(sender, str) else None
+
+    async def send(
+        self,
+        room: str,
+        txn_id: str,
+        text: str,
+        *,
+        notice: bool = False,
+        thread: str | None = None,
+    ) -> str:
         if not txn_id:
             raise ValueError("a send needs a transaction ID")
+        content: dict[str, Any] = {"msgtype": "m.notice" if notice else "m.text", "body": text}
+        if thread is not None:
+            # `thread` is the thread's root. A client without threads shows a reply to it.
+            content["m.relates_to"] = {
+                "rel_type": "m.thread",
+                "event_id": thread,
+                "is_falling_back": True,
+                "m.in_reply_to": {"event_id": thread},
+            }
         path = f"/rooms/{_segment(room)}/send/m.room.message/{_segment(txn_id)}"
-        answer = await self._call("send", "PUT", path, {"msgtype": "m.text", "body": text})
-        return self._text("send", answer, "event_id")
+        return self._text("send", await self._call("send", "PUT", path, content), "event_id")
 
 
 def client_for(settings: ServerSettings, http: httpx.AsyncClient) -> MatrixClient | None:

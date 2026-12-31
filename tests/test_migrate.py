@@ -257,6 +257,7 @@ def test_0014_applies_on_a_database_at_0013(
         "0055_orphaned_pr_limit",
         "0056_run_record_variant",
         "0057_snapshot_outside_sub_issues",
+        "0058_operations_room",
     ]
     with as_tier(app_url, DISPATCHER) as tier:
         tier.execute(

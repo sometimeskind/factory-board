@@ -9,7 +9,13 @@ import psycopg
 import pytest
 
 from factory_board.__main__ import main
-from factory_board.config import DEFAULT_MIGRATIONS_DIR, ConfigError, ServerSettings, Settings
+from factory_board.config import (
+    DEFAULT_MIGRATIONS_DIR,
+    ConfigError,
+    OperationsRoom,
+    ServerSettings,
+    Settings,
+)
 
 
 def test_each_url_is_required_only_when_asked_for() -> None:
@@ -379,3 +385,44 @@ def test_an_unusable_matrix_setting_is_refused(
 ) -> None:
     with pytest.raises(ConfigError, match=message):
         ServerSettings.from_env(SERVER_ENV | matrix_env(token_file) | {name: value})
+
+
+OPERATIONS_ENV = {
+    "FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS": "#operations:example.test",
+    "FACTORY_BOARD_MATRIX_OPERATIONS_MAKER": "@pilot:example.test",
+}
+
+
+def test_the_operations_room_is_off_until_it_is_set(token_file: Path) -> None:
+    env = SERVER_ENV | matrix_env(token_file)
+    unset = ServerSettings.from_env(env).matrix
+    assert unset is not None and unset.operations is None
+    blank = ServerSettings.from_env(env | dict.fromkeys(OPERATIONS_ENV, "  ")).matrix
+    assert blank is not None and blank.operations is None
+    padded = {name: f" {value} " for name, value in OPERATIONS_ENV.items()}
+    named = ServerSettings.from_env(env | padded).matrix
+    assert named is not None and named.operations == OperationsRoom(
+        alias="#operations:example.test", maker="@pilot:example.test"
+    )
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ({"FACTORY_BOARD_MATRIX_OPERATIONS_MAKER": " "}, "OPERATIONS_MAKER is not set"),
+        ({"FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS": " "}, "OPERATIONS_ALIAS is not set"),
+        ({"FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS": "!room:example.test"}, "not a Matrix room al"),
+        ({"FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS": "#operations"}, "not a Matrix room alias"),
+        ({"FACTORY_BOARD_MATRIX_OPERATIONS_MAKER": "pilot"}, "not a Matrix user ID"),
+    ],
+)
+def test_an_unusable_operations_room_is_refused(
+    token_file: Path, extra: dict[str, str], message: str
+) -> None:
+    with pytest.raises(ConfigError, match=message):
+        ServerSettings.from_env(SERVER_ENV | matrix_env(token_file) | OPERATIONS_ENV | extra)
+
+
+def test_the_operations_room_needs_the_matrix_settings() -> None:
+    with pytest.raises(ConfigError, match="OPERATIONS_ALIAS is set without the Matrix settings"):
+        ServerSettings.from_env(SERVER_ENV | OPERATIONS_ENV)

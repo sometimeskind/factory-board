@@ -1940,7 +1940,7 @@ class Store:
 
     async def take_post(self, caller: Caller, lease_seconds: int) -> RoomPost | None:
         """The next post to try, leased, or None: none is due, or one is out already. The
-        Matrix sender only, as for the four below."""
+        Matrix sender only, as for the five below."""
         async with self._as(caller) as conn:
             cur = await conn.execute(
                 "SELECT post, attempt, room_key, room_name, room_id, txn_id, body, "
@@ -1951,9 +1951,47 @@ class Store:
             row = await cur.fetchone()
         return None if row is None else RoomPost(*row[:-1], remade=tuple(row[-1]))
 
-    async def post_sent(self, caller: Caller, post: RoomPost) -> bool:
-        """Mark a post sent. False when its lease ran out and another try has begun."""
-        return await self._mark(caller, "SELECT matrix_sent(%s, %s)", (post.id, post.attempt))
+    async def post_place(
+        self, caller: Caller, post: RoomPost, room_id: str
+    ) -> tuple[str, str | None]:
+        """What a taken post tells the Operations room (its event's kind), and the event its
+        page became in the room `room_id`, or None when that page was never sent there
+        (migrations/0058_operations_room.sql)."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                """
+                SELECT o.event_kind, (
+                    SELECT page.event_id FROM matrix_outbox AS page
+                    WHERE page.page_item = o.page_item
+                      AND page.kind = 'page'
+                      AND page.id < o.id
+                      AND page.event_room = %s
+                    ORDER BY page.id
+                    LIMIT 1
+                )
+                FROM matrix_outbox AS o
+                WHERE o.id = %s
+                """,
+                (room_id, post.id),
+            )
+            row = await cur.fetchone()
+        assert row is not None
+        return row[0], row[1]
+
+    async def post_sent(
+        self,
+        caller: Caller,
+        post: RoomPost,
+        event_id: str | None = None,
+        room_id: str | None = None,
+    ) -> bool:
+        """Mark a post sent, with the event it became and the room that is in. False when its
+        lease ran out and another try has begun."""
+        return await self._mark(
+            caller,
+            "SELECT matrix_sent(%s, %s, %s, %s)",
+            (post.id, post.attempt, event_id, room_id),
+        )
 
     async def post_failed(
         self, caller: Caller, post: RoomPost, error: str, wait: float | None = None
