@@ -1194,6 +1194,76 @@ async def test_a_decision_s_recommended_option_is_marked(
         assert control not in page
 
 
+# A `matrix.to` link: a fragment with a query in it, and a character HTML escapes.
+LOBBY = "https://matrix.to/#/!lobby:example.test?via=example.test&via=other.example.test"
+LOBBY_LINK = f'<a href="{LOBBY.replace("&", "&amp;")}">discuss</a>'
+
+
+@pytest.mark.parametrize("path", [PAGE, DECIDE])
+async def test_a_decision_with_a_ticket_links_to_the_lobby_with_the_line_to_send(
+    settings: ServerSettings, store: Store, path: str
+) -> None:
+    settings = replace(settings, lobby_url=LOBBY)
+    ahead = datetime.now(UTC) + timedelta(days=1)
+    options = ("cool it", "leave it")
+    first = await written(store, SESSION, choice(101, *options))
+    # Under other headings on You, and an issue of another repo.
+    urgent = await written(store, SESSION, choice(102, *options, urgent=True))
+    later = await written(store, SESSION, choice(103, *options, not_before=ahead))
+    other = issue(7, "example/other")
+    elsewhere = await written(store, SESSION, choice(7, *options, subject=other))
+    # Its fields don't fit a decision any more, but it is still about its issue.
+    unread = replace(choice(104, *options), fields={"options": list(options)})
+    misfit = await written(store, SESSION, unread)
+    # page_of finds no `<script` and no `<form` in it.
+    page = await page_of(settings, store, path)
+    for item, line in (
+        (first, f"new {REPO} 101"),
+        (urgent, f"new {REPO} 102"),
+        (later, f"new {REPO} 103"),
+        (elsewhere, "new example/other 7"),
+        (misfit, f"new {REPO} 104"),
+    ):
+        entry = entry_of(page, item)
+        assert entry.count(LOBBY_LINK) == 1
+        assert re.findall(r"<pre>(.*?)</pre>", entry) == [line]
+    assert "do not fit its kind" in entry_of(page, misfit)
+
+
+@pytest.mark.parametrize("path", [PAGE, DECIDE])
+async def test_nothing_else_links_to_the_lobby(
+    settings: ServerSettings, store: Store, path: str
+) -> None:
+    options = ("cool it", "leave it")
+    key = "finding:widget-press"
+    # Decisions without a ticket: a finding's, and a pull request's.
+    await written(store, SESSION, choice(1, *options, subject=Subject("finding", key), key=key))
+    await written(store, SESSION, choice(202, *options, subject=pr(202)))
+    # Other kinds, on an issue as a decision with a ticket is.
+    await written(store, SESSION, step(101))
+    await written(store, SESSION, restart(102))
+    fields = {"kind": "session", "summary": "Look at the press", "prompt": "Walk through it"}
+    await written(store, SESSION, for_operator(103, fields, machine="pilot"))
+    await written(store, SESSION, merge(203))
+
+    page = await page_of(replace(settings, lobby_url=LOBBY), store, path)
+    assert len(shown(page)) == (6 if path == PAGE else 2)
+    for text in ("matrix.to", "discuss", "lobby", "<pre>new "):
+        assert text not in page
+
+
+@pytest.mark.parametrize("path", [PAGE, DECIDE])
+async def test_without_the_lobby_s_link_a_decision_has_neither_link_nor_line(
+    settings: ServerSettings, store: Store, path: str
+) -> None:
+    assert settings.lobby_url is None
+    item = await written(store, SESSION, choice(101, "cool it", "leave it"))
+    page = await page_of(settings, store, path)
+    assert "<li>leave it</li>" in entry_of(page, item)
+    for text in ("discuss", "lobby", "<pre>", f"new {REPO} 101"):
+        assert text not in page
+
+
 async def test_you_shows_a_command_built_from_checked_fields(
     settings: ServerSettings, store: Store
 ) -> None:
