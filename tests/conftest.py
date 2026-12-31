@@ -18,7 +18,7 @@ The roles are the server's, so all of them share those: see `Databases.roles`.
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,6 +49,20 @@ def as_owner(superuser_url: str) -> str:
     return make_conninfo(superuser_url, user="board_owner", password="board_owner")
 
 
+@contextmanager
+def without_fsync(superuser: psycopg.Connection) -> Generator[None]:
+    """The server doesn't wait for its disk. A dropped database costs a checkpoint of the whole
+    server, one at a time, and with fsync each waits for the files of every process's databases.
+    What the tests write needs to survive nothing. The setting is the server's, and is put back."""
+    superuser.execute("ALTER SYSTEM SET fsync = off")
+    superuser.execute("SELECT pg_reload_conf()")
+    try:
+        yield
+    finally:
+        superuser.execute("ALTER SYSTEM RESET fsync")
+        superuser.execute("SELECT pg_reload_conf()")
+
+
 @dataclass(frozen=True)
 class Databases:
     """Makes and drops this process's databases, over one connection held for the session."""
@@ -63,7 +77,7 @@ class Databases:
         return f"{self.prefix}_template"
 
     @contextmanager
-    def roles(self, *, alone: bool) -> Iterator[None]:
+    def roles(self, *, alone: bool) -> Generator[None]:
         """Hold the server's roles as they are, or alone: then no test of another process that
         uses the database runs meanwhile, and the holder may change them."""
         kind = sql.SQL("" if alone else "_shared")
@@ -121,11 +135,12 @@ def _databases(  # pyright: ignore[reportUnusedFunction]
         with databases.roles(alone=True):
             # Safe to repeat, so the first process creates them and the others change nothing.
             superuser.execute(ROLES_SQL.read_bytes())
-        with databases.roles(alone=False):
-            template_url = databases.create(databases.template, EMPTY)
-            apply_migrations(as_owner(template_url), DEFAULT_MIGRATIONS_DIR)
-        yield databases
-        databases.drop(databases.template)
+        with without_fsync(superuser):
+            with databases.roles(alone=False):
+                template_url = databases.create(databases.template, EMPTY)
+                apply_migrations(as_owner(template_url), DEFAULT_MIGRATIONS_DIR)
+            yield databases
+            databases.drop(databases.template)
 
 
 @pytest.fixture
