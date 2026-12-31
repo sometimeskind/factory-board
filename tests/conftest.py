@@ -10,12 +10,16 @@ The database is a copy of the template for a test that asks for `migrated`, itse
 another fixture, and an empty one for any other. The code under test never connects as the
 superuser: migrations run as board_owner and the store as board_app, the way they do in a
 deployment.
+
+The tests run in several processes (pytest-xdist), each with its own template and databases.
+The roles are the server's, so all of them share those: see `Databases.roles`.
 """
 
 from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,14 +35,14 @@ from factory_board.store import Pool, Store, make_pool
 ENV_VAR = "FACTORY_BOARD_TEST_DATABASE_URL"
 ROLES_SQL = Path(__file__).resolve().parent.parent / "dev" / "roles.sql"
 
+# The process this is, among pytest-xdist's; "main" without them.
+WORKER = os.environ.get("PYTEST_XDIST_WORKER", "main")
+
 # What Postgres itself makes an empty database from. Nothing can connect to it or change it.
 EMPTY = "template0"
 
-
-def apply_roles(superuser_url: str) -> None:
-    """Create the five roles and give the database to board_owner. Safe to repeat."""
-    with psycopg.connect(superuser_url, autocommit=True) as conn:
-        conn.execute(ROLES_SQL.read_bytes())
+# The pg_advisory_lock key on the server's roles, taken in the database of the variable's URL.
+_ROLES_LOCK = 4826_0001
 
 
 def as_owner(superuser_url: str) -> str:
@@ -47,7 +51,7 @@ def as_owner(superuser_url: str) -> str:
 
 @dataclass(frozen=True)
 class Databases:
-    """Makes and drops the tests' databases, over one connection held for the session."""
+    """Makes and drops this process's databases, over one connection held for the session."""
 
     superuser: psycopg.Connection
     url: str
@@ -57,6 +61,19 @@ class Databases:
     def template(self) -> str:
         """The name of the migrated database."""
         return f"{self.prefix}_template"
+
+    @contextmanager
+    def roles(self, *, alone: bool) -> Iterator[None]:
+        """Hold the server's roles as they are, or alone: then no test of another process that
+        uses the database runs meanwhile, and the holder may change them."""
+        kind = sql.SQL("" if alone else "_shared")
+        self.superuser.execute(sql.SQL("SELECT pg_advisory_lock{}({})").format(kind, _ROLES_LOCK))
+        try:
+            yield
+        finally:
+            self.superuser.execute(
+                sql.SQL("SELECT pg_advisory_unlock{}({})").format(kind, _ROLES_LOCK)
+            )
 
     def create(self, name: str, template: str) -> str:
         """A copy of the template, which board_owner owns as in the cluster. Returns the
@@ -89,7 +106,6 @@ def _test_database_url() -> str:  # pyright: ignore[reportUnusedFunction]
         psycopg.connect(url, connect_timeout=5).close()
     except psycopg.OperationalError as exc:
         pytest.fail(f"cannot reach the Postgres at {ENV_VAR}: {exc}", pytrace=False)
-    apply_roles(url)
     return url
 
 
@@ -97,11 +113,17 @@ def _test_database_url() -> str:  # pyright: ignore[reportUnusedFunction]
 def _databases(  # pyright: ignore[reportUnusedFunction]
     _test_database_url: str,
 ) -> Iterator[Databases]:
-    """The session's databases, with the template migrated as board_owner."""
+    """The process's databases: the roles are there, and the template is migrated as
+    board_owner."""
     with psycopg.connect(_test_database_url, autocommit=True) as superuser:
-        databases = Databases(superuser, _test_database_url, superuser.info.dbname)
-        template_url = databases.create(databases.template, EMPTY)
-        apply_migrations(as_owner(template_url), DEFAULT_MIGRATIONS_DIR)
+        prefix = f"{superuser.info.dbname}_{WORKER}"
+        databases = Databases(superuser, _test_database_url, prefix)
+        with databases.roles(alone=True):
+            # Safe to repeat, so the first process creates them and the others change nothing.
+            superuser.execute(ROLES_SQL.read_bytes())
+        with databases.roles(alone=False):
+            template_url = databases.create(databases.template, EMPTY)
+            apply_migrations(as_owner(template_url), DEFAULT_MIGRATIONS_DIR)
         yield databases
         databases.drop(databases.template)
 
@@ -110,10 +132,17 @@ def _databases(  # pyright: ignore[reportUnusedFunction]
 def database_url(request: pytest.FixtureRequest, _databases: Databases) -> Iterator[str]:
     """The superuser's URL for this test's own database: a copy of the migrated template when
     the test asks for `migrated`, and otherwise as a new database is."""
-    template = _databases.template if "migrated" in request.fixturenames else EMPTY
-    name = f"{_databases.prefix}_one"
-    yield _databases.create(name, template)
-    _databases.drop(name)
+    asked = request.fixturenames
+    name = f"{_databases.prefix}_test"
+    with _databases.roles(alone="roles_alone" in asked):
+        yield _databases.create(name, _databases.template if "migrated" in asked else EMPTY)
+        _databases.drop(name)
+
+
+@pytest.fixture
+def roles_alone(database_url: str) -> None:
+    """The test may change the server's roles, and puts them back: `database_url` sees this
+    name and keeps the other processes' tests off the server. Ask for it as an argument."""
 
 
 @pytest.fixture

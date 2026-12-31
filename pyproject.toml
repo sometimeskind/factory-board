@@ -35,6 +35,8 @@ factory_board = ["templates/*.html", "templates/*.css"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# One process per CPU, each with databases of its own (tests/conftest.py). `-n 0` runs in one.
+addopts = "-n auto"
 
 [tool.ruff]
 line-length = 100
