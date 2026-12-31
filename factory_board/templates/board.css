@@ -1,0 +1,116 @@
+/* The overview pages' one stylesheet, for a phone first. It loads nothing. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f3f5f4, #101a1d);
+  --ink: light-dark(#14211f, #eaf1f0);
+  --dim: light-dark(#50615f, #a3b5b5);
+  --line: light-dark(#d3dbd9, #2a3a3e);
+  --card: light-dark(#fff, #19272b);
+  --steel: light-dark(#0b5c69, #0d5562);
+  --link: light-dark(#0b5c69, #7fd0dc);
+  --you: light-dark(#c93a14, #ff7d57);
+  --you-bg: light-dark(#ffe6dd, #40211a);
+}
+* { box-sizing: border-box; min-width: 0; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.45 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 28px; line-height: 1.1; }
+h2 { font-size: 19px; line-height: 1.25; margin: 22px 0 6px; }
+h3 { font-size: 16px; line-height: 1.3; }
+a { color: var(--link); }
+:focus-visible { outline: 3px solid var(--you); outline-offset: 2px; }
+.dim { color: var(--dim); font-size: 14px; }
+
+header {
+  background: var(--steel);
+  color: #fff;
+  padding: 14px max(16px, calc(50vw - 240px));
+}
+header p, header ul { margin-top: 4px; font-size: 15px; }
+header a { color: #fff; }
+
+/* The tab bar covers the end of the page, so the page ends before it. */
+main { max-width: 512px; margin: auto; padding: 8px 16px 96px; }
+main p { margin-top: 8px; }
+ul, ol { margin: 8px 0 0; padding-left: 22px; }
+li { margin-top: 6px; }
+
+nav {
+  position: fixed;
+  inset: auto 0 0;
+  display: flex;
+  justify-content: center;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+}
+nav a {
+  flex: 1;
+  max-width: 128px;
+  min-height: 58px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  color: var(--dim);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+}
+nav a[aria-current] { color: var(--link); box-shadow: inset 0 3px var(--link); }
+nav svg { width: 22px; height: 22px; }
+
+/* You: an item is one line until it is opened. */
+details { border-bottom: 1px solid var(--line); }
+summary {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-height: 48px;
+  padding: 12px 0;
+  cursor: pointer;
+  list-style: none;
+}
+summary::-webkit-details-marker { display: none; }
+summary > * { flex: none; }
+summary .line {
+  flex: 1;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+details[open] .line { overflow: visible; white-space: normal; }
+.tag {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.body { padding-bottom: 16px; }
+.body > :first-child { margin-top: 0; }
+.urgent { background: var(--you-bg); margin: 0 -16px; padding: 4px 16px 6px; }
+.urgent h2 { color: var(--you); margin-top: 8px; }
+.urgent .tag { background: #c93a14; border-color: #c93a14; color: #fff; }
+.links { list-style: none; padding: 0; }
+.links a { display: block; padding: 10px 0; }
+pre {
+  margin: 8px 0 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: light-dark(#2b3638, #060d0f);
+  color: #e8f1f0;
+  font: 14px/1.5 ui-monospace, monospace;
+  white-space: pre-wrap;
+}
+
+/* Decide, and a decision opened on You. */
+article { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.options li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.options li:has(.recommended) { border-color: var(--link); }
+.recommended { margin-top: 4px; color: var(--link); font-size: 14px; }

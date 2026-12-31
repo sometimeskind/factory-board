@@ -1,28 +1,30 @@
-"""The overview page and its browser sign-in.
+"""The overview pages and their browser sign-in.
 
-The operator signs in to the page with an authorization-code flow against Pocket ID, with
+The operator signs in to the pages with an authorization-code flow against Pocket ID, with
 the board's own client and a callback of its own, and gets a short-lived signed cookie. The
 member check is the MCP operator tier's: the user must be in `operator_group`.
 
 The page paths, all under `PREFIX`:
 
-- `/board`: the page. Signed out, it starts the sign-in.
+- `/board` (You), `/board/decide`, `/board/issues` and `/board/factory`: the pages. Signed
+  out, each starts the sign-in.
+- `/board/board.css`: the pages' stylesheet. It holds no board data and needs no sign-in.
 - `/board/login`: starts the sign-in.
 - `/board/callback`: where Pocket ID sends the browser back. The operator adds
   `<FACTORY_BOARD_BASE_URL>/board/callback` to the client's callback URLs.
 
 On every page path, and before anything else:
 
-- With no session key configured, the answer is 404: the page is off.
-- A request whose route header is not exactly `private` gets 404, so the page is served on
+- With no session key configured, the answer is 404: the pages are off.
+- A request whose route header is not exactly `private` gets 404, so the pages are served on
   the private route only, and nothing off it is ever sent on to Pocket ID.
 
-What the page shows is read by factory_board/overview.py, as the signed-in operator, and only
-for them. The page only reads: it has no form.
+What the pages show is read by factory_board/overview.py, as the signed-in operator, and only
+for them. The pages only read: they have no form.
 
-Every page response carries `SECURITY_HEADERS`, a Content-Security-Policy that allows no
-script among them. The MCP endpoint and its auth (factory_board/auth.py) know nothing of
-this module.
+Every page response carries `SECURITY_HEADERS`, among them a Content-Security-Policy that
+allows no script, and no style but the board's own stylesheet. The MCP endpoint and its auth
+(factory_board/auth.py) know nothing of this module.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from importlib.resources import files
 from typing import Any, cast
 from urllib.parse import quote, urlencode
 
@@ -50,16 +53,28 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
 from factory_board.config import ServerSettings
-from factory_board.overview import Overview, stamp
+from factory_board.overview import Overview, relative, stamp
 from factory_board.store import Caller, StoreError, Tier
 
 log = logging.getLogger(__name__)
 
 PREFIX = "/board"
+# You, the first page: where a sign-in ends.
 PAGE = PREFIX
+DECIDE = f"{PREFIX}/decide"
+ISSUES = f"{PREFIX}/issues"
+FACTORY = f"{PREFIX}/factory"
+STYLESHEET = f"{PREFIX}/board.css"
 LOGIN = f"{PREFIX}/login"
 CALLBACK = f"{PREFIX}/callback"
-PATHS = (PAGE, LOGIN, CALLBACK)
+# Each page's template. These show board data, so they need the session.
+PAGES = {
+    PAGE: "you.html",
+    DECIDE: "decide.html",
+    ISSUES: "issues.html",
+    FACTORY: "factory.html",
+}
+PATHS = (*PAGES, STYLESHEET, LOGIN, CALLBACK)
 
 # The session: the username and its expiry, signed with the session key.
 SESSION_COOKIE = "board_session"
@@ -83,10 +98,10 @@ ALGORITHMS = frozenset(KEY_TYPES)
 LEEWAY_SECONDS = 30
 HTTP_TIMEOUT_SECONDS = 10.0
 
-# No script, no inline style, nothing from elsewhere: the page is its HTML alone.
+# No script, no inline style, nothing from elsewhere: a page is its HTML and STYLESHEET.
 CONTENT_SECURITY_POLICY = (
-    "default-src 'none'; script-src 'none'; base-uri 'none'; form-action 'self'; "
-    "frame-ancestors 'none'"
+    "default-src 'none'; script-src 'none'; style-src 'self'; base-uri 'none'; "
+    "form-action 'self'; frame-ancestors 'none'"
 )
 SECURITY_HEADERS = {
     "Content-Security-Policy": CONTENT_SECURITY_POLICY,
@@ -103,20 +118,32 @@ _TEMPLATES = Environment(
     loader=PackageLoader("factory_board", "templates"),
     autoescape=select_autoescape(default=True, default_for_string=True),
 )
+# The paths the templates link to.
+_LINKS = {
+    "you": PAGE,
+    "decide": DECIDE,
+    "issues": ISSUES,
+    "factory": FACTORY,
+    "stylesheet": STYLESHEET,
+}
+_CSS = (files("factory_board") / "templates" / "board.css").read_text(encoding="utf-8")
 
 
-# Reads the page's data as the caller, at the time given (factory_board/overview.py).
+# Reads the pages' data as the caller, at the time given (factory_board/overview.py).
 type Reader = Callable[[Caller, datetime], Awaitable[Overview]]
 
 
-def render_page(username: str, overview: Overview) -> str:
-    """The page for a signed-in member. The template escapes every value."""
+def render_page(path: str, username: str, overview: Overview) -> str:
+    """The page at `path` for a signed-in member. The template escapes every value."""
 
     def when(at: datetime) -> str:
         return stamp(at, overview.read_at)
 
-    return _TEMPLATES.get_template("page.html").render(
-        username=username, overview=overview, when=when
+    def ago(at: datetime) -> str:
+        return relative(at, overview.read_at)
+
+    return _TEMPLATES.get_template(PAGES[path]).render(
+        path=path, links=_LINKS, username=username, overview=overview, when=when, ago=ago
     )
 
 
@@ -354,8 +381,8 @@ def _challenge(verifier: str) -> str:
 
 
 class Pages:
-    """The page paths' handlers. `read` reads what the page shows. `clock` is the time the
-    cookies are signed and checked at, and the page is read at."""
+    """The page paths' handlers. `read` reads what the pages show. `clock` is the time the
+    cookies are signed and checked at, and a page is read at."""
 
     def __init__(
         self, settings: ServerSettings, read: Reader, clock: Callable[[], float] = time.time
@@ -372,7 +399,7 @@ class Pages:
         )
 
     def _open(self, request: Request) -> Signer | None:
-        """The signer, when this request may reach a page at all: the page is configured and
+        """The signer, when this request may reach a page at all: the pages are configured and
         the route header is exactly one `private`. A client-supplied duplicate never passes."""
         if self._signer is None:
             return None
@@ -412,23 +439,35 @@ class Pages:
         _set_cookie(response, LOGIN_COOKIE, signer.sign(_LOGIN, login), LOGIN_SECONDS)
         return _secured(response)
 
-    async def page(self, request: Request) -> Response:
-        signer = self._open(request)
-        if signer is None:
+    def page(self, path: str) -> Callable[[Request], Awaitable[Response]]:
+        """The handler of the page at `path`."""
+
+        async def show(request: Request) -> Response:
+            signer = self._open(request)
+            if signer is None:
+                return _not_found()
+            session = signer.open(_SESSION, request.cookies.get(SESSION_COOKIE), self._clock())
+            username = None if session is None else session.get("username")
+            if not isinstance(username, str) or not USERNAME.fullmatch(username):
+                return await self._start(signer)
+            # Only now is anything read: never for a signed-out browser or off the private
+            # route.
+            caller = Caller(Tier.OPERATOR, f"human:{username}")
+            now = datetime.fromtimestamp(self._clock(), UTC)
+            try:
+                overview = await self._read(caller, now)
+            except (StoreError, psycopg.Error):
+                log.exception("the page %s could not be read", path)
+                return _plain(503, "The board's data can't be read; try again later")
+            return _secured(HTMLResponse(render_page(path, username, overview)))
+
+        return show
+
+    async def stylesheet(self, request: Request) -> Response:
+        """The pages' stylesheet, the same for everyone on the private route."""
+        if self._open(request) is None:
             return _not_found()
-        session = signer.open(_SESSION, request.cookies.get(SESSION_COOKIE), self._clock())
-        username = None if session is None else session.get("username")
-        if not isinstance(username, str) or not USERNAME.fullmatch(username):
-            return await self._start(signer)
-        # Only now is anything read: never for a signed-out browser or off the private route.
-        caller = Caller(Tier.OPERATOR, f"human:{username}")
-        now = datetime.fromtimestamp(self._clock(), UTC)
-        try:
-            overview = await self._read(caller, now)
-        except (StoreError, psycopg.Error):
-            log.exception("the overview page could not be read")
-            return _plain(503, "The board's data can't be read; try again later")
-        return _secured(HTMLResponse(render_page(username, overview)))
+        return _secured(Response(_CSS, media_type="text/css"))
 
     async def login(self, request: Request) -> Response:
         signer = self._open(request)
@@ -493,7 +532,9 @@ def add_pages(
 ) -> Pages:
     """Serve the page paths beside the MCP. Off (404) until the session key is set."""
     pages = Pages(settings, read, clock)
-    mcp.custom_route(PAGE, methods=["GET"])(pages.page)
+    for path in PAGES:
+        mcp.custom_route(path, methods=["GET"])(pages.page(path))
+    mcp.custom_route(STYLESHEET, methods=["GET"])(pages.stylesheet)
     mcp.custom_route(LOGIN, methods=["GET"])(pages.login)
     mcp.custom_route(CALLBACK, methods=["GET"])(pages.callback)
     return pages

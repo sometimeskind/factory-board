@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{% block title %}{% endblock %} - Factory board</title>
+<link rel="stylesheet" href="{{ links.stylesheet }}">
+</head>
+<body>
+<header>
+{% block header %}{% endblock %}
+</header>
+<main>
+{% block main %}{% endblock %}
+<p class="dim">Signed in as <strong>{{ username }}</strong>.</p>
+</main>
+<nav aria-label="Screens">
+<a href="{{ links.you }}"{% if path == links.you %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>You</span></a>
+<a href="{{ links.decide }}"{% if path == links.decide %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg><span>Decide</span></a>
+</nav>
+</body>
+</html>

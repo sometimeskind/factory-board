@@ -1,6 +1,6 @@
-"""The overview page's browser sign-in, against a stub Pocket ID over HTTP: the code flow
+"""The overview pages' browser sign-in, against a stub Pocket ID over HTTP: the code flow
 with PKCE, the ID token's check, the session cookie, and the page paths' gate. And what the
-page shows a signed-in member, from a seeded store.
+pages show a signed-in member, from a seeded store.
 
 Every key, token, name, repo, item and URL here is invented.
 """
@@ -12,13 +12,17 @@ import hashlib
 import hmac
 import http.server
 import json
+import re
 import threading
 import time
+import tomllib
 from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from fnmatch import fnmatch
 from functools import partial
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode
 
@@ -38,6 +42,7 @@ from helpers import (
     SESSION,
     SHA_A,
     issue,
+    keyed,
     manual,
     pr,
     stage,
@@ -58,16 +63,22 @@ from factory_board.store import (
     NewSnapshotIssue,
     Resolution,
     Store,
+    Subject,
     Tier,
 )
 from factory_board.web import (
     CALLBACK,
+    DECIDE,
+    FACTORY,
+    ISSUES,
     LOGIN,
     LOGIN_COOKIE,
     PAGE,
+    PAGES,
     PATHS,
     SESSION_COOKIE,
     SESSION_SECONDS,
+    STYLESHEET,
     Reader,
     Signer,
     add_pages,
@@ -305,7 +316,7 @@ class Clock:
 
 
 def nothing(now: datetime) -> Overview:
-    """The page's data on an empty board."""
+    """The pages' data on an empty board."""
     factory = Factory(
         pause=None,
         seats=(),
@@ -316,7 +327,12 @@ def nothing(now: datetime) -> Overview:
         periods=(),
     )
     return Overview(
-        read_at=now, operator=(), queue=(), issues=IssueSnapshot((), ()), factory=factory
+        read_at=now,
+        groups=(),
+        streams=(),
+        queue=(),
+        issues=IssueSnapshot((), ()),
+        factory=factory,
     )
 
 
@@ -380,11 +396,17 @@ def attributes(header: str) -> dict[str, str]:
 
 
 def assert_secured(response: httpx.Response) -> None:
+    """The whole policy: no script, no style but the board's own, nothing from another host."""
     policy = response.headers["content-security-policy"]
-    assert "unsafe-inline" not in policy
-    assert "unsafe-eval" not in policy
-    assert "script-src 'none'" in policy
-    assert "default-src 'none'" in policy
+    directives = {part.split()[0]: part.split()[1:] for part in policy.split(";")}
+    assert directives == {
+        "default-src": ["'none'"],
+        "script-src": ["'none'"],
+        "style-src": ["'self'"],
+        "base-uri": ["'none'"],
+        "form-action": ["'self'"],
+        "frame-ancestors": ["'none'"],
+    }
 
 
 @dataclass(frozen=True)
@@ -429,7 +451,7 @@ def session_of(response: httpx.Response) -> str:
 # --- Login ------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("path", [PAGE, LOGIN])
+@pytest.mark.parametrize("path", [*PAGES, LOGIN])
 async def test_a_signed_out_request_goes_to_pocket_id_with_state_nonce_and_pkce(
     settings: ServerSettings, pocket_id: PocketId, path: str
 ) -> None:
@@ -770,17 +792,46 @@ async def test_the_pages_work_beside_the_login_proxy(
         assert mcp.status_code == 401
 
 
-# --- The page ---------------------------------------------------------------------------
+# --- The pages --------------------------------------------------------------------------
 
 
 HOSTILE = "<script>alert(1)</script>"
 ESCAPED = "&lt;script&gt;alert(1)&lt;/script&gt;"
 
 
-def test_the_page_escapes_the_username() -> None:
-    page = render_page('<script>alert("x")</script>', nothing(datetime.now(UTC)))
+@pytest.mark.parametrize("path", PAGES)
+def test_a_page_escapes_the_username(path: str) -> None:
+    page = render_page(path, '<script>alert("x")</script>', nothing(datetime.now(UTC)))
     assert "<script>" not in page
     assert "&lt;script&gt;" in page
+
+
+async def test_the_stylesheet_is_served_to_any_browser_on_the_private_route(
+    settings: ServerSettings, pocket_id: PocketId
+) -> None:
+    async with served(settings, Clock()) as client:
+        response = await get(client, STYLESHEET, PRIVATE)
+    assert response.status_code == 200
+    assert_secured(response)
+    # The browser takes it for a stylesheet by this type alone.
+    assert response.headers["content-type"].startswith("text/css")
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert set_cookies(response) == {}
+    assert pocket_id.discovery_reads == 0
+    # It loads nothing, from the board or from another host.
+    assert "url(" not in response.text
+    assert "@import" not in response.text
+
+
+def test_the_package_holds_every_template_and_the_stylesheet() -> None:
+    """The tests run from the source tree; the image installs only what this table names."""
+    root = Path(__file__).resolve().parent.parent
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    patterns = project["tool"]["setuptools"]["package-data"]["factory_board"]
+    names = {file.name for file in (root / "factory_board" / "templates").iterdir()}
+    assert {"board.css", *PAGES.values()} <= names
+    for name in names:
+        assert any(fnmatch(f"templates/{name}", pattern) for pattern in patterns), name
 
 
 def signed_in() -> dict[str, str]:
@@ -789,15 +840,21 @@ def signed_in() -> dict[str, str]:
     return {SESSION_COOKIE: Signer(SESSION_KEY).sign("session", session)}
 
 
-async def page_of(settings: ServerSettings, store: Store) -> str:
-    """The page as a signed-in member gets it from this store."""
+async def page_of(settings: ServerSettings, store: Store, path: str = PAGE) -> str:
+    """The page at `path` as a signed-in member gets it from this store."""
     async with served(settings, read=partial(overview.read, store)) as client:
-        response = await get(client, PAGE, PRIVATE, signed_in())
+        response = await get(client, path, PRIVATE, signed_in())
     assert response.status_code == 200, response.text
     assert_secured(response)
     # It reads only, and holds no script, whatever the store holds.
     assert "<form" not in response.text
     assert "<script" not in response.text
+    # The policy refuses a style in the page: it has the board's stylesheet, and no other.
+    assert "<style" not in response.text
+    assert ' style="' not in response.text
+    assert re.findall(r"<link [^>]*>", response.text) == [
+        f'<link rel="stylesheet" href="{STYLESHEET}">'
+    ]
     return response.text
 
 
@@ -829,6 +886,31 @@ def choice(number: int, *options: str, **change: Any) -> NewItem:
     return for_operator(number, fields, **change)
 
 
+def restart(number: int) -> NewItem:
+    fields = {
+        "kind": "kubectl",
+        "summary": "Restart the press",
+        "action": {
+            "verb": "rollout restart",
+            "namespace": "widgets",
+            "resource": "deployment",
+            "name": "press",
+        },
+    }
+    return for_operator(number, fields, machine="phone-vm")
+
+
+def merge(number: int) -> NewItem:
+    fields = {
+        "kind": "pr-merge",
+        "summary": "Touches the widget press",
+        "repo": REPO,
+        "number": number,
+        "head_sha": SHA_A,
+    }
+    return for_operator(number, fields, subject=pr(number), machine="browser")
+
+
 async def written(store: Store, caller: Caller, new: NewItem) -> Item:
     return (await store.create_item(caller, new)).item
 
@@ -842,72 +924,253 @@ def entry_of(page: str, item: Item) -> str:
     """The part of the page about one item."""
     _, _, rest = page.partition(f'id="item-{item.id}"')
     assert rest, f"{item.id} is not on the page"
-    return rest.split('id="item-', 1)[0].split("<h3>", 1)[0].split("</section>", 1)[0]
+    return rest.split('id="item-', 1)[0].split("</section>", 1)[0]
 
 
-async def test_the_board_panel_shows_the_operator_s_items_marked(
+def text_of(html: str) -> str:
+    """Its text, without the tags."""
+    return re.sub(r"<[^>]+>", "", html)
+
+
+def headings_of(page: str) -> list[str]:
+    return [text_of(heading) for heading in re.findall(r"<h2>(.*?)</h2>", page)]
+
+
+@pytest.mark.parametrize("path", PAGES)
+async def test_every_page_has_the_tab_bar_and_its_age(
+    settings: ServerSettings, store: Store, path: str
+) -> None:
+    page = await page_of(settings, store, path)
+    # At the bottom: after everything else, and once.
+    _, *bars = page.split("<nav")
+    assert len(bars) == 1
+    bar, after = bars[0].split("</nav>")
+    assert text_of(after).strip() == ""
+    tabs = re.findall(r'<a href="([^"]+)"( aria-current="page")?>.*?<span>(\w+)</span></a>', bar)
+    assert [(link, name) for link, _, name in tabs] == [(PAGE, "You"), (DECIDE, "Decide")]
+    # The tab of the page it is on is marked, and none on a page behind the links.
+    assert [link for link, current, _ in tabs if current] == [
+        tab for tab in (PAGE, DECIDE) if tab == path
+    ]
+    if path == ISSUES:
+        # Its data is the reconciler's: with no report there is no age to show.
+        assert "No issue snapshot yet" in page
+    else:
+        assert "UTC (just now)" in page
+
+
+async def test_you_and_decide_are_each_a_page_of_their_own(
+    settings: ServerSettings, store: Store
+) -> None:
+    await written(store, SESSION, step(101))
+    await written(store, SESSION, choice(102, "cool it", "leave it"))
+    you = await page_of(settings, store)
+    decide = await page_of(settings, store, DECIDE)
+    assert "<title>You - Factory board</title>" in you
+    assert "<h1>2 things need you</h1>" in you
+    assert "<title>Decide - Factory board</title>" in decide
+    assert "<h1>1 decision</h1>" in decide
+    assert "Restock the widgets" not in decide
+
+
+async def test_you_lists_the_urgent_items_first_and_then_the_others_by_kind(
     settings: ServerSettings, store: Store
 ) -> None:
     ahead = datetime.now(UTC) + timedelta(days=2, hours=1)
+    # Written in another order than they are shown in.
+    approval = await written(store, SESSION, merge(202))
     plain = await written(store, SESSION, step(101))
     later = await written(store, SESSION, step(102, not_before=ahead))
-    waiting = await written(store, SESSION, step(103, after=(plain.id,)))
-    merge = await written(
-        store,
-        RECONCILER,
-        NewItem(
-            assignee="operator",
-            kind="pr-merge",
-            subject=pr(202),
-            fields={
-                "kind": "pr-merge",
-                "summary": "Touches the widget press",
-                "repo": REPO,
-                "number": 202,
-                "head_sha": SHA_A,
-            },
-            machine="browser",
-            claimed_by=RECONCILER.identity,
-        ),
-    )
-    urgent = await written(store, SESSION, choice(104, "cool it", "leave it", urgent=True))
+    waiting = await written(store, SESSION, step(103, after=(plain.id,), urgent=True))
+    fields = {"kind": "session", "summary": "Look at the press", "prompt": "Walk through it"}
+    talk = await written(store, SESSION, for_operator(104, fields, machine="pilot"))
+    command = await written(store, SESSION, restart(105))
+    decision = await written(store, SESSION, choice(106, "cool it", "leave it"))
+    urgent_step = await written(store, SESSION, step(107, urgent=True))
+    urgent = await written(store, SESSION, choice(108, "cool it", "leave it", urgent=True))
     # A closed one is gone. It does not hold its issue, so its close wakes no assess item.
-    closed = await written(store, SESSION, step(105, holds=False))
+    closed = await written(store, SESSION, step(109, holds=False))
     await store.close_item(OPERATOR, closed.id, Resolution.DONE)
 
     page = await page_of(settings, store)
-    # What can be done now, the urgent one first; then the waiting one, then the deferred.
-    assert shown(page) == [urgent.id, plain.id, merge.id, waiting.id, later.id]
+    order = [urgent_step, urgent, decision, talk, plain, command, approval, waiting, later]
+    assert shown(page) == [item.id for item in order]
+    assert headings_of(page) == [
+        "Urgent",
+        "Decisions",
+        "Sessions",
+        "By hand",
+        "Approvals",
+        "Waiting on another item",
+        "Deferred",
+        "More",
+    ]
+    # The waiting one and the deferred one don't count.
+    assert "<h1>7 things need you</h1>" in page
 
     marks = {
         item.id: [mark for mark in ("urgent", "deferred", "waiting") if f"[{mark}]" in entry]
-        for item in (plain, later, waiting, merge, urgent)
+        for item in order
         for entry in [entry_of(page, item)]
     }
-    assert marks == {
-        plain.id: [],
-        later.id: ["deferred"],
-        waiting.id: ["waiting"],
-        merge.id: [],
+    assert marks == {item.id: [] for item in order} | {
+        urgent_step.id: ["urgent"],
         urgent.id: ["urgent"],
+        waiting.id: ["urgent", "waiting"],
+        later.id: ["deferred"],
     }
     assert f"{ahead:%Y-%m-%d %H:%M} UTC (in 2 d)" in entry_of(page, later)
     assert f"on {plain.id}" in entry_of(page, waiting)
 
-    # Each with its command, a decision with its options, and a link to what it is about.
+
+async def test_an_item_on_you_is_one_line_that_opens_without_a_script(
+    settings: ServerSettings, store: Store
+) -> None:
+    plain = await written(store, SESSION, step(101))
+    decision = await written(store, SESSION, choice(102, "cool it", "leave it"))
+    approval = await written(store, SESSION, merge(202))
+    page = await page_of(settings, store)
+    for item, kind in ((plain, "manual"), (decision, ""), (approval, "pr-merge")):
+        # Closed until it is tapped.
+        assert f'<details id="item-{item.id}">' in page
+        line = entry_of(page, item).split("<summary>", 1)[1].split("</summary>", 1)[0]
+        text = f"{kind} {item.fields['summary']} just now"
+        assert text_of(line).split() == text.split()
+
+    # Opened, each has its command, a decision its options, and a link to what it is about.
     entry = entry_of(page, plain)
-    assert "Restock the widgets of 101" in entry
     assert ">make widgets</pre>" in entry
     assert "Free text" in entry
     assert "(workstation)" in entry
     assert f'href="https://github.com/{REPO}/issues/101"' in entry
-    entry = entry_of(page, urgent)
+    entry = entry_of(page, decision)
     assert entry.index("<li>cool it</li>") < entry.index("<li>leave it</li>")
-    assert f'href="https://github.com/{REPO}/pull/202"' in entry_of(page, merge)
+    assert f'href="https://github.com/{REPO}/pull/202"' in entry_of(page, approval)
 
 
-async def test_the_board_panel_marks_a_decision_s_recommended_option(
+async def test_you_says_in_one_line_whether_the_factory_runs_and_what(
+    settings: ServerSettings, store: Store, conn: psycopg.Connection
+) -> None:
+    async def line() -> str:
+        """The line, which is above the first item."""
+        page = await page_of(settings, store)
+        above, _, _ = page.partition('id="item-')
+        # Why it is paused, and the numbers, are on the factory's page.
+        for text in ("on fire", "Usage windows", "Throughput and cost"):
+            assert text not in page
+        return above.split('<p id="state">', 1)[1].split("</p>", 1)[0]
+
+    await written(store, SESSION, step(104, urgent=True))
+    assert text_of(await line()) == "Factory running: no run is going."
+
+    await running(store, "20260101-review-01", "tokyo", 202)
+    assess = await written(store, RECONCILER, replace(stage("assess", 101), reasons=("new",)))
+    await store.claim_item(
+        DISPATCHER, assess.id, "20260101-assess-01", 30, seat="cairo", seat_type="normal"
+    )
+    going = "review on repo#202, assess on repo#101"
+    state = await line()
+    assert text_of(state) == f"Factory running: {going}."
+    assert f'<a href="https://github.com/{REPO}/pull/202">repo#202</a>' in state
+    assert f'<a href="https://github.com/{REPO}/issues/101">repo#101</a>' in state
+
+    await store.set_pause(OPERATOR, "The press is on fire")
+    assert text_of(await line()) == f"Factory paused: {going}."
+
+    # A run past its cap is still there until the dispatcher counts it.
+    conn.execute(
+        "UPDATE claims SET claimed_at = claimed_at - interval '1 hour', "
+        "expires_at = expires_at - interval '1 hour' WHERE run = '20260101-review-01'"
+    )
+    assert "review on repo#202 (ran out)" in text_of(await line())
+
+
+async def test_you_names_a_run_on_neither_an_issue_nor_a_pull_request_by_its_stage(
+    settings: ServerSettings, store: Store, conn: psycopg.Connection
+) -> None:
+    await held_page(store, conn)
+    assert "Factory running: incident." in text_of(await page_of(settings, store))
+
+
+def streams_of(page: str) -> dict[str, list[str]]:
+    """The IDs of the decisions on Decide by their stream's heading, in its order."""
+    sections = [part.split("</section>", 1)[0] for part in page.split("<section>")[1:]]
+    return {headings_of(section)[0]: shown(section) for section in sections}
+
+
+async def test_decide_lists_every_open_decision_under_its_stream_or_other(
     settings: ServerSettings, store: Store
+) -> None:
+    now = datetime.now(UTC)
+
+    def entry(number: int, title: str, parent: int | None = None, outside: int = 0) -> Any:
+        return NewSnapshotIssue(REPO, number, title, now, "queue", "ready", (), parent, outside)
+
+    await store.report_issues(
+        RECONCILER,
+        [REPO],
+        [
+            entry(10, "Widget press"),
+            entry(11, "Cool the press", parent=10),
+            entry(12, "Oil the press", parent=10),
+            # Its open sub-issues are all in a repo the snapshot does not cover.
+            entry(20, "Widget belt", outside=2),
+            entry(30, "Paint the door"),
+            # Its parent is closed, so the snapshot does not hold it.
+            entry(41, "Sweep the floor", parent=40),
+        ],
+    )
+    options = ("cool it", "leave it")
+    alone = await written(store, SESSION, choice(30, *options))
+    child = await written(store, SESSION, choice(11, *options))
+    belt = await written(store, SESSION, choice(20, *options))
+    parent = await written(store, SESSION, choice(10, *options))
+    ahead = now + timedelta(days=1)
+    later = await written(store, SESSION, choice(12, *options, not_before=ahead))
+    orphan = await written(store, SESSION, choice(41, *options))
+    on_pr = await written(store, SESSION, choice(202, *options, subject=pr(202)))
+    key = "finding:widget-press"
+    on_finding = await written(
+        store, SESSION, choice(1, *options, subject=Subject("finding", key), key=key)
+    )
+    # Not in the snapshot. Other is last though its first decision is urgent.
+    unknown = await written(store, SESSION, choice(50, *options, urgent=True))
+    # Only decisions are here, and only open ones.
+    await written(store, SESSION, step(11))
+    closed = await written(store, SESSION, choice(13, *options, holds=False))
+    await store.close_item(OPERATOR, closed.id, Resolution.REJECTED)
+
+    page = await page_of(settings, store, DECIDE)
+    assert list(streams_of(page).items()) == [
+        ("Widget press repo#10", [child.id, parent.id, later.id]),
+        ("Widget belt repo#20", [belt.id]),
+        ("repo#40", [orphan.id]),
+        ("Other", [unknown.id, alone.id, on_pr.id, on_finding.id]),
+    ]
+    assert "<h1>9 decisions</h1>" in page
+    assert f'<a href="https://github.com/{REPO}/issues/10">repo#10</a>' in page
+    for item in (alone, child, belt, parent, later, orphan, on_pr, on_finding, unknown):
+        entry_text = entry_of(page, item)
+        assert "The press runs hot</h3>" in entry_text
+        assert entry_text.index("<li>cool it</li>") < entry_text.index("<li>leave it</li>")
+    assert "[urgent]" in entry_of(page, unknown)
+    assert "[deferred]" in entry_of(page, later)
+    # The streams are as old as the snapshot they come from.
+    assert f"<li>{REPO}: " in page
+
+
+async def test_decide_without_a_snapshot_has_every_decision_under_other(
+    settings: ServerSettings, store: Store
+) -> None:
+    item = await written(store, SESSION, choice(101, "cool it", "leave it"))
+    page = await page_of(settings, store, DECIDE)
+    assert streams_of(page) == {"Other": [item.id]}
+    assert "No issue snapshot yet" in page
+
+
+@pytest.mark.parametrize("path", [PAGE, DECIDE])
+async def test_a_decision_s_recommended_option_is_marked(
+    settings: ServerSettings, store: Store, path: str
 ) -> None:
     decision = choice(101, "cool it", "leave it", "sell it")
     advice = {"recommended": 2, "recommended_reason": f"It cools by itself {HOSTILE}"}
@@ -916,41 +1179,66 @@ async def test_the_board_panel_marks_a_decision_s_recommended_option(
     plain = await written(store, SESSION, choice(102, "cool it", "leave it"))
 
     # page_of finds no `<script` and no `<form` in it.
-    page = await page_of(settings, store)
+    page = await page_of(settings, store, path)
     entry = entry_of(page, item)
     # The mark and the reason are inside the second option, and on no other.
-    options = entry.split("<p>Options:</p>", 1)[1]
+    options = entry.split('<ol class="options">', 1)[1]
     first, second, third = (part.split("</li>", 1)[0] for part in options.split("<li>")[1:])
     assert (first, third) == ("cool it", "sell it")
     assert second.startswith("leave it")
     assert f"<strong>Recommended:</strong> It cools by itself {ESCAPED}" in second
     assert "Recommended" not in entry_of(page, plain)
     # Nothing is preselected: the page has no control, so none is checked or selected.
-    for control in ("<input", "<select", "<option", "checked", "selected"):
+    for control in ("<input", "<select", "<option", "<button", "<textarea", "checked", "selected"):
         assert control not in page
 
 
-async def test_the_board_panel_shows_a_command_built_from_checked_fields(
+async def test_you_shows_a_command_built_from_checked_fields(
     settings: ServerSettings, store: Store
 ) -> None:
-    fields = {
-        "kind": "kubectl",
-        "summary": "Restart the press",
-        "action": {
-            "verb": "rollout restart",
-            "namespace": "widgets",
-            "resource": "deployment",
-            "name": "press",
-        },
-    }
-    item = await written(store, SESSION, for_operator(101, fields, machine="phone-vm"))
+    item = await written(store, SESSION, restart(101))
     entry = entry_of(await page_of(settings, store), item)
     assert ">kubectl rollout restart deployment/press -n widgets</pre>" in entry
     assert "(phone-vm)" in entry
     assert "Free text" not in entry
 
 
-async def test_the_board_panel_shows_the_queue_in_the_order_it_is_taken(
+async def test_everything_else_is_reached_through_links_from_you(
+    settings: ServerSettings, store: Store
+) -> None:
+    title = NewSnapshotIssue(REPO, 10, "Widget press", datetime.now(UTC), "queue", "ready")
+    await store.report_issues(RECONCILER, [REPO], [title])
+    queued = await written(store, RECONCILER, stage("work", 101))
+    await running(store, "20260101-review-01", "tokyo", 202)
+    await store.set_pause(OPERATOR, "The press is on fire")
+
+    async with served(settings, read=partial(overview.read, store)) as client:
+        you = await get(client, PAGE, PRIVATE, signed_in())
+        links = set(re.findall(r'href="(/[^"]*)"', you.text))
+        found = {link: await get(client, link, PRIVATE, signed_in()) for link in links}
+    assert links == {*PAGES, STYLESHEET}
+    assert {response.status_code for response in found.values()} == {200}
+
+    assert "Widget press: <strong>queue</strong>" in found[ISSUES].text
+    factory = found[FACTORY].text
+    assert headings_of(factory) == [
+        "Seats",
+        "The stages' queue",
+        "Usage windows",
+        "Queue and gates",
+        "Waiting on the operator, in numbers",
+        "Throughput and cost",
+    ]
+    assert "The press is on fire" in factory
+    assert "<strong>tokyo</strong>" in group_of(factory, "Seats")
+    assert shown(factory) == [queued.id]
+    # The numbers are not on the two screens.
+    for screen in (PAGE, DECIDE):
+        for heading in ("Usage windows", "Throughput and cost"):
+            assert heading not in found[screen].text
+
+
+async def test_the_factory_page_shows_the_queue_in_the_order_it_is_taken(
     settings: ServerSettings, store: Store
 ) -> None:
     work = await written(store, RECONCILER, stage("work", 101))
@@ -959,11 +1247,11 @@ async def test_the_board_panel_shows_the_queue_in_the_order_it_is_taken(
     urgent = await written(store, RECONCILER, replace(stage("work", 102), urgent=True))
     ahead = datetime.now(UTC) + timedelta(days=1)
     await written(store, RECONCILER, replace(stage("work", 103), not_before=ahead))
-    operators = await written(store, SESSION, step(104))
+    await written(store, SESSION, step(104))
 
-    page = await page_of(settings, store)
-    assert shown(page) == [operators.id, urgent.id, review.id, assess.id, work.id]
-    assert [item.item.id for item in await store.list_claimable(OPERATOR)] == shown(page)[1:]
+    page = await page_of(settings, store, FACTORY)
+    assert shown(page) == [urgent.id, review.id, assess.id, work.id]
+    assert [item.item.id for item in await store.list_claimable(OPERATOR)] == shown(page)
     assert "[urgent]" in entry_of(page, urgent)
     assert "[urgent]" not in entry_of(page, work)
     assert "<strong>assess</strong>" in entry_of(page, assess)
@@ -971,7 +1259,7 @@ async def test_the_board_panel_shows_the_queue_in_the_order_it_is_taken(
     assert f"pr {REPO}#202" in entry_of(page, review)
 
 
-async def test_the_issues_panel_shows_the_snapshot_oldest_first_with_sub_issues_nested(
+async def test_the_issues_page_shows_the_snapshot_oldest_first_with_sub_issues_nested(
     settings: ServerSettings, store: Store, conn: psycopg.Connection
 ) -> None:
     opened = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
@@ -995,7 +1283,7 @@ async def test_the_issues_panel_shows_the_snapshot_oldest_first_with_sub_issues_
         "UPDATE issue_snapshots SET received_at = now() - interval '2 hours' WHERE repo = %s",
         (REPO,),
     )
-    page = await page_of(settings, store)
+    page = await page_of(settings, store, ISSUES)
     places = [page.index(f"{REPO}#{number}</a>") for number in (11, 10, 12, 14)]
     assert places == sorted(places)
     # 12 is in a list inside 10's entry, and 14 is outside it.
@@ -1017,14 +1305,9 @@ async def test_the_issues_panel_shows_the_snapshot_oldest_first_with_sub_issues_
     assert ages["example/other"].endswith("UTC (just now)")
 
 
-def panel_of(page: str, name: str) -> str:
-    """One panel of the page."""
-    return page.split(f'<section id="{name}">', 1)[1].split("</section>", 1)[0]
-
-
 def group_of(page: str, heading: str) -> str:
-    """The factory panel's part under one heading."""
-    return panel_of(page, "factory").split(f"<h3>{heading}</h3>", 1)[1].split("<h3>", 1)[0]
+    """The factory page's part under one heading."""
+    return page.split(f"<h2>{heading}</h2>", 1)[1].split("</section>", 1)[0]
 
 
 async def running(store: Store, run: str, seat: str, number: int) -> Item:
@@ -1048,7 +1331,7 @@ async def ticked(store: Store, at: datetime, gate: str | None = None, **more: An
     )
 
 
-async def test_the_factory_panel_shows_each_seat_s_claim_and_progress(
+async def test_the_factory_page_shows_each_seat_s_claim_and_progress(
     settings: ServerSettings, store: Store, conn: psycopg.Connection
 ) -> None:
     going = await running(store, "20260101-review-01", "tokyo", 202)
@@ -1073,9 +1356,9 @@ async def test_the_factory_panel_shows_each_seat_s_claim_and_progress(
             a_seat("seoul", "20260101-review-09", turns=99),
         ],
     )
-    page = await page_of(settings, store)
-    assert "Progress, usage and gate from the tick's last pass: " in panel_of(page, "factory")
-    assert "UTC (3 min ago)" in panel_of(page, "factory")
+    page = await page_of(settings, store, FACTORY)
+    assert "Progress, usage and gate from the tick's last pass: " in page
+    assert "UTC (3 min ago)" in page
     # The claim made first comes first.
     first, second = group_of(page, "Seats").split("<li>")[1:]
     assert f"<strong>seoul</strong>: review {late.id} <strong>[ran out]</strong>" in first
@@ -1092,7 +1375,7 @@ async def test_the_factory_panel_shows_each_seat_s_claim_and_progress(
     assert "UTC (5 min ago)" in second.split("last activity", 1)[1]
 
 
-async def test_the_page_shows_three_panels_and_four_metric_groups_with_their_ages(
+async def test_the_factory_page_shows_the_four_metric_groups_with_their_ages(
     settings: ServerSettings, store: Store, conn: psycopg.Connection
 ) -> None:
     now = datetime.now(UTC)
@@ -1126,16 +1409,13 @@ async def test_the_page_shows_three_panels_and_four_metric_groups_with_their_age
     }
     await ticked(store, now - timedelta(minutes=9), gate="start-limit", usage=usage)
     await ticked(store, now - timedelta(minutes=2), gate="start-limit", usage=usage)
-    title = NewSnapshotIssue(REPO, 10, "Widget press", now, "queue", "ready")
-    await store.report_issues(RECONCILER, [REPO], [title])
 
-    page = await page_of(settings, store)
-    # Each panel with its data's age.
-    assert "Read from the board's items: " in panel_of(page, "board")
-    assert "UTC (just now)" in panel_of(page, "board")
-    assert f"<li>{REPO}: " in panel_of(page, "issues")
-    assert "UTC (2 min ago)" in panel_of(page, "factory")
-    assert "Not paused." in panel_of(page, "factory")
+    page = await page_of(settings, store, FACTORY)
+    # The age of what the board holds, and of what the tick reported.
+    assert "Read from the board's claims, items and run records: " in page
+    assert "UTC (just now)" in page
+    assert "UTC (2 min ago)" in page
+    assert "Not paused." in page
 
     windows = group_of(page, "Usage windows")
     assert "5-hour: <strong>41.5</strong> points, resets " in windows
@@ -1156,8 +1436,8 @@ async def test_the_page_shows_three_panels_and_four_metric_groups_with_their_age
 
     spent = group_of(page, "Throughput and cost")
     assert "Counts the runs recorded since" in spent
-    assert "UTC (3 d ago)" in spent.split("<h4>", 1)[0]
-    day, week = spent.split("<h4>")[1:]
+    assert "UTC (3 d ago)" in spent.split("<h3>", 1)[0]
+    day, week = spent.split("<h3>")[1:]
     assert "<strong>review</strong>: 2 runs (gave-up 1, ready 1), 42 min, $1.25" in day
     assert "$1.25 (1 without a cost), 2.0 points" in day
     assert "Models: model-a 1, not named 1" in day
@@ -1165,33 +1445,33 @@ async def test_the_page_shows_three_panels_and_four_metric_groups_with_their_age
     assert "$3.25 (1 without a cost), 3.0 points" in week
 
 
-async def test_the_factory_panel_shows_the_pause_and_a_pass_no_gate_held(
+async def test_the_factory_page_shows_the_pause_and_a_pass_no_gate_held(
     settings: ServerSettings, store: Store
 ) -> None:
     await store.set_pause(OPERATOR, "The press is on fire")
     await ticked(store, datetime.now(UTC))
-    page = await page_of(settings, store)
-    assert f"by {OPERATOR.identity}: The press is on fire" in panel_of(page, "factory")
-    assert "[paused]" in panel_of(page, "factory")
+    page = await page_of(settings, store, FACTORY)
+    assert f"by {OPERATOR.identity}: The press is on fire" in page
+    assert "[paused]" in page
     assert "<strong>start</strong>. No gate, since" in group_of(page, "Queue and gates")
     assert "No usage reading." in group_of(page, "Usage windows")
 
 
-async def test_the_factory_panel_names_an_incident_s_pause_s_incidents_and_merges(
+async def test_the_factory_page_names_an_incident_s_pause_s_incidents_and_merges(
     settings: ServerSettings, store: Store, conn: psycopg.Connection
 ) -> None:
     held = await held_page(store, conn)
     await store.pause_for_incident(HOLDER, held.id, REPO, 202, f"The merge broke it {HOSTILE}")
-    panel = panel_of(await page_of(settings, store), "factory")
-    assert f"by {HOLDER.identity}: The merge broke it {ESCAPED}" in panel
+    page = await page_of(settings, store, FACTORY)
+    assert f"by {HOLDER.identity}: The merge broke it {ESCAPED}" in page
     link = f'<a href="https://github.com/{REPO}/pull/202">{REPO}#202</a>'
-    assert f"For incident {held.id}, which blames {link}" in panel
+    assert f"For incident {held.id}, which blames {link}" in page
 
     # The operator's pause over it names none.
     await store.set_pause(OPERATOR, "The press is on fire")
-    panel = panel_of(await page_of(settings, store), "factory")
-    assert f"by {OPERATOR.identity}: The press is on fire" in panel
-    assert "For incident" not in panel
+    page = await page_of(settings, store, FACTORY)
+    assert f"by {OPERATOR.identity}: The press is on fire" in page
+    assert "For incident" not in page
 
 
 async def test_a_stored_status_that_does_not_read_as_one_does_not_cost_the_page(
@@ -1199,8 +1479,8 @@ async def test_a_stored_status_that_does_not_read_as_one_does_not_cost_the_page(
 ) -> None:
     await running(store, "20260101-review-01", "tokyo", 202)
     await store.report_status(DISPATCHER, datetime.now(UTC), "seat", {"later": "shape"})
-    page = await page_of(settings, store)
-    assert "status can't be read any more" in panel_of(page, "factory")
+    page = await page_of(settings, store, FACTORY)
+    assert "status can't be read any more" in page
     assert "Gate: <strong>seat</strong>, since" in group_of(page, "Queue and gates")
     assert "<strong>tokyo</strong>" in group_of(page, "Seats")
 
@@ -1210,21 +1490,31 @@ async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: S
     fields = {"kind": "session", "summary": f"Ask {HOSTILE}", "prompt": f"Look {HOSTILE}"}
     prompt = await written(store, SESSION, for_operator(102, fields, machine="pilot"))
     options = await written(store, SESSION, choice(103, f"take {HOSTILE}", "leave it"))
-    title = NewSnapshotIssue(
-        REPO, 10, f"Press {HOSTILE}", datetime.now(UTC), "queue", f"for {HOSTILE}"
-    )
-    await store.report_issues(RECONCILER, [REPO], [title])
+    fields = {"kind": "decision", "summary": f"Pick {HOSTILE}", "options": ["cool it", "leave it"]}
+    question = await written(store, SESSION, for_operator(104, fields))
+    now = datetime.now(UTC)
+    issues = [
+        NewSnapshotIssue(REPO, 10, f"Press {HOSTILE}", now, "queue", f"for {HOSTILE}"),
+        # So the issue above is the stream of the decision on this one.
+        NewSnapshotIssue(REPO, 103, "Cool it", now, "queue", "ready", (), 10),
+    ]
+    await store.report_issues(RECONCILER, [REPO], issues)
     await store.set_pause(OPERATOR, f"Stop {HOSTILE}")
 
-    # page_of finds no `<script` in it.
-    page = await page_of(settings, store)
-    assert f"Stop {ESCAPED}" in page
-    assert f"echo {ESCAPED}" in entry_of(page, command)
-    assert f"Ask {ESCAPED}" in entry_of(page, prompt)
-    assert f"Look {ESCAPED}" in entry_of(page, prompt)
-    assert f"take {ESCAPED}" in entry_of(page, options)
-    assert f"Press {ESCAPED}" in page
-    assert f"for {ESCAPED}" in page
+    # page_of finds no `<script` in any of them.
+    you = await page_of(settings, store)
+    assert f"echo {ESCAPED}" in entry_of(you, command)
+    assert f"Ask {ESCAPED}" in entry_of(you, prompt)
+    assert f"Look {ESCAPED}" in entry_of(you, prompt)
+    assert f"take {ESCAPED}" in entry_of(you, options)
+    decide = await page_of(settings, store, DECIDE)
+    assert f"take {ESCAPED}" in entry_of(decide, options)
+    assert f"Pick {ESCAPED}" in entry_of(decide, question)
+    assert f"<h2>Press {ESCAPED} " in decide
+    issues_page = await page_of(settings, store, ISSUES)
+    assert f"Press {ESCAPED}" in issues_page
+    assert f"for {ESCAPED}" in issues_page
+    assert f"Stop {ESCAPED}" in await page_of(settings, store, FACTORY)
 
 
 async def test_an_item_that_does_not_fit_its_kind_does_not_cost_the_page(
@@ -1238,14 +1528,25 @@ async def test_an_item_that_does_not_fit_its_kind_does_not_cost_the_page(
     assert "do not fit its kind" in entry_of(page, misfit)
     assert ">make widgets</pre>" in entry_of(page, good)
 
+    # Nor a decision that has no summary: it is listed by what it is about.
+    unread = await written(store, SESSION, keyed())
+    page = await page_of(settings, store, DECIDE)
+    assert streams_of(page) == {"Other": [unread.id]}
+    assert "finding:widget-press-hot</h3>" in entry_of(page, unread)
+    assert "do not fit its kind" in entry_of(page, unread)
 
-async def test_an_empty_store_shows_a_page_that_says_so(
+
+async def test_an_empty_store_shows_pages_that_say_so(
     settings: ServerSettings, store: Store
 ) -> None:
     page = await page_of(settings, store)
+    assert "<h1>Nothing needs you now</h1>" in page
     assert "Nothing waits on the operator." in page
+    assert "<h1>No open decision</h1>" in await page_of(settings, store, DECIDE)
+    assert "No issue snapshot yet" in await page_of(settings, store, ISSUES)
+
+    page = await page_of(settings, store, FACTORY)
     assert "No item is ready for a run." in page
-    assert "No issue snapshot yet" in page
     assert "No tick status yet" in page
     assert "Not paused." in page
     assert "No run is going." in page
@@ -1254,8 +1555,6 @@ async def test_an_empty_store_shows_a_page_that_says_so(
     assert "The queue is empty." in page
     assert "<strong>0</strong> can be done now. Of 0 open" in page
     assert "No run record yet" in page
-    # The board panel's age: it is read for the request.
-    assert "UTC (just now)" in page
 
 
 async def test_nothing_is_read_for_a_signed_out_browser_or_off_the_private_route(
@@ -1282,26 +1581,33 @@ async def test_nothing_is_read_for_a_signed_out_browser_or_off_the_private_route
             for headers in NOT_PRIVATE
         ]
         assert readers == []
-        page = await get(client, PAGE, PRIVATE, signed_in())
-    # The same store, read once, as the member who signed in.
-    assert readers == [Caller(Tier.OPERATOR, "human:olive")]
+        pages = [(await get(client, path, PRIVATE, signed_in())).text for path in PAGES]
+    # The same store, read once for each page, as the member who signed in.
+    assert readers == [Caller(Tier.OPERATOR, "human:olive")] * len(PAGES)
     kept = (REPO, "idget", "tokyo", "start-limit")
-    assert all(text in page.text for text in kept)
-    assert [response.status_code for response in signed_out] == [302, 302, 400]
+    assert all(any(text in page for page in pages) for text in kept)
+    # Each page and the login start the sign-in; the stylesheet is the same for everyone.
+    statuses = [response.status_code for response in signed_out]
+    assert dict(zip(PATHS, statuses, strict=True)) == {
+        **dict.fromkeys((*PAGES, LOGIN), 302),
+        STYLESHEET: 200,
+        CALLBACK: 400,
+    }
     assert {response.status_code for response in off_route} == {404}
     for response in signed_out + off_route:
         assert_secured(response)
         assert not any(text in response.text for text in kept)
 
 
+@pytest.mark.parametrize("path", PAGES)
 async def test_a_database_that_can_t_be_read_is_a_503_that_says_no_more(
-    settings: ServerSettings,
+    settings: ServerSettings, path: str
 ) -> None:
     async def read(caller: Caller, now: datetime) -> Overview:
         raise psycopg.OperationalError("connection to widget-db failed")
 
     async with served(settings, read=read) as client:
-        response = await get(client, PAGE, PRIVATE, signed_in())
+        response = await get(client, path, PRIVATE, signed_in())
     assert response.status_code == 503
     assert_secured(response)
     assert "widget-db" not in response.text

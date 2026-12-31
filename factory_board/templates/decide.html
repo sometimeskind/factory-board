@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "parts.html" import facts, options, snapshot_ages with context %}
+{% block title %}Decide{% endblock %}
+
+{% block header %}
+{% set count = overview.decisions %}
+<h1>{% if count == 1 %}1 decision{% elif count %}{{ count }} decisions{% else %}No open decision{% endif %}</h1>
+{% if count %}
+<p>By work stream, each with its options.</p>
+{% endif %}
+{% endblock %}
+
+{% block main %}
+{% for stream in overview.streams %}
+<section>
+{% if stream.about %}
+<h2>{% if stream.title %}{{ stream.title }} {% endif %}<a href="{{ stream.about.url }}">{{ stream.about.short }}</a></h2>
+{% else %}
+<h2>Other</h2>
+{% endif %}
+{% for item in stream.decisions %}
+<article id="item-{{ item.id }}">
+{% if item.fits %}
+<h3>{{ item.summary }}</h3>
+{{ facts(item) }}
+{{ options(item) }}
+{% else %}
+<h3>{{ item.about.label }}</h3>
+{{ facts(item) }}
+<p>This decision's fields do not fit its kind any more, so its options can't be shown.</p>
+{% endif %}
+</article>
+{% endfor %}
+</section>
+{% endfor %}
+<p class="dim">Decisions read from the board's items: {{ when(overview.read_at) }}.</p>
+{% if overview.issues.repos %}
+<p class="dim">Work streams from the reconciler's last report on each repository:</p>
+{{ snapshot_ages(overview.issues.repos) }}
+{% else %}
+<p class="dim">No issue snapshot yet: the reconciler has not reported one, so no work stream is known.</p>
+{% endif %}
+{% endblock %}
