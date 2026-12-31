@@ -1903,9 +1903,9 @@ holds nothing else and run `pytest`.
 The fixtures (`tests/conftest.py`) use that superuser for three things only: to run
 `dev/roles.sql` (it creates the roles), to make and drop databases, each owned by
 `board_owner`, and to turn the server's `fsync` off while the tests run (`ALTER SYSTEM`, reset
-at the end; a run that is killed leaves it off). The code under test never connects with it: the migrations run as `board_owner`
-and the store as `board_app`, with the URLs the fixtures derive from the one variable and the
-passwords in `dev/roles.sql`.
+at the end; a run that is killed leaves it off). The code under test never connects with it:
+the migrations run as `board_owner` and the store as `board_app`, with the URLs the fixtures
+derive from the one variable and the passwords in `dev/roles.sql`.
 
 - **The tests run in parallel**, in one process per CPU (pytest-xdist, `-n auto` in
   `pyproject.toml`). `just test -n 0` runs them in one.

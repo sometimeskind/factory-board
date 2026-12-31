@@ -93,10 +93,12 @@ class Databases:
         """A copy of the template, which board_owner owns as in the cluster. Returns the
         superuser's URL for it. One that an earlier session left behind is replaced."""
         self.drop(name)
+        # file_copy: the default writes the copy through the shared buffers, and the next
+        # checkpoint, which any process's drop forces, would have all of it to write out.
         self.superuser.execute(
-            sql.SQL("CREATE DATABASE {} TEMPLATE {} OWNER board_owner").format(
-                sql.Identifier(name), sql.Identifier(template)
-            )
+            sql.SQL(
+                "CREATE DATABASE {} TEMPLATE {} OWNER board_owner STRATEGY file_copy"
+            ).format(sql.Identifier(name), sql.Identifier(template))
         )
         return make_conninfo(self.url, dbname=name)
 
