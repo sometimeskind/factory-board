@@ -124,3 +124,4 @@ article { padding: 14px 0; border-bottom: 1px solid var(--line); }
 .options li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .options li:has(.recommended) { border-color: var(--link); }
 .recommended { margin-top: 4px; color: var(--link); font-size: 14px; }
+.asks { margin-top: 4px; color: var(--dim); font-size: 14px; }

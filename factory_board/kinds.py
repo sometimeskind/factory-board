@@ -816,6 +816,18 @@ class MusicTool(_OperatorItem):
 
 # How many options a decision has at most.
 MAX_OPTIONS = 10
+# An option of a decision, by its number from 1 as `answer` counts them.
+OptionNumber = Annotated[int, Field(strict=True, ge=1, le=MAX_OPTIONS)]
+
+
+class FactLabel(_Model):
+    """The one fact an option asks the operator for, by the option's number from 1."""
+
+    option: OptionNumber
+    # What the fact is, such as "room ID" or "what you saw". One line.
+    label: Annotated[
+        str, StringConstraints(min_length=1, max_length=100), AfterValidator(_one_line)
+    ]
 
 
 class Decision(_OperatorItem):
@@ -825,10 +837,14 @@ class Decision(_OperatorItem):
     # The option its writer recommends, by its number from 1 as `answer` counts them, and why,
     # in a sentence (homelab#4742): both or neither. Advice only: nothing is chosen by it. Left
     # out of the fields when None, so a decision without them reads as before.
-    recommended: Annotated[int, Field(strict=True, ge=1, le=MAX_OPTIONS)] | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    recommended: OptionNumber | None = Field(default=None, exclude_if=lambda value: value is None)
     recommended_reason: Prose | None = Field(default=None, exclude_if=lambda value: value is None)
+    # The options that can't be acted on without something only the operator knows, each with
+    # the label of that fact (homelab#4899): `answer` refuses such an option without it. Left
+    # out of the fields when no option asks for one.
+    fact_labels: tuple[FactLabel, ...] = Field(
+        default=(), max_length=MAX_OPTIONS, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def _options_differ(self) -> Self:
@@ -849,6 +865,24 @@ class Decision(_OperatorItem):
                 f"recommended is the number of an option, from 1 to {len(self.options)}"
             )
         return self
+
+    @model_validator(mode="after")
+    def _one_fact_label_for_an_option(self) -> Self:
+        numbers = [asked.option for asked in self.fact_labels]
+        if any(number > len(self.options) for number in numbers):
+            raise ValueError(
+                f"a fact label's option is the number of an option, from 1 to {len(self.options)}"
+            )
+        if len(set(numbers)) != len(numbers):
+            raise ValueError("an option has two fact labels: it asks for one fact at most")
+        return self
+
+    def fact_label(self, option: int) -> str | None:
+        """The label of the fact this option asks for, or None when it asks for none."""
+        for asked in self.fact_labels:
+            if asked.option == option:
+                return asked.label
+        return None
 
     def render(self, subject: Subject) -> Rendered:
         return self._rendered(

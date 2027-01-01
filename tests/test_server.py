@@ -604,6 +604,126 @@ async def test_half_a_recommendation_or_one_of_no_option_is_refused(
     assert (await board.call(AS_OPERATOR, "list_items"))["items"] == []
 
 
+# homelab#4899: the second option can't be acted on without what the label names.
+ASKING: dict[str, Any] = DECISION | {"fact_labels": [{"option": 2, "label": "press room ID"}]}
+
+
+async def test_an_option_s_fact_label_is_listed_and_got_with_its_number(board: Board) -> None:
+    item_id = await board.create(ASKING)
+    (listed,) = (await board.call(AS_OPERATOR, "list_items"))["items"]
+    got = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    for entry in (listed, got):
+        assert (entry["id"], entry["fields"]) == (item_id, ASKING)
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        [{"option": 3, "label": "press room ID"}],
+        [{"option": 2, "label": "press room ID"}, {"option": 2, "label": "what you saw"}],
+        [{"option": 2, "label": ""}],
+        [{"option": 2, "label": "press\nroom ID"}],
+    ],
+    ids=["no-such-option", "two-for-one", "empty", "two-lines"],
+)
+async def test_a_bad_fact_label_is_refused_at_the_create(
+    board: Board, labels: list[dict[str, Any]]
+) -> None:
+    with pytest.raises(ToolError, match="label"):
+        await board.call(AS_SESSION, "create_item", item=DECISION | {"fact_labels": labels})
+    assert (await board.call(AS_OPERATOR, "list_items"))["items"] == []
+
+
+@pytest.mark.parametrize(
+    ("note", "said"),
+    [({}, ""), ({"note": "until Friday"}, " (note: until Friday)")],
+    ids=["alone", "with-a-note"],
+)
+async def test_an_option_that_asks_for_a_fact_is_stored_with_it(
+    board: Board, note: dict[str, str], said: str
+) -> None:
+    item_id = await board.create(ASKING)
+    answered = await board.call(
+        AS_OPERATOR, "answer", item_id=item_id, option=2, fact="room 7", **note
+    )
+    assert answered["confirmation"].endswith(f": leave it (fact: room 7){said}")
+    closed = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    assert (closed["open"], closed["resolution"]) == (False, "answered")
+    assert closed["result"] == {"option": 2, "answer": "leave it", "fact": "room 7"} | note
+
+
+@pytest.mark.parametrize(
+    ("given", "message"),
+    [
+        ({"option": 2}, "option 2 asks for a fact, give it in fact: press room ID"),
+        ({"option": 2, "note": "room 7"}, "asks for a fact, give it in fact: press room ID"),
+        ({"option": 1, "fact": "room 7"}, "option 1 asks for no fact"),
+        ({"fact": "room 7"}, "a fact goes with an option"),
+        ({"fact": "room 7", "text": "sell the press"}, "a fact goes with an option"),
+        (
+            {"fact": "room 7", "text": "sell the press", "option": 2},
+            "give an option or a text, and not both",
+        ),
+        ({"option": 2, "fact": ""}, "fact"),
+        ({"option": 2, "fact": "x" * 4001}, "fact"),
+    ],
+    ids=[
+        "no-fact",
+        "a-note-for-it",
+        "asked-for-none",
+        "alone",
+        "with-a-text",
+        "with-both",
+        "empty",
+        "too-long",
+    ],
+)
+async def test_a_fact_that_is_missing_or_not_asked_for_is_refused(
+    board: Board, given: dict[str, Any], message: str
+) -> None:
+    item_id = await board.create(ASKING)
+    with pytest.raises(ToolError, match=message):
+        await board.call(AS_OPERATOR, "answer", item_id=item_id, **given)
+    left = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    assert left["open"] is True
+    assert "result" not in left
+
+
+async def test_a_fact_may_be_as_long_as_a_text(board: Board) -> None:
+    item_id = await board.create(ASKING)
+    await board.call(AS_OPERATOR, "answer", item_id=item_id, option=2, fact="x" * 4000)
+    closed = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    assert closed["result"] == {"option": 2, "answer": "leave it", "fact": "x" * 4000}
+
+
+@pytest.mark.parametrize(
+    ("given", "result"),
+    [
+        ({"option": 1}, {"option": 1, "answer": "cool it"}),
+        ({"text": "sell the press"}, {"answer": "sell the press"}),
+    ],
+    ids=["an-option-that-asks-for-none", "a-text"],
+)
+async def test_the_other_answers_to_a_decision_with_a_label_need_no_fact(
+    board: Board, given: dict[str, Any], result: dict[str, Any]
+) -> None:
+    item_id = await board.create(ASKING)
+    await board.call(AS_OPERATOR, "answer", item_id=item_id, **given)
+    closed = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    assert closed["result"] == result
+
+
+async def test_a_decision_without_labels_takes_no_fact(board: Board) -> None:
+    item_id = await board.create(DECISION)
+    with pytest.raises(ToolError, match="option 2 asks for no fact"):
+        await board.call(AS_OPERATOR, "answer", item_id=item_id, option=2, fact="room 7")
+    got = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    assert (got["open"], got["fields"]) == (True, DECISION)
+    await board.call(AS_OPERATOR, "answer", item_id=item_id, option=2)
+    closed = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    assert closed["result"] == {"option": 2, "answer": "leave it"}
+
+
 async def test_reply_closes_a_held_item_and_only_attaches_to_another(board: Board) -> None:
     held = await board.create(MANUAL)
     replied = await board.call(AS_OPERATOR, "reply", item_id=held, text="did it by hand")

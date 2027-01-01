@@ -10,11 +10,14 @@
 <p class="dim">{{ subject(item.about) }}, written {{ when(item.created_at) }}</p>
 {% endmacro %}
 
-{# A decision's options, the recommended one marked. Nothing here can be chosen. #}
+{# A decision's options, each with the fact it asks for, the recommended one marked. Nothing
+   here can be chosen. #}
 {% macro options(item) %}
 <ol class="options">
 {% for option in item.options %}
-<li>{{ option }}{% if loop.index == item.recommended %}
+<li>{{ option }}{% if item.fact_labels[loop.index0] %}
+<p class="asks"><strong>Asks for:</strong> {{ item.fact_labels[loop.index0] }}</p>
+{% endif %}{% if loop.index == item.recommended %}
 <p class="recommended"><strong>Recommended:</strong> {{ item.recommended_reason }}</p>
 {% endif %}</li>
 {% endfor %}

@@ -961,6 +961,51 @@ def test_a_bad_recommendation_is_refused(fields: dict[str, object], message: str
     assert message in refused(item("decision", options=["One.", "Two."], **fields))
 
 
+def test_an_option_may_ask_for_a_fact_under_a_label() -> None:
+    # homelab#4899.
+    options = ["Use the spare room.", "Use another room.", "Use none."]
+    labels = [{"option": 3, "label": "what you saw"}, {"option": 2, "label": "r" * 100}]
+    plain = parse_operator_item(item("decision", options=options))
+    parsed = parse_operator_item(item("decision", options=options, fact_labels=labels))
+    assert isinstance(parsed, Decision)
+    assert [parsed.fact_label(number) for number in (1, 2, 3)] == [None, "r" * 100, "what you saw"]
+    dumped = parsed.model_dump(mode="json")
+    assert dumped == plain.model_dump(mode="json") | {"fact_labels": labels}
+    assert parse_operator_item(dumped) == parsed
+    assert parsed.render(ISSUE) == plain.render(ISSUE)
+
+
+def test_a_decision_in_which_no_option_asks_for_a_fact_has_no_field_of_one() -> None:
+    data = item("decision", options=["One.", "Two."])
+    no_labels: list[object] = []
+    for given in (data, {**data, "fact_labels": no_labels}):
+        assert parse_operator_item(given).model_dump(mode="json") == data
+
+
+@pytest.mark.parametrize(
+    ("labels", "message"),
+    [
+        ([{"option": 3, "label": "room ID"}], "the number of an option, from 1 to 2"),
+        ([{"option": 0, "label": "room ID"}], "greater than or equal to 1"),
+        ([{"option": 11, "label": "room ID"}], "less than or equal to 10"),
+        ([{"option": "2", "label": "room ID"}], "valid integer"),
+        (
+            [{"option": 2, "label": "room ID"}, {"option": 2, "label": "what you saw"}],
+            "two fact labels",
+        ),
+        ([{"option": 2, "label": ""}], "at least 1 character"),
+        ([{"option": 2, "label": " "}], "whitespace"),
+        ([{"option": 2, "label": "room\nID"}], "control or format character"),
+        ([{"option": 2, "label": "r" * 101}], "at most 100 characters"),
+        ([{"option": 2}], "Field required"),
+        ([{"label": "room ID"}], "Field required"),
+        ([{"option": 2, "label": "room ID", "why": "x"}], "Extra inputs are not permitted"),
+    ],
+)
+def test_a_bad_fact_label_is_refused(labels: list[dict[str, object]], message: str) -> None:
+    assert message in refused(item("decision", options=["One.", "Two."], fact_labels=labels))
+
+
 def test_session() -> None:
     prompt = "Plan example/repo#101: split it into sub-issues and write the work doc."
     parsed = parse_operator_item(item("session", prompt=prompt))
