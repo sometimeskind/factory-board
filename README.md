@@ -100,7 +100,7 @@ decision without them has neither field.
 | `factory_board/web.py`, `factory_board/templates/` | The overview's pages, their stylesheet and the browser sign-in ([The overview page](#the-overview-page)) |
 | `factory_board/overview.py` | What the pages show, read from the store ([What each page shows](#what-each-page-shows)) |
 | `factory_board/matrix.py` | A Matrix client that acts as the bot `@factory` ([Matrix](#matrix)) |
-| `factory_board/rooms.py` | The sender of the incident rooms' outbox ([Matrix](#matrix)) |
+| `factory_board/rooms.py` | The sender of the Matrix outbox: incidents and decisions ([Matrix](#matrix)) |
 | `migrations/` | Numbered SQL migrations, shipped in the image ([rules](migrations/README.md)) |
 | `dev/roles.sql` | The five roles, for a throwaway database. Not a migration and not in the image |
 | `docs/mockups/` | Mock-ups of the page, with invented data. Not in the image ([The next version of the page](#the-next-version-of-the-page)) |
@@ -1868,7 +1868,7 @@ wake assess.
 | `FACTORY_BOARD_MATRIX_URL` | Synapse's base URL, `http` or `https` ([Matrix](#matrix)) |
 | `FACTORY_BOARD_MATRIX_USER_ID` | The bot's Matrix ID, `@factory:<server>` |
 | `FACTORY_BOARD_MATRIX_TOKEN_FILE` | A file that holds the bot's application-service token, read for each request. While it is missing, empty or unreadable the board runs, logs an error at start-up and keeps the posts for later. The three Matrix settings are all set or none: a partial set, or a malformed URL or user ID, is refused at start-up. Unset, the board has no Matrix client |
-| `FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS`, `FACTORY_BOARD_MATRIX_OPERATIONS_MAKER` | The Operations room, which every incident is then posted to: its alias (`#<name>:<server>`) and the Matrix ID of the bot that must have made it ([Matrix](#matrix)). Both are set or neither, and only with the three above; anything else, or a malformed one, is refused at start-up. Unset, each alert group has a room of its own |
+| `FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS`, `FACTORY_BOARD_MATRIX_OPERATIONS_MAKER` | The Operations room, which every incident and every decision is then posted to: its alias (`#<name>:<server>`) and the Matrix ID of the bot that must have made it ([Matrix](#matrix)). Both are set or neither, and only with the three above; anything else, or a malformed one, is refused at start-up. Unset, each alert group has a room of its own |
 
 `python -m factory_board migrate` applies the pending migrations and exits. A command asks
 only for the URL it needs, and fails by name when that one is missing.
@@ -1963,12 +1963,14 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
   | `incident-close` | A claim that ended with the close of the page's item | The main timeline | `m.text` |
   | `incident-postmortem` | The postmortem's issue | The main timeline | `m.text` |
   | `incident-update` | A repeat, a folded firing, the resolve, a claim that was released or ran out, the report | The page's thread | `m.notice` |
+  | `decision` | A decision the operator can act on, or the count of those open at the start | The main timeline | `m.text` |
+  | `decision-closed` | The close of a decision that was posted | The decision's thread | `m.notice` |
 
 - **Each message says what it tells**, for the daemon that reads the room: its content has
-  `id.prins.event`, `{"kind": …, "item": …}`, with the kind above and the ID of the page's item
-  (the incident's, for a firing folded into it, its report and its postmortem). This is the
-  contract of homelab#4820 (decision `8ztaucx9`). Its `cause` is a pause's, and no incident post
-  has one. A post queued before the migration is an `incident-update` with no `item`. A message to
+  `id.prins.event`, `{"kind": …, "item": …}`, with the kind above and the ID of the decision or of
+  the page's item (the incident's, for a firing folded into it, its report and its postmortem). The
+  count of decisions has no `item`. This is the contract of homelab#4820 (decision `8ztaucx9`). Its
+  `cause` is a pause's, and no post here has one. A post queued before the migration is an `incident-update` with no `item`. A message to
   a group's own room has no such field.
 - **The page's thread** hangs on the message the page became, which the outbox keeps once it is
   sent. A group that pages again after its item closed has a new page, and so a new thread. A folded
@@ -1977,7 +1979,30 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
   group's room before the settings were there), what follows it goes to the main timeline, still as
   notices.
 - **The settings are read when a post is sent**, not when it is queued: posts that wait when they
-  are set go to the Operations room, and ones that wait when they are unset to their group's.
+  are set go to the Operations room, and ones that wait when they are unset to their group's. A
+  post about a decision has no other room: it waits for the settings, and is given up after a day.
+
+**Decisions in the Operations room** (homelab#4901, chunk 3 of homelab#4820;
+`migrations/0060_operations_decisions.sql`). While the Operations room's settings are there, each
+pass of the sender, every five seconds, first queues what the room is owed about the decisions.
+Without them no decision is posted. The room takes no answer yet: a decision is answered with the
+`answer` tool.
+
+- **A decision is posted once it can be acted on**: it is open, a person holds it, it is not
+  deferred to a time ahead, and nothing it waits on is open. The post has its ID, the issue, PR or
+  key it is about, its summary and its options by number, with the recommended one marked and the
+  reason. It is posted once, and again only when the post was given up and the decision is still
+  open. One that is deferred after its post is not posted again when it is due.
+- **The decisions open at the start get no post of their own.** The first pass with the settings
+  counts the ones that can be acted on, and one post gives their number (none when there are none).
+  A count that was given up, because the room came days after the settings, is taken again.
+- **When a posted decision closes, its thread says so**, whichever way it closed: the option with
+  its note or the operator's own text for an answer, the cause for one the board or its writer
+  took back, and the resolution alone for a reject or a reply, whose text stays on the board. A
+  decision that was never posted closes without a word.
+- **They share one place in the outbox**, the key `room:operations`, so they go out in order and a
+  page never waits for one. When they can't be queued the log has an error, and the pass goes on
+  with the posts there are.
 
 **What is posted** (`migrations/0037_incident_room_posts.sql`, `migrations/0052_incident_report.sql`
 for the report and `migrations/0053_incident_postmortem.sql` for the postmortem's issue), each queued in the transaction of

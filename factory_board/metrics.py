@@ -125,7 +125,8 @@ ISSUE_SNAPSHOT_AGE = Gauge(
     "How long before the last refresh each repo's issue snapshot was received",
     ["repo"],
 )
-# The incident rooms' outbox (homelab#4063), read only when Matrix is configured. `reason` is
+# The incident rooms' outbox (homelab#4063), read only when Matrix is configured. With the
+# Operations room it holds the posts about decisions too (homelab#4901). `reason` is
 # why the last try failed, Synapse's error code or a short name (rooms.py has the ones about the
 # Operations room), and empty before one did. A post that is given up is `failed`, a day after it
 # was queued.

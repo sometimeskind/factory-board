@@ -455,10 +455,10 @@ async def test_the_task_outlives_an_error_of_the_board_s_own(
     take = store.take_post
     failures = iter([RuntimeError("the database is away")])
 
-    async def flaky(caller: Caller, lease_seconds: int) -> Any:
+    async def flaky(caller: Caller, lease_seconds: int, *, operations: bool = False) -> Any:
         for failure in failures:
             raise failure
-        return await take(caller, lease_seconds)
+        return await take(caller, lease_seconds, operations=operations)
 
     monkeypatch.setattr(store, "take_post", flaky)
     queue(owner, "one")
@@ -506,6 +506,8 @@ async def test_the_outbox_s_metrics(owner: psycopg.Connection, store: Store) -> 
 async def test_only_the_sender_works_the_outbox(store: Store, caller: Caller) -> None:
     with pytest.raises(NotPermitted):
         await store.take_post(caller, LEASE_SECONDS)
+    with pytest.raises(NotPermitted):
+        await store.queue_decisions(caller)
     with pytest.raises(NotPermitted):
         await store.room_made(caller, "space:incidents", "!mine")
 
