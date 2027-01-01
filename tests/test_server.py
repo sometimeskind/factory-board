@@ -489,6 +489,53 @@ async def test_answer_takes_an_option_or_a_text(board: Board) -> None:
         await board.call(AS_OPERATOR, "answer", item_id=await board.create(MANUAL), option=1)
 
 
+async def test_an_option_with_a_note_keeps_its_number_and_its_text(board: Board) -> None:
+    item_id = await board.create(DECISION)
+    answered = await board.call(
+        AS_OPERATOR, "answer", item_id=item_id, option=2, note="only until the vent is fixed"
+    )
+    assert answered["confirmation"].endswith(": leave it (note: only until the vent is fixed)")
+    closed = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    assert (closed["open"], closed["resolution"]) == (False, "answered")
+    assert closed["result"] == {
+        "option": 2,
+        "answer": "leave it",
+        "note": "only until the vent is fixed",
+    }
+
+
+@pytest.mark.parametrize(
+    ("given", "message"),
+    [
+        ({"note": "until Friday"}, "a note goes with an option"),
+        ({"note": "until Friday", "text": "sell the press"}, "a note goes with an option"),
+        (
+            {"note": "until Friday", "text": "sell the press", "option": 1},
+            "give an option or a text, and not both",
+        ),
+        ({"note": "", "option": 1}, "note"),
+        ({"note": "x" * 4001, "option": 1}, "note"),
+    ],
+    ids=["alone", "with-a-text", "with-both", "empty", "too-long"],
+)
+async def test_a_note_that_goes_with_no_option_or_past_its_bound_is_refused(
+    board: Board, given: dict[str, Any], message: str
+) -> None:
+    item_id = await board.create(DECISION)
+    with pytest.raises(ToolError, match=message):
+        await board.call(AS_OPERATOR, "answer", item_id=item_id, **given)
+    left = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    assert left["open"] is True
+    assert "result" not in left
+
+
+async def test_a_note_may_be_as_long_as_a_text(board: Board) -> None:
+    item_id = await board.create(DECISION)
+    await board.call(AS_OPERATOR, "answer", item_id=item_id, option=1, note="x" * 4000)
+    closed = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    assert closed["result"] == {"option": 1, "answer": "cool it", "note": "x" * 4000}
+
+
 RECOMMENDED: dict[str, Any] = {"recommended": 2, "recommended_reason": "It cools by itself."}
 
 
@@ -1843,9 +1890,13 @@ async def test_two_disbelieved_usage_limits_ask_the_operator_in_their_own_words(
     ("given", "answer"),
     [
         ({"option": 2}, "Stop: close the item as superseded"),
+        (
+            {"option": 2, "note": "the press is sold"},
+            "Stop: close the item as superseded (note: the press is sold)",
+        ),
         ({"text": "sell the press"}, "sell the press"),
     ],
-    ids=["stop", "own-text"],
+    ids=["stop", "stop-with-a-note", "own-text"],
 )
 async def test_any_answer_but_try_again_closes_the_item_with_the_decision(
     board: Board, conn: Any, caplog: pytest.LogCaptureFixture, given: dict[str, Any], answer: str
@@ -1870,12 +1921,19 @@ async def test_any_answer_but_try_again_closes_the_item_with_the_decision(
     assert await staged(board, REVIEW) != item_id
 
 
-async def test_try_again_puts_the_item_back_in_the_queue(board: Board, conn: Any) -> None:
+@pytest.mark.parametrize(
+    ("note", "said"),
+    [({}, ""), ({"note": "the vent is open now"}, " (note: the vent is open now)")],
+    ids=["alone", "with-a-note"],
+)
+async def test_try_again_puts_the_item_back_in_the_queue(
+    board: Board, conn: Any, note: dict[str, str], said: str
+) -> None:
     item_id, decision = await twice_run_out(board, conn)
-    answered = await board.call(AS_OPERATOR, "answer", item_id=decision, option=1)
+    answered = await board.call(AS_OPERATOR, "answer", item_id=decision, option=1, **note)
     assert answered["status"] == "answered"
     assert answered["confirmation"].endswith(
-        ": Try again: the item goes back in the queue, for two more runs"
+        f": Try again: the item goes back in the queue, for two more runs{said}"
     )
     assert answered["also_closed"] == []
     listed = await queue(board)

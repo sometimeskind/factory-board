@@ -53,6 +53,25 @@ one sentence. They go together: one without the other is refused, and so is a nu
 option's. It is advice only. Nothing is preselected, and the operator answers as before. A
 decision without them has neither field.
 
+**What an answer holds** (homelab#4865). `answer` takes an `option` with an optional `note`, or a
+`text` alone when no option fits, and closes the decision as `answered` with one of these as its
+`result`:
+
+| Given | `result` |
+|---|---|
+| `option` | `{"option": <its number, from 1>, "answer": <the option's text>}` |
+| `option` and `note` | the same, and `"note": <the note>` |
+| `text` | `{"answer": <the text>}` |
+
+- A note says something with the option, a condition for one, and changes nothing about which
+  option was picked: whatever the number or the option's text decides (the decision after
+  [two failed runs](#claims), an urgent incident's back-off, a close as not planned) is decided
+  the same.
+- `note` and `text` are each 1 to 4000 characters. A note without an option, a note with a text,
+  an option with a text, and none of them are refused, and the item stays open.
+- The confirmation shows the note after the option, and every tool that shows the closed item has
+  it in the `result`: `get_item`, and an assess or plan run's `my_issue_items`.
+
 ## Layout
 
 | Path | Holds |
