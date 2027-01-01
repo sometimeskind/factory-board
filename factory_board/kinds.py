@@ -2405,8 +2405,9 @@ def result_schema(stage: str, commit: str | None) -> dict[str, Any]:
     model, or None when it has none yet), `creates` (each operator kind it may write, in the
     form a run may), `work` (the issue's work item, for assess only), `continuation` (the PR's
     continuation item, on assess's schema only: the others lack the key), `releases` (each
-    reason it may release with, and whether it needs `not_before`), `format`, and `board`: this repository, the
-    commit the running board was built from (None when not known) and Pydantic's version.
+    reason it may release with, and whether it needs `not_before`), `format`, and `board`: this
+    repository, the commit the running board was built from (None when not known) and
+    Pydantic's version.
 
     Raises KeyError for a stage that is not one of RESULT_STAGES."""
     if stage not in RESULT_STAGES:
