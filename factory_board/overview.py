@@ -14,11 +14,20 @@ from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from enum import IntEnum
 
 from fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
-from factory_board.kinds import GITHUB_URL, OperatorKind, SeatStatus, SubjectType, TickStatus
+from factory_board.kinds import (
+    GITHUB_URL,
+    IssueState,
+    OperatorKind,
+    SeatStatus,
+    SubjectType,
+    Ticket,
+    TickStatus,
+)
 from factory_board.server import view
 from factory_board.store import (
     Caller,
@@ -66,6 +75,57 @@ _KIND_HEADINGS = {
 }
 
 
+class Holder(IntEnum):
+    """What can hold an issue's work up. Of several, Streams names the lowest."""
+
+    # The operator's.
+    DECISION = 1
+    SESSION = 2
+    BY_HAND = 3
+    APPROVAL = 4
+    # The agents'.
+    RUNNING = 5
+    QUEUED = 6
+    # A stage's item is open by the snapshot, and none on the issue is running or queued: it is
+    # on the issue's pull request, or not ready for a run.
+    PIPELINE = 7
+    DATE = 8
+    # None of the above: the snapshot's reason stands for it.
+    REASON = 9
+    # Nothing is known: the open sub-issues are in repos the snapshot does not cover.
+    OUTSIDE = 10
+
+    @property
+    def operators(self) -> bool:
+        """Whether the work waits on the operator."""
+        return self <= Holder.APPROVAL
+
+
+# A kind that is not here is a step by hand, as on You.
+_KIND_HOLDERS = {
+    OperatorKind.DECISION.value: Holder.DECISION,
+    OperatorKind.SESSION.value: Holder.SESSION,
+    OperatorKind.PR_APPROVE.value: Holder.APPROVAL,
+    OperatorKind.PR_MERGE.value: Holder.APPROVAL,
+}
+# An issue in any other state has its reason shown.
+_STATE_HOLDERS = {
+    IssueState.PIPELINE.value: Holder.PIPELINE,
+    IssueState.WAITING.value: Holder.DATE,
+}
+# The word a holder is shown under. REASON and OUTSIDE have none.
+_HOLDER_TAGS = {
+    Holder.DECISION: "Decision",
+    Holder.SESSION: "Session",
+    Holder.BY_HAND: "By hand",
+    Holder.APPROVAL: "Approval",
+    Holder.RUNNING: "Agents",
+    Holder.QUEUED: "Agents",
+    Holder.PIPELINE: "Agents",
+    Holder.DATE: "Date",
+}
+
+
 @dataclass(frozen=True)
 class About:
     """What an item is about: its label, and its page on GitHub when it has one."""
@@ -85,6 +145,10 @@ class OperatorEntry:
     about: About
     # The issue it is about, by its repo and number; None when it is about anything else.
     issue: tuple[str, int] | None
+    # Every issue it names: that one, and its ticket's when that is another.
+    issues: tuple[tuple[str, int], ...]
+    # False when its issue can go on without it.
+    holds: bool
     created_at: datetime
     urgent: bool
     # Set while the item's `not_before` is ahead.
@@ -129,12 +193,60 @@ class Stream:
 
 
 @dataclass(frozen=True)
+class Hold:
+    """One thing that holds an issue's work up."""
+
+    holder: Holder
+    # Its place among those with the same holder: the lowest is named.
+    place: int
+    text: str
+    # The issue it is found on.
+    about: About
+    # Of an operator's item that is not deferred: whether it is urgent, and whether it waits on
+    # another item.
+    urgent: bool = False
+    waiting: bool = False
+    # When the item was written.
+    since: datetime | None = None
+    # The date of a deferred item.
+    until: datetime | None = None
+
+    @property
+    def tag(self) -> str | None:
+        return _HOLDER_TAGS.get(self.holder)
+
+
+@dataclass(frozen=True)
+class StreamRow:
+    """An open issue on Streams, and what holds it up."""
+
+    # None for Other.
+    about: About | None
+    title: str
+    hold: Hold
+    # Whether an urgent item of the operator's holds it, the one that `hold` names or not.
+    urgent: bool
+    # How many of its open sub-issues are in repos the snapshot does not cover.
+    outside: int
+
+
+@dataclass(frozen=True)
+class StreamLine:
+    """A line of Streams: a parent issue, or Other, and the open issues listed under it."""
+
+    row: StreamRow
+    issues: tuple[StreamRow, ...]
+
+
+@dataclass(frozen=True)
 class QueueEntry:
     """An item of a stage that a run may be started on now."""
 
     id: str
     stage: str
     about: About
+    # As an operator's entry has it.
+    issue: tuple[str, int] | None
     created_at: datetime
     urgent: bool
     reasons: tuple[str, ...]
@@ -159,6 +271,8 @@ class Seat:
     stage: str
     item_id: str
     about: About
+    # As an operator's entry has it.
+    issue: tuple[str, int] | None
     urgent: bool
     minutes: int
     cap_minutes: int
@@ -265,6 +379,9 @@ class Overview:
     groups: tuple[Group, ...]
     # Every open decision by its work stream, Other last. None is empty.
     streams: tuple[Stream, ...]
+    # Every parent issue with an open sub-issue, the operator's to move first, and Other last.
+    # None is empty.
+    lines: tuple[StreamLine, ...]
     # In the order the dispatcher takes them.
     queue: tuple[QueueEntry, ...]
     issues: IssueSnapshot
@@ -274,6 +391,16 @@ class Overview:
     def decisions(self) -> int:
         """How many decisions are open."""
         return sum(len(stream.decisions) for stream in self.streams)
+
+    @property
+    def parents(self) -> tuple[StreamLine, ...]:
+        """The lines of Streams but Other."""
+        return tuple(line for line in self.lines if line.row.about is not None)
+
+    @property
+    def on_operator(self) -> int:
+        """How many parent issues the operator holds up."""
+        return sum(line.row.hold.holder.operators for line in self.parents)
 
 
 def _short(repo: str, number: int | str) -> str:
@@ -305,6 +432,23 @@ def _issue(item: Item) -> tuple[str, int] | None:
     return subject.repo, int(subject.ref)
 
 
+def _issues(item: Item) -> tuple[tuple[str, int], ...]:
+    """The issues an operator's item names: its subject's and its ticket's, each once."""
+    named = [_issue(item)]
+    try:
+        ticket = Ticket.model_validate(item.fields.get("ticket"))
+    except ValidationError:
+        # None, or fields that do not fit the item's kind any more.
+        pass
+    else:
+        named.append((ticket.repo, ticket.number))
+    return tuple(dict.fromkeys(issue for issue in named if issue is not None))
+
+
+def _issue_about(repo: str, number: int) -> About:
+    return About(f"{repo}#{number}", f"{GITHUB_URL}/{repo}/issues/{number}", _short(repo, number))
+
+
 def _operator_entry(item: Item, now: datetime) -> OperatorEntry:
     deferred = item.not_before is not None and item.not_before > now
     entry = OperatorEntry(
@@ -312,6 +456,8 @@ def _operator_entry(item: Item, now: datetime) -> OperatorEntry:
         kind=item.kind,
         about=_about(item),
         issue=_issue(item),
+        issues=_issues(item),
+        holds=item.holds,
         created_at=item.created_at,
         urgent=item.urgent,
         deferred_until=item.not_before if deferred else None,
@@ -370,6 +516,11 @@ def _flat(issues: Sequence[SnapshotIssue]) -> Iterator[SnapshotIssue]:
         yield from _flat(issue.sub_issues)
 
 
+def _is_parent(issue: SnapshotIssue) -> bool:
+    """Whether it has an open sub-issue, in its own repo or elsewhere."""
+    return bool(issue.sub_issues or issue.outside_sub_issues)
+
+
 def _stream_of(issue: SnapshotIssue | None) -> tuple[str, int] | None:
     """The work stream of an issue: its parent, or itself when it has open sub-issues, in its
     own repo or elsewhere. None for an issue with neither, or not in the snapshot."""
@@ -377,7 +528,7 @@ def _stream_of(issue: SnapshotIssue | None) -> tuple[str, int] | None:
         return None
     if issue.parent is not None:
         return issue.repo, issue.parent
-    if issue.sub_issues or issue.outside_sub_issues:
+    if _is_parent(issue):
         return issue.repo, issue.number
     return None
 
@@ -399,13 +550,99 @@ def _streams(entries: Sequence[OperatorEntry], snapshot: IssueSnapshot) -> tuple
     streams: list[Stream] = []
     for (repo, number), decisions in found.items():
         issue = issues.get((repo, number))
-        about = About(
-            f"{repo}#{number}", f"{GITHUB_URL}/{repo}/issues/{number}", _short(repo, number)
-        )
-        streams.append(Stream(about, None if issue is None else issue.title, tuple(decisions)))
+        title = None if issue is None else issue.title
+        streams.append(Stream(_issue_about(repo, number), title, tuple(decisions)))
     if other:
         streams.append(Stream(None, None, tuple(other)))
     return tuple(streams)
+
+
+def _operator_hold(entry: OperatorEntry, place: int, about: About) -> Hold:
+    text = entry.summary if entry.fits else entry.about.label
+    if entry.deferred_until is not None:
+        # Until its date it is the date that holds the issue, not the operator.
+        return Hold(Holder.DATE, place, text, about, until=entry.deferred_until)
+    return Hold(
+        _KIND_HOLDERS.get(entry.kind, Holder.BY_HAND),
+        place,
+        text,
+        about,
+        urgent=entry.urgent,
+        waiting=bool(entry.waiting_on),
+        since=entry.created_at,
+    )
+
+
+def _row(about: About | None, title: str, holds: Sequence[Hold], outside: int = 0) -> StreamRow:
+    return StreamRow(
+        about=about,
+        title=title,
+        hold=min(holds, key=lambda hold: (hold.holder, hold.place)),
+        urgent=any(hold.urgent for hold in holds),
+        outside=outside,
+    )
+
+
+def _lines(
+    snapshot: IssueSnapshot,
+    entries: Sequence[OperatorEntry],
+    seats: Sequence[Seat],
+    queue: Sequence[QueueEntry],
+) -> tuple[StreamLine, ...]:
+    """Streams: a line for each parent issue, what holds it up worked out from its open
+    sub-issues and the operator's items about it, and Other for the issues of no parent."""
+    operator: dict[tuple[str, int], list[Hold]] = {}
+    agents: dict[tuple[str, int], list[Hold]] = {}
+    for place, entry in enumerate(entries):
+        for key in entry.issues if entry.holds else ():
+            hold = _operator_hold(entry, place, _issue_about(*key))
+            operator.setdefault(key, []).append(hold)
+    for place, seat in enumerate(seats):
+        if seat.issue is not None:
+            text = f"{seat.stage} running for {seat.minutes} min"
+            if seat.ran_out:
+                text += " (ran out)"
+            hold = Hold(Holder.RUNNING, place, text, _issue_about(*seat.issue))
+            agents.setdefault(seat.issue, []).append(hold)
+    for place, queued in enumerate(queue):
+        if queued.issue is not None:
+            text = f"queued for {queued.stage}"
+            about = _issue_about(*queued.issue)
+            hold = Hold(Holder.QUEUED, place, text, about, since=queued.created_at)
+            agents.setdefault(queued.issue, []).append(hold)
+
+    def holds(issue: SnapshotIssue) -> list[Hold]:
+        """All that holds it up; never empty."""
+        key = (issue.repo, issue.number)
+        about = _issue_about(*key)
+        found = list(operator.get(key, ()))
+        if not _is_parent(issue):
+            state = _STATE_HOLDERS.get(issue.state, Holder.REASON)
+            return [*found, *agents.get(key, ()), Hold(state, 0, issue.reason, about)]
+        # A parent's own state, and its own runs, say nothing about its sub-issues.
+        for sub_issue in issue.sub_issues:
+            found += holds(sub_issue)
+        if issue.outside_sub_issues:
+            text = "Open sub-issues only in repositories the snapshot does not cover"
+            found.append(Hold(Holder.OUTSIDE, 0, text, about))
+        return found
+
+    def row(issue: SnapshotIssue) -> StreamRow:
+        about = _issue_about(issue.repo, issue.number)
+        return _row(about, issue.title, holds(issue), issue.outside_sub_issues)
+
+    lines = [
+        StreamLine(row(issue), tuple(row(sub_issue) for sub_issue in issue.sub_issues))
+        for issue in _flat(snapshot.issues)
+        if _is_parent(issue)
+    ]
+    # Only the operator's holders make a line urgent, and they come before every other.
+    lines.sort(key=lambda line: (not line.row.urgent, line.row.hold.holder))
+    others = [issue for issue in snapshot.issues if not _is_parent(issue)]
+    if others:
+        other = _row(None, "Other", [hold for issue in others for hold in holds(issue)])
+        lines.append(StreamLine(other, tuple(row(issue) for issue in others)))
+    return tuple(lines)
 
 
 def _queue_entry(claimable: Claimable) -> QueueEntry:
@@ -414,6 +651,7 @@ def _queue_entry(claimable: Claimable) -> QueueEntry:
         id=item.id,
         stage=item.kind,
         about=_about(item),
+        issue=_issue(item),
         created_at=item.created_at,
         urgent=item.urgent,
         reasons=item.reasons,
@@ -468,6 +706,7 @@ def _seat(claim: Claim, item: Item, progress: Progress | None, now: datetime) ->
         stage=claim.stage,
         item_id=claim.item_id,
         about=_about(item),
+        issue=_issue(item),
         urgent=claim.urgent,
         minutes=max(0, int((now - claim.claimed_at).total_seconds() // 60)),
         cap_minutes=round(cap.total_seconds() / 60),
@@ -570,13 +809,15 @@ async def read(store: Store, caller: Caller, now: datetime) -> Overview:
     entries.sort(key=lambda entry: entry.deferred_until is not None)
     queue = [_queue_entry(claimable) for claimable in await store.list_claimable(caller)]
     issues = await store.issue_snapshot(caller)
+    factory = await _factory(store, caller, now, entries, queue)
     return Overview(
         read_at=now,
         groups=_groups(entries),
         streams=_streams(entries, issues),
+        lines=_lines(issues, entries, factory.seats, queue),
         queue=tuple(queue),
         issues=issues,
-        factory=await _factory(store, caller, now, entries, queue),
+        factory=factory,
     )
 
 

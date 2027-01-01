@@ -6,8 +6,8 @@ member check is the MCP operator tier's: the user must be in `operator_group`.
 
 The page paths, all under `PREFIX`:
 
-- `/board` (You), `/board/decide`, `/board/issues` and `/board/factory`: the pages. Signed
-  out, each starts the sign-in.
+- `/board` (You), `/board/streams`, `/board/decide`, `/board/issues` and `/board/factory`: the
+  pages. Signed out, each starts the sign-in.
 - `/board/board.css`: the pages' stylesheet. It holds no board data and needs no sign-in.
 - `/board/login`: starts the sign-in.
 - `/board/callback`: where Pocket ID sends the browser back. The operator adds
@@ -61,6 +61,7 @@ log = logging.getLogger(__name__)
 PREFIX = "/board"
 # You, the first page: where a sign-in ends.
 PAGE = PREFIX
+STREAMS = f"{PREFIX}/streams"
 DECIDE = f"{PREFIX}/decide"
 ISSUES = f"{PREFIX}/issues"
 FACTORY = f"{PREFIX}/factory"
@@ -70,6 +71,7 @@ CALLBACK = f"{PREFIX}/callback"
 # Each page's template. These show board data, so they need the session.
 PAGES = {
     PAGE: "you.html",
+    STREAMS: "streams.html",
     DECIDE: "decide.html",
     ISSUES: "issues.html",
     FACTORY: "factory.html",
@@ -121,6 +123,7 @@ _TEMPLATES = Environment(
 # The paths the templates link to.
 _LINKS = {
     "you": PAGE,
+    "streams": STREAMS,
     "decide": DECIDE,
     "issues": ISSUES,
     "factory": FACTORY,

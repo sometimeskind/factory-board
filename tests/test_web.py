@@ -78,6 +78,7 @@ from factory_board.web import (
     PATHS,
     SESSION_COOKIE,
     SESSION_SECONDS,
+    STREAMS,
     STYLESHEET,
     Reader,
     Signer,
@@ -331,6 +332,7 @@ def nothing(now: datetime) -> Overview:
         read_at=now,
         groups=(),
         streams=(),
+        lines=(),
         queue=(),
         issues=IssueSnapshot((), ()),
         factory=factory,
@@ -948,10 +950,14 @@ async def test_every_page_has_the_tab_bar_and_its_age(
     bar, after = bars[0].split("</nav>")
     assert text_of(after).strip() == ""
     tabs = re.findall(r'<a href="([^"]+)"( aria-current="page")?>.*?<span>(\w+)</span></a>', bar)
-    assert [(link, name) for link, _, name in tabs] == [(PAGE, "You"), (DECIDE, "Decide")]
+    assert [(link, name) for link, _, name in tabs] == [
+        (PAGE, "You"),
+        (STREAMS, "Streams"),
+        (DECIDE, "Decide"),
+    ]
     # The tab of the page it is on is marked, and none on a page behind the links.
     assert [link for link, current, _ in tabs if current] == [
-        tab for tab in (PAGE, DECIDE) if tab == path
+        tab for tab in (PAGE, STREAMS, DECIDE) if tab == path
     ]
     if path == ISSUES:
         # Its data is the reconciler's: with no report there is no age to show.
@@ -1169,6 +1175,249 @@ async def test_decide_without_a_snapshot_has_every_decision_under_other(
     assert "No issue snapshot yet" in page
 
 
+def reported(
+    number: int,
+    title: str,
+    parent: int | None = None,
+    *,
+    state: str = "queue",
+    reason: str = "ready",
+    outside: int = 0,
+) -> NewSnapshotIssue:
+    """An open issue of the snapshot. They are all as old, so the lowest number comes first."""
+    opened = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
+    return NewSnapshotIssue(REPO, number, title, opened, state, reason, (), parent, outside)
+
+
+def words_of(html: str) -> str:
+    return " ".join(text_of(html).split())
+
+
+def lines_of(page: str) -> list[tuple[str, list[str]]]:
+    """Each line of Streams as the text it shows, with that of each issue it opens to."""
+    found: list[tuple[str, list[str]]] = []
+    # Closed until it is tapped, and no script opens it.
+    for part in page.split('<details class="stream">')[1:]:
+        line, _, body = part.split("</details>", 1)[0].partition("</summary>")
+        issues = [words_of(entry.split("</li>", 1)[0]) for entry in body.split("<li>")[1:]]
+        found.append((words_of(line), issues))
+    return found
+
+
+def session_on(number: int) -> NewItem:
+    fields = {"kind": "session", "summary": "Look at the press", "prompt": "Walk through it"}
+    return for_operator(number, fields, machine="pilot")
+
+
+def merge_for(number: int, ticket: int) -> NewItem:
+    """A `pr-merge` item, which is about its pull request and names its issue as its ticket."""
+    item = merge(number)
+    return replace(item, fields=item.fields | {"ticket": {"repo": REPO, "number": ticket}})
+
+
+async def work_on(store: Store, number: int) -> None:
+    """A run that works on a made-up issue."""
+    item = await written(store, RECONCILER, stage("work", number))
+    await store.claim_item(
+        DISPATCHER, item.id, "20260101-work-01", 30, seat="canberra", seat_type="normal"
+    )
+
+
+# What holds an issue up, in the order Streams looks for it: the issue, its state in the
+# snapshot and the state's reason, and what Streams says.
+HOLDERS = [
+    (11, "operator", "a decision", "Decision The press runs hot repo#11 just now"),
+    (12, "operator", "a session", "Session Look at the press repo#12 just now"),
+    (13, "operator", "a step", "By hand Restart the press repo#13 just now"),
+    (14, "review", "an approval", "Approval Touches the widget press repo#14 just now"),
+    (15, "pipeline", "work is open", "Agents work running for 0 min repo#15"),
+    (16, "pipeline", "work is open", "Agents queued for work repo#16 just now"),
+    # Its item is on its pull request, so only the snapshot ties it to the issue.
+    (17, "pipeline", "review is open", "Agents review is open repo#17"),
+    (18, "waiting", "until 2026-02-01", "Date until 2026-02-01 repo#18"),
+    (19, "parked", "parked by a label", "parked by a label repo#19"),
+]
+
+
+@pytest.mark.parametrize("first", range(len(HOLDERS)))
+async def test_a_stream_s_line_names_the_first_holder_that_applies(
+    settings: ServerSettings, store: Store, first: int
+) -> None:
+    # A sub-issue for this holder and for each one after it. The items are written in the
+    # opposite order, so it is no item's age that puts one first.
+    there = HOLDERS[first:]
+    numbers = [number for number, *_ in there]
+    await store.report_issues(
+        RECONCILER,
+        [REPO],
+        [
+            # Its own state is not what its line says.
+            reported(10, "Widget press", state="blocked", reason="by its sub-issues"),
+            *(
+                reported(number, f"Part {number}", 10, state=state, reason=reason)
+                for number, state, reason, _ in there
+            ),
+        ],
+    )
+    if 16 in numbers:
+        await written(store, RECONCILER, stage("work", 16))
+    if 15 in numbers:
+        await work_on(store, 15)
+    if 14 in numbers:
+        await written(store, SESSION, merge_for(202, 14))
+    if 13 in numbers:
+        await written(store, SESSION, restart(13))
+    if 12 in numbers:
+        await written(store, SESSION, session_on(12))
+    if 11 in numbers:
+        await written(store, SESSION, choice(11, "cool it", "leave it"))
+
+    page = await page_of(settings, store, STREAMS)
+    ((line, issues),) = lines_of(page)
+    assert line == f"Widget press repo#10 {there[0][3]}"
+    # Opened, each sub-issue has its own holder, and its number once: beside its title.
+    for (number, _, _, text), shown_issue in zip(there, issues, strict=True):
+        ref = f" repo#{number}"
+        assert shown_issue == f"Part {number}{ref} {text.replace(ref, '')}"
+    # The first four are the operator's.
+    mine = "1 of 1 stream waits" if first < 4 else "0 of 1 stream wait"
+    assert f"<h1>{mine} on you</h1>" in page
+
+
+async def test_streams_lists_sub_issues_under_their_parent_and_the_rest_under_other(
+    settings: ServerSettings, store: Store
+) -> None:
+    await store.report_issues(
+        RECONCILER,
+        [REPO],
+        [
+            reported(10, "Widget press"),
+            reported(11, "Cool the press", 10),
+            # A sub-issue that is a parent, with some of its own in a repo that is not covered.
+            reported(12, "Widget belt", 10, outside=2),
+            reported(13, "Oil the belt", 12),
+            # All of its open sub-issues are in such a repo.
+            reported(20, "Widget motor", outside=1),
+            reported(30, "Paint the door"),
+            # Its parent is closed, so no line is its parent's.
+            reported(41, "Sweep the floor", 40),
+        ],
+    )
+    await written(store, SESSION, choice(13, "cool it", "leave it"))
+    await written(store, SESSION, step(41, urgent=True))
+    # About no open issue of the snapshot: on You only.
+    await written(store, SESSION, step(99))
+
+    page = await page_of(settings, store, STREAMS)
+    assert "<title>Streams - Factory board</title>" in page
+    assert "<h1>2 of 3 streams wait on you</h1>" in page
+    hot = "Decision The press runs hot"
+    restock = "By hand [urgent] Restock the widgets of 41"
+    outside = "Open sub-issues only in repositories the snapshot does not cover"
+    assert lines_of(page) == [
+        (
+            f"Widget press repo#10 {hot} repo#13 just now",
+            [
+                "Cool the press repo#11 ready",
+                f"Widget belt repo#12 [incomplete] {hot} repo#13 just now",
+            ],
+        ),
+        (
+            f"Widget belt [incomplete] repo#12 {hot} repo#13 just now",
+            [f"Oil the belt repo#13 {hot} just now"],
+        ),
+        (f"Widget motor [incomplete] repo#20 {outside}", []),
+        # Last, though an urgent item is on one of its issues.
+        (
+            f"Other 2 open {restock} repo#41 just now",
+            ["Paint the door repo#30 ready", f"Sweep the floor repo#41 {restock} just now"],
+        ),
+    ]
+    assert "not listed here: 2." in page
+    assert "not listed here: 1." in page
+    for number in (10, 11, 13, 41):
+        assert f'<a href="https://github.com/{REPO}/issues/{number}">' in page
+    assert "widgets of 99" not in page
+    # The issues are as old as the snapshot they come from.
+    assert f"<li>{REPO}: " in page
+
+
+async def test_streams_has_the_operator_s_lines_first_and_the_urgent_ones_before_them(
+    settings: ServerSettings, store: Store
+) -> None:
+    await store.report_issues(
+        RECONCILER,
+        [REPO],
+        [
+            reported(10, "Parked"),
+            reported(11, "One", 10, state="parked", reason="parked by a label"),
+            reported(20, "Dated"),
+            reported(21, "Two", 20, state="waiting", reason="until 2026-02-01"),
+            reported(30, "Queued"),
+            reported(31, "Three", 30, state="pipeline", reason="work is open"),
+            reported(40, "Yours"),
+            reported(41, "Four", 40),
+            reported(50, "Yours and urgent"),
+            reported(51, "Five", 50),
+            reported(52, "Six", 50),
+        ],
+    )
+    await written(store, RECONCILER, replace(stage("work", 31), urgent=True))
+    await written(store, SESSION, choice(41, "cool it", "leave it"))
+    await written(store, SESSION, choice(51, "cool it", "leave it"))
+    await written(store, SESSION, step(52, urgent=True))
+
+    lines = [line for line, _ in lines_of(await page_of(settings, store, STREAMS))]
+    assert lines == [
+        # The decision is named, and the mark is the urgent step's.
+        "Yours and urgent repo#50 Decision [urgent] The press runs hot repo#51 just now",
+        "Yours repo#40 Decision The press runs hot repo#41 just now",
+        # An urgent item of a stage's moves no line.
+        "Queued repo#30 Agents queued for work repo#31 just now",
+        "Dated repo#20 Date until 2026-02-01 repo#21",
+        "Parked repo#10 parked by a label repo#11",
+    ]
+
+
+async def test_streams_tells_which_of_the_operator_s_items_hold_a_stream(
+    settings: ServerSettings, store: Store
+) -> None:
+    async def line() -> str:
+        ((text, _),) = lines_of(await page_of(settings, store, STREAMS))
+        return text
+
+    parent = reported(10, "Widget press", state="pipeline", reason="work is open")
+    await store.report_issues(RECONCILER, [REPO], [parent, reported(11, "Cool the press", 10)])
+    options = ("cool it", "leave it")
+
+    # Neither a run on the parent itself nor an item its issue can go on without.
+    await work_on(store, 10)
+    await written(store, SESSION, choice(11, *options, holds=False))
+    assert await line() == "Widget press repo#10 ready repo#11"
+
+    # A deferred one is a date until then, urgent or not.
+    ahead = datetime.now(UTC) + timedelta(days=1, hours=1)
+    await written(store, SESSION, choice(11, *options, not_before=ahead, urgent=True))
+    until = f"until {ahead:%Y-%m-%d %H:%M} UTC (in 1 d)"
+    assert await line() == f"Widget press repo#10 Date The press runs hot repo#11 {until}"
+
+    # One on the parent counts, by its subject or its ticket.
+    await written(store, SESSION, merge_for(202, 10))
+    assert await line() == "Widget press repo#10 Approval Touches the widget press just now"
+    plain = await written(store, SESSION, step(10))
+    assert await line() == "Widget press repo#10 By hand Restock the widgets of 10 just now"
+
+    # One that waits on another item says so.
+    await written(store, SESSION, choice(11, *options, after=(plain.id,)))
+    hot = "Decision [waiting] The press runs hot"
+    assert await line() == f"Widget press repo#10 {hot} repo#11 just now"
+
+    # One whose fields don't fit its kind is named by what it is about.
+    await written(store, SESSION, replace(choice(11, *options), fields={"options": list(options)}))
+    unread = f"Decision issue {REPO}#11"
+    assert await line() == f"Widget press repo#10 {unread} repo#11 just now"
+
+
 @pytest.mark.parametrize("path", [PAGE, DECIDE])
 async def test_a_decision_s_recommended_option_is_marked(
     settings: ServerSettings, store: Store, path: str
@@ -1303,8 +1552,8 @@ async def test_everything_else_is_reached_through_links_from_you(
     assert "The press is on fire" in factory
     assert "<strong>tokyo</strong>" in group_of(factory, "Seats")
     assert shown(factory) == [queued.id]
-    # The numbers are not on the two screens.
-    for screen in (PAGE, DECIDE):
+    # The numbers are not on the three screens.
+    for screen in (PAGE, STREAMS, DECIDE):
         for heading in ("Usage windows", "Throughput and cost"):
             assert heading not in found[screen].text
 
@@ -1568,6 +1817,9 @@ async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: S
         NewSnapshotIssue(REPO, 10, f"Press {HOSTILE}", now, "queue", f"for {HOSTILE}"),
         # So the issue above is the stream of the decision on this one.
         NewSnapshotIssue(REPO, 103, "Cool it", now, "queue", "ready", (), 10),
+        # And this one is a stream's, and the last one no stream's.
+        NewSnapshotIssue(REPO, 104, f"Oil {HOSTILE}", now, "queue", "ready", (), 10),
+        NewSnapshotIssue(REPO, 105, "Wait", now, "parked", f"till {HOSTILE}"),
     ]
     await store.report_issues(RECONCILER, [REPO], issues)
     await store.set_pause(OPERATOR, f"Stop {HOSTILE}")
@@ -1582,6 +1834,9 @@ async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: S
     assert f"take {ESCAPED}" in entry_of(decide, options)
     assert f"Pick {ESCAPED}" in entry_of(decide, question)
     assert f"<h2>Press {ESCAPED} " in decide
+    streams = await page_of(settings, store, STREAMS)
+    for text in ("Press", "Oil", "Pick", "till"):
+        assert f"{text} {ESCAPED}" in streams
     issues_page = await page_of(settings, store, ISSUES)
     assert f"Press {ESCAPED}" in issues_page
     assert f"for {ESCAPED}" in issues_page
@@ -1615,6 +1870,9 @@ async def test_an_empty_store_shows_pages_that_say_so(
     assert "Nothing waits on the operator." in page
     assert "<h1>No open decision</h1>" in await page_of(settings, store, DECIDE)
     assert "No issue snapshot yet" in await page_of(settings, store, ISSUES)
+    page = await page_of(settings, store, STREAMS)
+    assert "<h1>No open stream</h1>" in page
+    assert "No issue snapshot yet" in page
 
     page = await page_of(settings, store, FACTORY)
     assert "No item is ready for a run." in page
