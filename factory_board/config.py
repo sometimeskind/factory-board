@@ -84,6 +84,41 @@ LOBBY_URL_VAR = "FACTORY_BOARD_LOBBY_URL"
 # A link a browser follows, with its query and fragment: a `matrix.to` link has both.
 _HTTPS_LINK = re.compile(r"https://[^\s/?#]+([/?#]\S*)?")
 
+OPERATIONS_ALIAS_VAR = "FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS"
+OPERATIONS_MAKER_VAR = "FACTORY_BOARD_MATRIX_OPERATIONS_MAKER"
+# A room alias: `#<name>:<server name>`, as for a user ID.
+_MATRIX_ALIAS = re.compile(r"#[^\s:]+:[A-Za-z0-9.:\[\]-]+")
+
+
+@dataclass(frozen=True)
+class OperationsRoom:
+    """The one room the board posts incidents to (homelab#4822), which it never makes: the
+    room's alias, and the Matrix ID of the bot that must have made it. A room another account
+    made under the alias is not it."""
+
+    alias: str
+    maker: str
+
+    def __post_init__(self) -> None:
+        if not _MATRIX_ALIAS.fullmatch(self.alias):
+            raise ConfigError(f"{OPERATIONS_ALIAS_VAR} is not a Matrix room alias")
+        if not _MATRIX_USER_ID.fullmatch(self.maker):
+            raise ConfigError(f"{OPERATIONS_MAKER_VAR} is not a Matrix user ID")
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> OperationsRoom | None:
+        """Both settings, or None when neither is set. One alone is refused."""
+        alias = env.get(OPERATIONS_ALIAS_VAR, "").strip()
+        maker = env.get(OPERATIONS_MAKER_VAR, "").strip()
+        if not alias and not maker:
+            return None
+        if not alias or not maker:
+            missing = OPERATIONS_MAKER_VAR if alias else OPERATIONS_ALIAS_VAR
+            raise ConfigError(
+                f"{missing} is not set: the Operations room's alias and maker are both set or none"
+            )
+        return cls(alias, maker)
+
 
 @dataclass(frozen=True)
 class MatrixSettings:
@@ -98,6 +133,9 @@ class MatrixSettings:
     url: str
     user_id: str
     token_file: Path
+    # Where incidents are posted. None while its two settings are unset: each alert group then
+    # has a room of its own.
+    operations: OperationsRoom | None = None
 
     def __post_init__(self) -> None:
         if not _HTTP_URL.fullmatch(self.url):
@@ -125,10 +163,14 @@ class MatrixSettings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> MatrixSettings | None:
-        """All three settings, or None when none is set. A partial set is refused."""
+        """All three settings, with the Operations room's when those are set too, or None when
+        none is set. A partial set is refused."""
         values = {name: env.get(name, "").strip() for name in MATRIX_VARS}
         missing = [name for name, value in values.items() if not value]
+        operations = OperationsRoom.from_env(env)
         if len(missing) == len(MATRIX_VARS):
+            if operations is not None:
+                raise ConfigError(f"{OPERATIONS_ALIAS_VAR} is set without the Matrix settings")
             return None
         if missing:
             raise ConfigError(
@@ -138,6 +180,7 @@ class MatrixSettings:
             url=values[MATRIX_URL_VAR].rstrip("/"),
             user_id=values[MATRIX_USER_ID_VAR],
             token_file=Path(values[MATRIX_TOKEN_FILE_VAR]),
+            operations=operations,
         )
 
 

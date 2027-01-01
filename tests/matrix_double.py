@@ -9,6 +9,18 @@ from dataclasses import dataclass, field
 from factory_board.matrix import MatrixError
 
 DOWN = MatrixError("Synapse could not be reached", "unreachable")
+BOT = "@factory:example.test"
+
+
+@dataclass(frozen=True)
+class Sent:
+    """A message as it was sent: its event's ID, and how it was sent."""
+
+    id: str
+    text: str
+    notice: bool = False
+    thread: str | None = None
+    event: dict[str, str] | None = None
 
 
 @dataclass
@@ -17,6 +29,11 @@ class Room:
     key: str
     space: str | None = None
     messages: list[str] = field(default_factory=list[str])
+    # The same messages, with how each was sent.
+    sent: list[Sent] = field(default_factory=list[Sent])
+    # Who made it, and whether the bot is in it.
+    maker: str = BOT
+    joined: bool = True
     children: set[str] = field(default_factory=set[str])
     # The operator's membership, and how many invites they got.
     operator: str = "invite"
@@ -26,6 +43,8 @@ class Room:
 class FakeMatrix:
     def __init__(self) -> None:
         self.rooms: dict[str, Room] = {}
+        # The room each alias names.
+        self.aliases: dict[str, str] = {}
         # Every call, by name.
         self.calls: list[str] = []
         # Raised by a call of this name, instead of doing it ("*": by every call).
@@ -46,7 +65,7 @@ class FakeMatrix:
             raise self.lose.pop(name)
 
     def _in(self, room: str) -> Room:
-        if room not in self.rooms:
+        if room not in self.rooms or not self.rooms[room].joined:
             raise MatrixError("the bot is not in the room", "M_FORBIDDEN", 403)
         return self.rooms[room]
 
@@ -60,7 +79,7 @@ class FakeMatrix:
 
     async def whoami(self) -> str:
         self._call("whoami")
-        return "@factory:example.test"
+        return BOT
 
     async def create_room(self, name: str, key: str, space: str | None = None) -> str:
         self._call("create_room")
@@ -80,7 +99,7 @@ class FakeMatrix:
 
     async def joined_rooms(self) -> list[str]:
         self._call("joined_rooms")
-        return list(self.rooms)
+        return [room for room, there in self.rooms.items() if there.joined]
 
     async def key_of(self, room: str) -> str | None:
         self._call("key_of")
@@ -100,11 +119,30 @@ class FakeMatrix:
         self._done("add_to_space")
         return "$child"
 
-    async def send(self, room: str, txn_id: str, text: str) -> str:
+    async def room_of(self, alias: str) -> str | None:
+        self._call("room_of")
+        return self.aliases.get(alias)
+
+    async def maker_of(self, room: str) -> str | None:
+        self._call("maker_of")
+        return self._in(room).maker
+
+    async def send(
+        self,
+        room: str,
+        txn_id: str,
+        text: str,
+        *,
+        notice: bool = False,
+        thread: str | None = None,
+        event: dict[str, str] | None = None,
+    ) -> str:
         self._call("send")
         there = self._in(room)
         if (room, txn_id) not in self._sent:
+            sent = f"$message{len(self._sent)}"
             there.messages.append(text)
-            self._sent[room, txn_id] = f"$message{len(self._sent)}"
+            there.sent.append(Sent(sent, text, notice, thread, event))
+            self._sent[room, txn_id] = sent
         self._done("send")
         return self._sent[room, txn_id]

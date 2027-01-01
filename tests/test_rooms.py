@@ -222,8 +222,8 @@ async def test_a_try_cut_off_leaves_its_post_to_the_next_one(
     hanging = asyncio.Event()
 
     class Stuck(FakeMatrix):
-        async def send(self, room: str, txn_id: str, text: str) -> str:
-            sent = await super().send(room, txn_id, text)
+        async def send(self, room: str, txn_id: str, text: str, **how: Any) -> str:
+            sent = await super().send(room, txn_id, text, **how)
             if not hanging.is_set():
                 hanging.set()
                 await asyncio.Future[None]()
@@ -338,9 +338,9 @@ async def test_a_post_has_its_room_made_again_once(owner: psycopg.Connection, st
     queue(owner, "one")
 
     class Vanishing(FakeMatrix):
-        async def send(self, room: str, txn_id: str, text: str) -> str:
+        async def send(self, room: str, txn_id: str, text: str, **how: Any) -> str:
             self.rooms.pop(room, None)
-            return await super().send(room, txn_id, text)
+            return await super().send(room, txn_id, text, **how)
 
     matrix = Vanishing()
     for _ in range(4):
