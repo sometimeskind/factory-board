@@ -49,7 +49,7 @@ async def run_of(stage: str, board: Board, store: Store, conn: psycopg.Connectio
     if stage == "plan":
         return (await planning(board))[0]
     if stage == "incident":
-        return as_run((await held_page(store, conn)).id, INCIDENT_RUN, stage)
+        return as_run(INCIDENT_RUN, (await held_page(store, conn)).id, stage)
     item = {"deploy-check": DEPLOY_CHECK, "review": REVIEW, "work": WORK}[stage]
     return (await running(board, item, f"20260101-{stage}-01"))[0]
 

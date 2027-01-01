@@ -4,8 +4,9 @@ tests/results/ holds the factory's committed copies, which its `factory/results/
 wrote from factory-board 57a5214 (sometimeskind/factory#33). The models they were built from
 have changed since, and what changed is added to the copies here: an incident close's
 `data_at_risk` (homelab#4664), a decision's `recommended` and `recommended_reason`
-(homelab#4742), and the `manual` item a run may write (homelab#4866). So the board's own must match them field for field: the factory then
-checks a run's result against the running board instead of a copy.
+(homelab#4742), and the `manual` item a run may write (homelab#4866). So the board's own must
+match them field for field: the factory then checks a run's result against the running board
+instead of a copy.
 """
 
 from __future__ import annotations
