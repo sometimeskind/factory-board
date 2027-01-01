@@ -1804,9 +1804,10 @@ and no device.
   event in its initial state when a Space is given. `create_space(name, key)` makes a Space the
   same way.
 - `add_to_space(space, room)`: the `m.space.child` state event on the Space.
-- `send(room, txn_id, text, notice, thread)`: a plain message, a `PUT` under the caller's
+- `send(room, txn_id, text, notice, thread, event)`: a plain message, a `PUT` under the caller's
   transaction ID, so a retried send stays one message. It is an `m.text`, or an `m.notice` with
-  `notice`, and goes in the thread under the event `thread` when one is given.
+  `notice`, goes in the thread under the event `thread` when one is given, and carries `event` as
+  its content's `id.prins.event`.
 - `room_of(alias)` and `maker_of(room)`: the room an alias names, if any, and the account that
   made a room.
 - `joined_rooms()`, `key_of(room)` and `ensure_invited(room)`: which rooms the bot is in, the
@@ -1882,6 +1883,12 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
   | `incident-postmortem` | The postmortem's issue | The main timeline | `m.text` |
   | `incident-update` | A repeat, a folded firing, the resolve, a claim that was released or ran out, the report | The page's thread | `m.notice` |
 
+- **Each message says what it tells**, for the daemon that reads the room: its content has
+  `id.prins.event`, `{"kind": …, "item": …}`, with the kind above and the ID of the page's item
+  (the incident's, for a firing folded into it, its report and its postmortem). This is the
+  contract of homelab#4820 (decision `8ztaucx9`). Its `cause` is a pause's, and no incident post
+  has one. A post queued before the migration is an `incident-update` with no `item`. A message to
+  a group's own room has no such field.
 - **The page's thread** hangs on the message the page became, which the outbox keeps once it is
   sent. A group that pages again after its item closed has a new page, and so a new thread. A folded
   firing goes in its incident's thread, and a resolve in the thread of the page the group's last

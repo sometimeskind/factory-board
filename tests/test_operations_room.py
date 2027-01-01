@@ -115,6 +115,10 @@ async def test_each_post_of_an_incident_goes_to_its_place(
         ("Postmortem", False, None),
         ("Resolved:", True, start),
     ]
+    # Each says what it tells, and which incident it is about.
+    assert [one.event for one in messages] == [
+        {"kind": kind, "item": item.id} for _, kind in kinds(conn)
+    ]
     # The rooms per group stay without one.
     assert conn.execute("SELECT room_id FROM matrix_rooms").fetchall() == [(None,), (None,)]
 
@@ -164,6 +168,9 @@ async def test_a_folded_firing_and_its_resolve_land_in_the_incident_s_thread(
         ("Fired", True, incident),
         ("Resolved:", True, incident),
     ]
+    # The incident's item, not the folded page's.
+    update = {"kind": "incident-update", "item": held.id}
+    assert [one.event for one in messages if one.notice] == [update, update]
 
 
 async def test_a_folded_group_s_resolve_stays_with_the_page_its_firing_was_told_under(
@@ -230,8 +237,20 @@ async def test_without_the_setting_every_post_is_plain_text_in_the_group_s_room(
         ("Alertmanager", False, None),
         ("Resolved:", False, None),
     ]
+    assert [one.event for one in group.sent] == [None, None, None]
     assert matrix.rooms[ROOM].sent == []
     assert "room_of" not in matrix.calls
+
+
+async def test_a_post_from_before_the_migration_is_an_update_that_names_no_item(
+    store: Store, conn: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    assert await notify(store) == "written"
+    # As 0058 leaves the rows it finds.
+    conn.execute("UPDATE matrix_outbox SET page_item = NULL, event_kind = DEFAULT")
+    await sender.send_due()
+    assert how(sent(matrix)) == [("Page:", True, None)]
+    assert [one.event for one in sent(matrix)] == [{"kind": "incident-update"}]
 
 
 # ---- a room that is not right yet ----

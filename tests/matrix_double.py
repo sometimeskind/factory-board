@@ -20,6 +20,7 @@ class Sent:
     text: str
     notice: bool = False
     thread: str | None = None
+    event: dict[str, str] | None = None
 
 
 @dataclass
@@ -134,13 +135,14 @@ class FakeMatrix:
         *,
         notice: bool = False,
         thread: str | None = None,
+        event: dict[str, str] | None = None,
     ) -> str:
         self._call("send")
         there = self._in(room)
         if (room, txn_id) not in self._sent:
-            event = f"$message{len(self._sent)}"
+            sent = f"$message{len(self._sent)}"
             there.messages.append(text)
-            there.sent.append(Sent(event, text, notice, thread))
-            self._sent[room, txn_id] = event
+            there.sent.append(Sent(sent, text, notice, thread, event))
+            self._sent[room, txn_id] = sent
         self._done("send")
         return self._sent[room, txn_id]

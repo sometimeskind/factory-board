@@ -25,7 +25,9 @@ to that one room instead, and no room is made, invited to or looked for by its k
   it is in the room and that the configured bot made it. Until all three hold, the posts wait under
   the retries above, with a reason that says which one does not.
 - **A page, a run's close and a postmortem's link** go to the main timeline. Every other post is a
-  notice in its page's thread, or in the main timeline when that page was never sent there.
+  notice in its page's thread, or in the main timeline when that page was never sent there. Each
+  carries what it tells in a field of its own (`EVENT_FIELD` in matrix.py), for the daemon that
+  reads the room.
 
 Nothing here reads a message.
 """
@@ -127,12 +129,19 @@ class RoomSender:
     async def _deliver_to(self, operations: OperationsRoom, post: RoomPost) -> tuple[str, str]:
         """Sends a post to the Operations room. Answers the message's event and the room's ID."""
         room = await self._operations_room(operations)
-        kind, page = await self._store.post_place(CALLER, post, room)
-        if kind == UPDATE:
-            sent = self._matrix.send(room, post.txn_id, post.body, notice=True, thread=page)
-        else:
-            sent = self._matrix.send(room, post.txn_id, post.body)
-        return await sent, room
+        kind, item, page = await self._store.post_place(CALLER, post, room)
+        # No `cause`: that is a pause's.
+        event = {"kind": kind} if item is None else {"kind": kind, "item": item}
+        update = kind == UPDATE
+        sent = await self._matrix.send(
+            room,
+            post.txn_id,
+            post.body,
+            notice=update,
+            thread=page if update else None,
+            event=event,
+        )
+        return sent, room
 
     async def _operations_room(self, operations: OperationsRoom) -> str:
         """The room's ID, looked up for each post: the alias may come to name another room. A

@@ -29,6 +29,11 @@ HTTP_TIMEOUT_SECONDS = 10.0
 # transaction ID, so this is how a room is found again whose creation got no answer.
 KEY_FIELD = "io.github.sometimeskind.factory_board.key"
 
+# In a message to the Operations room: what it tells, for the daemon that reads the room
+# (homelab#4820, its contract): an object with its `kind`, and an `item` and a `cause` where
+# they apply.
+EVENT_FIELD = "id.prins.event"
+
 _ERRCODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
 
@@ -107,10 +112,12 @@ class Matrix(Protocol):
         *,
         notice: bool = False,
         thread: str | None = None,
+        event: dict[str, str] | None = None,
     ) -> str:
         """Sends `text` to `room` as a plain message: an `m.text`, or an `m.notice`, which
-        pushes nothing, and in the thread under the event `thread` when one is given. The
-        caller's transaction ID makes a retry the same message. Answers the event's ID."""
+        pushes nothing, and in the thread under the event `thread` when one is given. `event`
+        goes along as the content's `EVENT_FIELD`. The caller's transaction ID makes a retry
+        the same message. Answers the event's ID."""
         ...
 
 
@@ -275,10 +282,13 @@ class MatrixClient:
         *,
         notice: bool = False,
         thread: str | None = None,
+        event: dict[str, str] | None = None,
     ) -> str:
         if not txn_id:
             raise ValueError("a send needs a transaction ID")
         content: dict[str, Any] = {"msgtype": "m.notice" if notice else "m.text", "body": text}
+        if event is not None:
+            content[EVENT_FIELD] = event
         if thread is not None:
             # `thread` is the thread's root. A client without threads shows a reply to it.
             content["m.relates_to"] = {

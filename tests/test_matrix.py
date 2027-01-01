@@ -257,6 +257,17 @@ async def test_send_a_notice_in_a_thread(matrix: MatrixClient, synapse: Synapse)
     }
 
 
+async def test_send_an_event_s_field(matrix: MatrixClient, synapse: Synapse) -> None:
+    synapse.body = {"event_id": "$message"}
+    event = {"kind": "incident-start", "item": "aaaaaaaa"}
+    await matrix.send(ROOM, "txn-1", "The page fired.", event=event)
+    assert body(synapse.only()) == {
+        "msgtype": "m.text",
+        "body": "The page fired.",
+        "id.prins.event": {"kind": "incident-start", "item": "aaaaaaaa"},
+    }
+
+
 async def test_the_room_an_alias_names(matrix: MatrixClient, synapse: Synapse) -> None:
     synapse.body = {"room_id": ROOM, "servers": ["example.test"]}
     assert await matrix.room_of("#operations:example.test") == ROOM

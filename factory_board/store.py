@@ -1953,14 +1953,15 @@ class Store:
 
     async def post_place(
         self, caller: Caller, post: RoomPost, room_id: str
-    ) -> tuple[str, str | None]:
-        """What a taken post tells the Operations room (its event's kind), and the event its
-        page became in the room `room_id`, or None when that page was never sent there
-        (migrations/0058_operations_room.sql)."""
+    ) -> tuple[str, str | None, str | None]:
+        """What a taken post tells the Operations room (its event's kind); the item of the page
+        it belongs to, or None on a post from before migrations/0058_operations_room.sql; and
+        the event that page became in the room `room_id`, or None when it was never sent
+        there."""
         async with self._as(caller) as conn:
             cur = await conn.execute(
                 """
-                SELECT o.event_kind, (
+                SELECT o.event_kind, o.page_item, (
                     SELECT page.event_id FROM matrix_outbox AS page
                     WHERE page.page_item = o.page_item
                       AND page.kind = 'page'
@@ -1976,7 +1977,7 @@ class Store:
             )
             row = await cur.fetchone()
         assert row is not None
-        return row[0], row[1]
+        return row[0], row[1], row[2]
 
     async def post_sent(
         self,
