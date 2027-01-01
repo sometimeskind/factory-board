@@ -43,7 +43,7 @@ renders each one's command and picks its machine, except where the writer picks:
 | `terraform-apply` | module (`talos`, `backblaze`, `desec`, `cloudflare`, `tailscale`, `hetzner`, `uptimerobot`, `silhouette`), the PR, `expected_plan` | `just plan-<module>`, then `just apply-<module>`; for `silhouette`, `just infra/silhouette/tf plan`, then `just infra/silhouette/tf apply`, both from the root of a `sometimeskind/factory` checkout | `workstation` |
 | `kubectl` | one of four actions: `rollout restart`, `create job` from a CronJob, `delete`, `annotate` (an Argo CD refresh), each with its namespace and names, checked against Kubernetes' name patterns | a bare `kubectl …` | `phone-vm`, or `workstation` with `break_glass` and its reason |
 | `music-tool` | a tool and its arguments | the tool call | `browser` |
-| `decision` | 2 to 10 distinct options; optionally the one its writer recommends, `recommended` and `recommended_reason` | none | none |
+| `decision` | 2 to 10 distinct options; optionally the one its writer recommends, `recommended` and `recommended_reason`, and the facts that options ask for, `fact_labels` | none | none |
 | `session` | a prompt, shown as free text | the prompt | `pilot` |
 | `manual` | a machine, and exactly one of `command`, in free text, and `steps`, where the steps are written: `repo`, `path` and `heading` | the command; with `steps` none, and a link to the file | the writer's: `browser`, `phone-vm`, `workstation`, `pilot`, or `other` with a `place` |
 
@@ -69,24 +69,35 @@ one sentence. They go together: one without the other is refused, and so is a nu
 option's. It is advice only. Nothing is preselected, and the operator answers as before. A
 decision without them has neither field.
 
-**What an answer holds** (homelab#4865). `answer` takes an `option` with an optional `note`, or a
-`text` alone when no option fits, and closes the decision as `answered` with one of these as its
-`result`:
+**An option may ask for a fact** (homelab#4899): something only the operator knows, such as a
+room's ID or what they saw, without which the option can't be acted on. `fact_labels` lists those
+options, each as `{"option": <its number, from 1>, "label": <what the fact is>}`. A label is one
+line of 1 to 100 characters. An option has one label at most, and a number that is no option's is
+refused. `get_item`, `list_items` and the page show each label with its option. A decision in
+which no option asks for a fact does not have the field.
+
+**What an answer holds** (homelab#4865). `answer` takes an `option`, with the `fact` it asks for
+and an optional `note`, or a `text` alone when no option fits, and closes the decision as
+`answered` with one of these as its `result`:
 
 | Given | `result` |
 |---|---|
 | `option` | `{"option": <its number, from 1>, "answer": <the option's text>}` |
-| `option` and `note` | the same, and `"note": <the note>` |
+| `option` and `fact` | the same, and `"fact": <the fact>` |
+| `option` and `note` | the same as without the note, and `"note": <the note>` |
 | `text` | `{"answer": <the text>}` |
 
+- An option with a label is refused without a `fact`, and the message names the label. A fact with
+  an option that asks for none, with a text or without an option is refused too. Each time the
+  item stays open. A `text` needs no fact, whatever the options ask for.
 - A note says something with the option, a condition for one, and changes nothing about which
   option was picked: whatever the number or the option's text decides (the decision after
   [two failed runs](#claims), an urgent incident's back-off, a close as not planned) is decided
   the same.
-- `note` and `text` are each 1 to 4000 characters. A note without an option, a note with a text,
-  an option with a text, and none of them are refused, and the item stays open.
-- The confirmation shows the note after the option, and every tool that shows the closed item has
-  it in the `result`: `get_item`, and an assess or plan run's `my_issue_items`.
+- `fact`, `note` and `text` are each 1 to 4000 characters. A note without an option, a note with a
+  text, an option with a text, and none of them are refused, and the item stays open.
+- The confirmation shows the fact and the note after the option, and every tool that shows the
+  closed item has them in the `result`: `get_item`, and an assess or plan run's `my_issue_items`.
 
 ## Layout
 
@@ -100,7 +111,7 @@ decision without them has neither field.
 | `factory_board/web.py`, `factory_board/templates/` | The overview's pages, their stylesheet and the browser sign-in ([The overview page](#the-overview-page)) |
 | `factory_board/overview.py` | What the pages show, read from the store ([What each page shows](#what-each-page-shows)) |
 | `factory_board/matrix.py` | A Matrix client that acts as the bot `@factory` ([Matrix](#matrix)) |
-| `factory_board/rooms.py` | The sender of the Matrix outbox: incidents and the factory's stops ([Matrix](#matrix)) |
+| `factory_board/rooms.py` | The sender of the Matrix outbox: incidents, decisions and the factory's stops ([Matrix](#matrix)) |
 | `migrations/` | Numbered SQL migrations, shipped in the image ([rules](migrations/README.md)) |
 | `dev/roles.sql` | The five roles, for a throwaway database. Not a migration and not in the image |
 | `docs/mockups/` | Mock-ups of the page, with invented data. Not in the image ([The next version of the page](#the-next-version-of-the-page)) |
@@ -403,9 +414,9 @@ own database and nothing else: not Prometheus, not GitHub.
 | Page and part | Shows | From | Its age |
 |---|---|---|---|
 | You, the line on top | Whether the factory is running or paused, and each run that is going: its stage and its issue or PR (the stage alone for a run on neither). Why it is paused is on the factory's page | `pause_state`, `running_claims` | The time of the request |
-| You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, or where its steps are written with a link to the file, and a decision's options, the recommended one marked with its reason | `list_open` | The same |
+| You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, or where its steps are written with a link to the file, and a decision's options, each with the label of the fact it asks for, the recommended one marked with its reason | `list_open` | The same |
 | Streams | A line for each open issue with an open sub-issue, and what holds it up ([below](#what-holds-a-stream-up)); a tap opens it (a `<details>`, no script) to its open sub-issues, each with its title, number and what holds it. The number on top counts the lines that the operator holds. Other, the last line, has the open issues of no parent | `issue_snapshot`; `list_open`, `running_claims` and `list_claimable` for what holds them | When each repo's snapshot was received; for the items, claims and queue, the time of the request |
-| Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, the recommended one marked with its reason | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
+| Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, each with the label of the fact it asks for, the recommended one marked with its reason | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
 | Factory, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The time of the request |
 | Issues | Every open issue in the reconciler's snapshot, oldest first, with its state and the state's reason, and a parent's open sub-issues under it | `issue_snapshot` ([The issue snapshot](#the-issue-snapshot)) | When each repo's snapshot was received |
 | Factory, the pause and the seats | The pause with its reason, and an incident's with its incidents and the merges they blame. Each run that is going: its seat, stage, item, issue or PR, its minutes against the cap (marked once the claim ran out), and its turns, tool calls by tool name and last activity | `pause_state`, `running_claims`; the progress from `tick_status`, by the run's ID ([What the tick reports](#what-the-tick-reports)) | The time of the request; for the progress, the time of the tick's last pass (`at`) |
@@ -423,8 +434,8 @@ own database and nothing else: not Prometheus, not GitHub.
 - **Read-only.** The pages have no form and ask for no change. A claim that ran out is
   counted by the dispatcher's `list_claimable`, not by a page.
 - **Escaping.** Jinja2 escapes every value. Text an agent wrote (a summary, a command, a
-  step's heading, an option, a recommendation's reason, an issue's title) is shown as it is
-  written, with no Markdown.
+  step's heading, an option, a fact's label, a recommendation's reason, an issue's title) is
+  shown as it is written, with no Markdown.
 - **A decision's way to its working room** (homelab#4763). With `FACTORY_BOARD_LOBBY_URL` set, a
   decision that has a ticket shows, on You and on Decide, a "discuss" link to the lobby and the
   line to send there, `new <repo> <issue>`, as text to copy. The line makes the issue's working
@@ -1868,7 +1879,7 @@ wake assess.
 | `FACTORY_BOARD_MATRIX_URL` | Synapse's base URL, `http` or `https` ([Matrix](#matrix)) |
 | `FACTORY_BOARD_MATRIX_USER_ID` | The bot's Matrix ID, `@factory:<server>` |
 | `FACTORY_BOARD_MATRIX_TOKEN_FILE` | A file that holds the bot's application-service token, read for each request. While it is missing, empty or unreadable the board runs, logs an error at start-up and keeps the posts for later. The three Matrix settings are all set or none: a partial set, or a malformed URL or user ID, is refused at start-up. Unset, the board has no Matrix client |
-| `FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS`, `FACTORY_BOARD_MATRIX_OPERATIONS_MAKER` | The Operations room, which every incident and every stop of the factory is then posted to: its alias (`#<name>:<server>`) and the Matrix ID of the bot that must have made it ([Matrix](#matrix)). Both are set or neither, and only with the three above; anything else, or a malformed one, is refused at start-up. Unset, each alert group has a room of its own |
+| `FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS`, `FACTORY_BOARD_MATRIX_OPERATIONS_MAKER` | The Operations room, which every incident, every decision and every stop of the factory is then posted to: its alias (`#<name>:<server>`) and the Matrix ID of the bot that must have made it ([Matrix](#matrix)). Both are set or neither, and only with the three above; anything else, or a malformed one, is refused at start-up. Unset, each alert group has a room of its own |
 
 `python -m factory_board migrate` applies the pending migrations and exits. A command asks
 only for the URL it needs, and fails by name when that one is missing.
@@ -1963,6 +1974,8 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
   | `incident-close` | A claim that ended with the close of the page's item | The main timeline | `m.text` |
   | `incident-postmortem` | The postmortem's issue | The main timeline | `m.text` |
   | `incident-update` | A repeat, a folded firing, the resolve, a claim that was released or ran out, the report | The page's thread | `m.notice` |
+  | `decision` | A decision the operator can act on, or the count of those open at the start | The main timeline | `m.text` |
+  | `decision-closed` | The close of a decision that was posted | The decision's thread | `m.notice` |
   | `pause` | A pause, with its reason | The main timeline | `m.text` |
   | `resume` | The lift of a pause | The main timeline | `m.text` |
   | `gate` | A usage gate, or a start limit that has held for 15 minutes | The main timeline | `m.text` |
@@ -1970,11 +1983,11 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
 
 - **Each message says what it tells**, for the daemon that reads the room: its content has
   `id.prins.event`, `{"kind": …, "item": …, "cause": …}`, with the kind above and the ID of the
-  page's item (the incident's, for a firing folded into it, its report and its postmortem). This is
-  the contract of homelab#4820 (decision `8ztaucx9`). Only a `pause` has a `cause`: `tripwire` (the
-  reconciler's), `incident` or `operator`. An incident's pause names its incident as the `item`; the
-  other posts about a stop have none. A post queued before the migration is an `incident-update` with no `item`. A message to
-  a group's own room has no such field.
+  decision or of the page's item (the incident's, for a firing folded into it, its report, its
+  postmortem and its pause). The count of decisions and the other posts about a stop have no
+  `item`. Only a `pause` has a `cause`: `tripwire` (the reconciler's), `incident` or `operator`.
+  This is the contract of homelab#4820 (decision `8ztaucx9`). A post queued before 0058 is an
+  `incident-update` with no `item`. A message to a group's own room has no such field.
 - **The page's thread** hangs on the message the page became, which the outbox keeps once it is
   sent. A group that pages again after its item closed has a new page, and so a new thread. A folded
   firing goes in its incident's thread, and a resolve in the thread of the page the group's last
@@ -1983,10 +1996,33 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
   notices.
 - **The settings are read when a post is sent**, not when it is queued: posts that wait when they
   are set go to the Operations room, and ones that wait when they are unset to their group's. A
-  post about a stop has no other room: it waits for the settings, and is given up after a day.
+  post about a decision or a stop has no other room: it waits for the settings, and is given up
+  after a day.
+
+**Decisions in the Operations room** (homelab#4901, chunk 3 of homelab#4820;
+`migrations/0060_operations_decisions.sql`). While the Operations room's settings are there, each
+pass of the sender, every five seconds, first queues what the room is owed about the decisions.
+Without them no decision is posted. The room takes no answer yet: a decision is answered with the
+`answer` tool.
+
+- **A decision is posted once it can be acted on**: it is open, a person holds it, it is not
+  deferred to a time ahead, and nothing it waits on is open. The post has its ID, the issue, PR or
+  key it is about, its summary and its options by number, with the recommended one marked and the
+  reason. It is posted once, and again only when the post was given up and the decision is still
+  open. One that is deferred after its post is not posted again when it is due.
+- **The decisions open at the start get no post of their own.** The first pass with the settings
+  counts the ones that can be acted on, and one post gives their number (none when there are none).
+  A count that was given up, because the room came days after the settings, is taken again.
+- **When a posted decision closes, its thread says so**, whichever way it closed: the option with
+  its note or the operator's own text for an answer, the cause for one the board or its writer
+  took back, and the resolution alone for a reject or a reply, whose text stays on the board. A
+  decision that was never posted closes without a word.
+- **They share one place in the outbox**, the key `room:operations`, so they go out in order and a
+  page never waits for one. When they can't be queued the log has an error, and the pass goes on
+  with the posts there are.
 
 **The factory's stops in the Operations room** (homelab#4902, chunk 4 of homelab#4820;
-`migrations/0060_operations_stops.sql`). Triggers queue them, each in the transaction of what it
+`migrations/0061_operations_stops.sql`). Triggers queue them, each in the transaction of what it
 tells, and only while the Operations room's settings are there: the store then sets
 `board.operations` to `on`.
 
@@ -2003,9 +2039,9 @@ tells, and only while the Operations room's settings are there: the store then s
 - **A stretch ends when a run starts**, which is a claim of any stage: a pass that reports another
   gate or none does not end it, since a busy seat can hide the gate. The thread of its post then
   says which run it was. A stretch whose post was given up counts as not posted.
-- **They share one place in the outbox**, the key `room:operations`, so they go out in order and a
-  page never waits for one. One that can't be queued is a warning in the database's log, and never
-  costs the pause, the report or the claim it tells of.
+- **They go under the decisions' key**, `room:operations`, in order with them. One that can't be
+  queued is a warning in the database's log, and never costs the pause, the report or the claim it
+  tells of.
 - A post holds the board's own text, IDs and names, and a pause's reason.
 
 **What is posted** (`migrations/0037_incident_room_posts.sql`, `migrations/0052_incident_report.sql`

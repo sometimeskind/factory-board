@@ -10,23 +10,13 @@
 
 -- ---- The outbox takes them ----
 
--- These posts go to no alert group's room. They share one key, so they go out in order, and a
--- page never waits behind one of them.
-ALTER TABLE matrix_rooms
-    DROP CONSTRAINT matrix_rooms_key_format,
-    ADD CONSTRAINT matrix_rooms_key_format CHECK (
-        key IN ('space:incidents', 'room:operations') OR key ~ '^alert:[0-9a-f]{16}$'
-    );
-
+-- They go under the key `room:operations`, as the decisions' posts do (0060).
 ALTER TABLE matrix_outbox
-    DROP CONSTRAINT matrix_outbox_about_format,
-    ADD CONSTRAINT matrix_outbox_about_format CHECK (
-        about ~ '^(alert:[0-9a-f]{16}|room:operations)$'
-    ),
     DROP CONSTRAINT matrix_outbox_kind_allowed,
     ADD CONSTRAINT matrix_outbox_kind_allowed CHECK (
         kind IN (
             'page', 'repeat', 'folded', 'resolved', 'run', 'report', 'postmortem',
+            'decision', 'decision-count', 'decision-closed',
             'pause', 'resume', 'usage-gate', 'start-limit', 'gate-open'
         )
     ),
@@ -34,6 +24,7 @@ ALTER TABLE matrix_outbox
     ADD CONSTRAINT matrix_outbox_event_kind_allowed CHECK (
         event_kind IN (
             'incident-start', 'incident-update', 'incident-close', 'incident-postmortem',
+            'decision', 'decision-closed',
             'pause', 'resume', 'gate', 'gate-open'
         )
     ),
@@ -43,7 +34,7 @@ ALTER TABLE matrix_outbox
             CHECK (cause IN ('tripwire', 'incident', 'operator')),
     ADD CONSTRAINT matrix_outbox_cause_on_a_pause
         CHECK ((cause IS NOT NULL) = (event_kind = 'pause')),
-    -- The post whose thread this one belongs in, when that is no page.
+    -- The post whose thread this one belongs in, when that is no page and no decision.
     ADD COLUMN head bigint
         CONSTRAINT matrix_outbox_head_fkey REFERENCES matrix_outbox (id);
 
@@ -51,78 +42,6 @@ CREATE INDEX matrix_outbox_gates ON matrix_outbox (id) WHERE kind IN ('usage-gat
 
 -- For the sender, as 0058's columns are.
 GRANT SELECT (cause, head) ON matrix_outbox TO board_process;
-
--- ---- Taking a post ----
-
--- As in 0036, and a post for the Operations room is taken only by a sender that has one
--- (`operations`). Without it the sender would make a room for the key. Such a post is still given
--- up a day after it was queued. A server from before this migration names no `operations`.
-DROP FUNCTION matrix_take(integer);
-CREATE FUNCTION matrix_take(lease_seconds integer, operations boolean DEFAULT false)
-    RETURNS TABLE (
-        post bigint, attempt integer, room_key text, room_name text, room_id text,
-        txn_id text, body text, remade text[]
-    )
-    LANGUAGE plpgsql
-    SECURITY DEFINER
-    SET search_path = pg_catalog, pg_temp
-AS $$
-DECLARE
-    moment timestamptz;
-    taken bigint;
-BEGIN
-    PERFORM public.matrix_sender_only();
-    IF lease_seconds IS NULL OR lease_seconds NOT BETWEEN 1 AND 3600 THEN
-        RAISE EXCEPTION 'a lease is 1 to 3600 seconds' USING ERRCODE = 'check_violation';
-    END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('matrix_take', 0));
-    -- After the lock: now() is when the transaction began.
-    moment := clock_timestamp();
-    IF EXISTS (
-        SELECT FROM public.matrix_outbox AS o
-        WHERE o.sent_at IS NULL AND o.gave_up_at IS NULL AND o.leased_until > moment
-    ) THEN
-        RETURN;
-    END IF;
-    UPDATE public.matrix_outbox AS o
-        SET gave_up_at = moment,
-            leased_until = NULL,
-            last_error = COALESCE(o.last_error, 'expired')
-        WHERE o.sent_at IS NULL
-          AND o.gave_up_at IS NULL
-          AND o.created_at <= moment - interval '24 hours';
-    SELECT o.id INTO taken
-        FROM public.matrix_outbox AS o
-        WHERE o.sent_at IS NULL
-          AND o.gave_up_at IS NULL
-          AND o.next_attempt_at <= moment
-          AND (matrix_take.operations OR o.room_key <> 'room:operations')
-          AND NOT EXISTS (
-              SELECT FROM public.matrix_outbox AS before
-              WHERE before.room_key = o.room_key
-                AND before.id < o.id
-                AND before.sent_at IS NULL
-                AND before.gave_up_at IS NULL
-          )
-        ORDER BY o.next_attempt_at, o.id
-        LIMIT 1
-        FOR UPDATE SKIP LOCKED;
-    IF taken IS NULL THEN
-        RETURN;
-    END IF;
-    RETURN QUERY
-        UPDATE public.matrix_outbox AS o
-            SET attempts = o.attempts + 1,
-                leased_until = moment + make_interval(secs => lease_seconds)
-            FROM public.matrix_rooms AS r
-            WHERE o.id = taken AND r.key = o.room_key
-            RETURNING o.id, o.attempts, o.room_key, r.name, r.room_id, o.txn_id, o.body,
-                      o.remade;
-END
-$$;
-
-REVOKE ALL ON FUNCTION matrix_take(integer, boolean) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION matrix_take(integer, boolean) TO board_process;
 
 -- ---- Queueing ----
 
@@ -134,8 +53,8 @@ AS $$
     SELECT COALESCE(current_setting('board.operations', true) = 'on', false)
 $$;
 
--- One post for the Operations room that is about no page. The lock is matrix_queue's (0058), so
--- the posts commit in the order of their IDs.
+-- One post for the Operations room about a stop. The lock is matrix_queue's (0058), so the posts
+-- commit in the order of their IDs.
 CREATE FUNCTION matrix_queue_stop(
     kind text, event_kind text, body text, item text DEFAULT NULL, cause text DEFAULT NULL,
     head bigint DEFAULT NULL

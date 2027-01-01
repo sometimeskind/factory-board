@@ -28,7 +28,10 @@ to that one room instead, and no room is made, invited to or looked for by its k
   notice in its page's thread, or in the main timeline when that page was never sent there. Each
   carries what it tells in a field of its own (`EVENT_FIELD` in matrix.py), for the daemon that
   reads the room.
-- **The factory's stops are posted too** (homelab#4902, migrations/0060_operations_stops.sql): a
+- **Decisions are posted too** (homelab#4901, migrations/0060_operations_decisions.sql). Each pass
+  first has the database queue what the room is owed: a post for each decision the operator can
+  act on, and a notice in its thread once it closed. An error there costs the other posts nothing.
+- **The factory's stops are posted too** (homelab#4902, migrations/0061_operations_stops.sql): a
   pause and its resume, and a gate, each in the main timeline, and a notice in the gate's thread
   once a run starts.
 
@@ -61,9 +64,9 @@ LEASE_SECONDS = 120
 INVITE_SECONDS = 20.0
 MAX_WAIT_SECONDS = 1800.0
 
-# The kinds of event that go in a thread, as a notice: a page's (migrations/0058) and a gate's
-# (migrations/0060).
-IN_THREAD = frozenset({"incident-update", "gate-open"})
+# The kinds of event that go in a thread, as a notice: a page's (migrations/0058), a decision's
+# (migrations/0060) and a gate's (migrations/0061).
+IN_THREAD = frozenset({"incident-update", "decision-closed", "gate-open"})
 # Why a post waits for the Operations room, as the metric's `reason`: its alias names no room,
 # the board is not in that room, or another account than the configured bot made it.
 NO_ROOM = "operations-room-missing"
@@ -94,6 +97,8 @@ class RoomSender:
         """One pass: every post that is due, until none is or Synapse is out. Answers how many
         seconds Synapse asked to be left alone, 0 for none."""
         operations = self._operations is not None
+        if operations:
+            await self._queue_decisions()
         while (
             post := await self._store.take_post(CALLER, LEASE_SECONDS, operations=operations)
         ) is not None:
@@ -132,6 +137,17 @@ class RoomSender:
                     post.attempt,
                 )
         return 0.0
+
+    async def _queue_decisions(self) -> None:
+        """Queue what the room is owed about the decisions. Whatever goes wrong is logged, and
+        the pass goes on: a page never waits on a decision. The next pass tries again."""
+        try:
+            queued = await self._store.queue_decisions(CALLER)
+        except Exception:
+            log.exception("the posts about the decisions could not be queued")
+        else:
+            if queued:
+                log.info("[MATRIX] verb=queued-decisions posts=%s", queued)
 
     async def _deliver_to(self, operations: OperationsRoom, post: RoomPost) -> tuple[str, str]:
         """Sends a post to the Operations room. Answers the message's event and the room's ID."""

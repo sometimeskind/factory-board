@@ -148,8 +148,9 @@ someone has to do. Items for the operator carry a command or a question, written
 sessions and by the nightly check.
 
 The tier belongs to the token. The operator lists items and uses the verbs: done (the
-command was run), answer (a decision: an option, with a note if they add something to it, or
-a text when no option fits), reply (free text), defer (hide until a date), reject
+command was run), answer (a decision: an option, with a note if they add something to it and
+with the fact it asks for if it asks for one, or a text when no option fits), reply (free
+text), defer (hide until a date), reject
 ("not doing this", with a reason), bump (make it urgent, and due now when deferred), wake
 (make an item deferred ahead due now, and leave it as urgent as it was) and run (the tool
 gateway runs a kubectl item's command on the cluster, once). A session creates items for the
@@ -981,32 +982,59 @@ def build_server(
             Text | None,
             Field(description="what the operator adds to the chosen option, e.g. a condition"),
         ] = None,
+        fact: Annotated[
+            Text | None,
+            Field(
+                description=(
+                    "the fact the chosen option asks for, in the operator's own words: needed "
+                    "when the item's fact_labels name the option, and refused otherwise"
+                )
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         """Answer a decision: one of its options by number, with a note when the operator adds
         something to it, or the operator's own text when no option fits. A note goes with an
-        option only. Refused on a waiting item, until the items it waits on are closed."""
+        option only. An option that the item's `fact_labels` name asks for a fact, which goes
+        in `fact`: ask the operator for it, and never make it up. Refused on a waiting item,
+        until the items it waits on are closed."""
 
         async def run(identity: Identity) -> dict[str, Any]:
-            if note is not None and option is None:
-                raise ToolError("a note goes with an option: give the option too, or a text alone")
+            for name, given in (("note", note), ("fact", fact)):
+                if given is not None and option is None:
+                    raise ToolError(
+                        f"a {name} goes with an option: give the option too, or a text alone"
+                    )
             if (option is None) == (text is None):
                 raise ToolError("give an option or a text, and not both")
             item = await operators_own(identity, item_id, "answer")
             shown = _rendered(item)
             if shown is None or not isinstance(shown[0], Decision):
                 raise ToolError(f"item {item_id} is a {item.kind}, not a decision")
-            options = shown[0].options
+            decision = shown[0]
             if option is not None:
-                if option > len(options):
-                    raise ToolError(f"item {item_id} has {len(options)} options")
-                result: dict[str, Any] = {"option": option, "answer": options[option - 1]}
-                if note is not None:
-                    # A key of its own: the number and the option's text stay as they are for
-                    # what reads them (the board's triggers, a close as not planned).
-                    result["note"] = note
+                if option > len(decision.options):
+                    raise ToolError(f"item {item_id} has {len(decision.options)} options")
+                label = decision.fact_label(option)
+                if label is not None and fact is None:
+                    raise ToolError(f"option {option} asks for a fact, give it in fact: {label}")
+                if label is None and fact is not None:
+                    raise ToolError(
+                        f"option {option} asks for no fact: leave it out, or give a note"
+                    )
+                # The fact and the note have keys of their own: the number and the option's text
+                # stay as they are for what reads them (the board's triggers, a close as not
+                # planned).
+                added = {
+                    name: given
+                    for name, given in (("fact", fact), ("note", note))
+                    if given is not None
+                }
+                chosen = decision.options[option - 1]
+                result: dict[str, Any] = {"option": option, "answer": chosen} | added
+                said = chosen + "".join(f" ({name}: {given})" for name, given in added.items())
             else:
                 result = {"answer": text}
-            said = result["answer"] if note is None else f"{result['answer']} (note: {note})"
+                said = text
             closed = await store.close_item(identity.caller, item_id, Resolution.ANSWERED, result)
             record("answer", closed, identity)
             # A decision written after two failed runs closes its item with it, unless
@@ -1141,6 +1169,12 @@ def build_server(
 
         A decision may name the option you recommend: `recommended`, its number from 1, and
         `recommended_reason`, why, in one sentence. Give both or neither.
+
+        An option of a decision that can't be acted on without something only the operator
+        knows says so in `fact_labels`: a list of `option`, its number from 1, and `label`, what
+        the fact is ("room ID", "what you saw"), in one line of at most 100 characters. One
+        label an option at most. The operator can't pick that option without giving the fact.
+        Leave it out when no option needs one.
 
         `after` names items this one waits on, for a step that makes sense only once another
         is done: until they are closed the operator can't mark it done or answer it. If one

@@ -1,4 +1,4 @@
-"""The factory's stops in the Operations room (homelab#4902, migrations/0060_operations_stops.sql):
+"""The factory's stops in the Operations room (homelab#4902, migrations/0061_operations_stops.sql):
 a pause and its resume, the usage gates, a start limit that holds for long, and the run that ends
 either, over a real store and a Matrix double.
 

@@ -833,7 +833,7 @@ class RoomPost:
     room_id: str | None
     txn_id: str
     body: str
-    # What it tells of, such as `page`, `run` or `pause` (the outbox's CHECK lists them).
+    # What it tells of, such as `page`, `decision` or `pause` (the outbox's CHECK lists them).
     kind: str
     # The keys whose room was made again for this post.
     remade: tuple[str, ...] = ()
@@ -1125,7 +1125,7 @@ class Store:
         # (migrations/0037_incident_room_posts.sql), here or by the database.
         self._matrix = matrix
         # Whether the Operations room is configured too: only then does the database queue a post
-        # about a pause or a gate (migrations/0060_operations_stops.sql).
+        # about a pause or a gate (migrations/0061_operations_stops.sql).
         self._operations = operations
         # The operator's identity, `human:<name>`: who holds the item the database writes about
         # an incident's pause (migrations/0051_incident_pause_lift.sql) and the report of a
@@ -1948,6 +1948,15 @@ class Store:
         except psycopg.Error:
             log.exception("the %s post for %s could not be queued", kind, key)
 
+    async def queue_decisions(self, caller: Caller) -> int:
+        """Queue the posts the Operations room is owed about the decisions: one for each that can
+        be acted on and has none, and one for each posted one that closed. Answers how many. The
+        Matrix sender only, and only with that room (migrations/0060_operations_decisions.sql)."""
+        async with self._as(caller) as conn:
+            row = await (await conn.execute("SELECT matrix_queue_decisions()")).fetchone()
+        assert row is not None
+        return row[0]
+
     async def take_post(
         self, caller: Caller, lease_seconds: int, *, operations: bool = False
     ) -> RoomPost | None:
@@ -1968,10 +1977,10 @@ class Store:
         self, caller: Caller, post: RoomPost, room_id: str
     ) -> tuple[dict[str, str], str | None]:
         """What a taken post tells the Operations room, as its event: the `kind`, with the `item`
-        it is about and a pause's `cause` where it has them (no item on a post from before
-        migrations/0058_operations_room.sql). And the event that the head of its thread, its
-        page or a gate's post, became in the room `room_id`, or None when it was never sent
-        there."""
+        and a pause's `cause` where it has them (no item on a post about no one item and on one
+        from before migrations/0058_operations_room.sql). And the event that the head of its
+        thread, its page's, decision's or gate's own post, became in the room `room_id`, or None
+        when it was never sent there."""
         async with self._as(caller) as conn:
             cur = await conn.execute(
                 """
@@ -1981,7 +1990,7 @@ class Store:
                 ), (
                     SELECT page.event_id FROM matrix_outbox AS page
                     WHERE page.page_item = o.page_item
-                      AND page.kind = 'page'
+                      AND page.kind IN ('page', 'decision')
                       AND page.id < o.id
                       AND page.event_room = %(room)s
                     ORDER BY page.id

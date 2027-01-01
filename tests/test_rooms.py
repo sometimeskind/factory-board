@@ -507,6 +507,8 @@ async def test_only_the_sender_works_the_outbox(store: Store, caller: Caller) ->
     with pytest.raises(NotPermitted):
         await store.take_post(caller, LEASE_SECONDS)
     with pytest.raises(NotPermitted):
+        await store.queue_decisions(caller)
+    with pytest.raises(NotPermitted):
         await store.room_made(caller, "space:incidents", "!mine")
 
 

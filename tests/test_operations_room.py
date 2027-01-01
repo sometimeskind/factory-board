@@ -1,15 +1,30 @@
-"""Incidents in the one Operations room (homelab#4822, migrations/0058_operations_room.sql): a
-page and what ends it in the main timeline, everything between in the page's thread, and no room
-made, over a real store, the hook's own app and a Matrix double.
+"""The one Operations room, over a real store, the hook's own app and a Matrix double.
 
-Every alert, run, repo, room and text here is invented.
+Incidents (homelab#4822, migrations/0058_operations_room.sql): a page and what ends it in the main
+timeline, everything between in the page's thread, and no room made. Decisions (homelab#4901,
+migrations/0060_operations_decisions.sql): each in the main timeline once it can be acted on, and
+its close in its thread.
+
+Every alert, run, repo, room, decision and text here is invented.
 """
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
 import psycopg
 import pytest
-from helpers import DISPATCHER, OPERATOR
+from helpers import (
+    DISPATCHER,
+    NIGHTLY,
+    OPERATOR,
+    RECONCILER,
+    REPO,
+    SESSION,
+    issue,
+    manual,
+)
 from matrix_double import FakeMatrix, Room, Sent
 from prometheus_client import REGISTRY
 from test_hook import INCIDENT_CLOSE, INCIDENT_RUN, KEY, as_run, call_as, claim, notify
@@ -21,7 +36,7 @@ from factory_board import metrics
 from factory_board.config import OperationsRoom
 from factory_board.matrix import MatrixError
 from factory_board.rooms import RoomSender
-from factory_board.store import Caller, Pool, Resolution, Store, Tier
+from factory_board.store import Caller, NewItem, Pool, Resolution, Store, Tier
 
 ALIAS = "#operations:example.test"
 PILOT = "@pilot:example.test"
@@ -310,3 +325,327 @@ async def test_a_refused_send_makes_no_room(
     await sender.send_due()
     assert sent(matrix) == []
     assert conn.execute("SELECT last_error FROM matrix_outbox").fetchall() == [("M_FORBIDDEN",)]
+
+
+# ---- decisions ----
+
+AHEAD = datetime.now(UTC) + timedelta(days=30)
+SUMMARY = "The press runs hot."
+OPTIONS = ["cool it", "leave it"]
+
+
+async def ask(
+    store: Store,
+    number: int = 101,
+    *,
+    by: Caller = SESSION,
+    held_by: str = OPERATOR.identity,
+    after: tuple[str, ...] = (),
+    not_before: datetime | None = None,
+    key: str | None = None,
+    **fields: Any,
+) -> str:
+    """Write a decision about a made-up issue, or under `key` about none. Its ID."""
+    created = await store.create_item(
+        by,
+        NewItem(
+            assignee="operator",
+            kind="decision",
+            subject=issue(number) if key is None else None,
+            key=key,
+            fields={"kind": "decision", "summary": SUMMARY, "options": OPTIONS} | fields,
+            claimed_by=held_by,
+            after=after,
+            not_before=not_before,
+        ),
+    )
+    assert not created.existing
+    return created.item.id
+
+
+def asked(item: str, number: int = 101) -> str:
+    """What the room is told of a decision `ask` wrote."""
+    return f"Decision {item} about issue {REPO}#{number}\n{SUMMARY}\n1. cool it\n2. leave it"
+
+
+def count_of(said: str) -> str:
+    return f"Decisions are posted here from now on. {said}"
+
+
+def told(matrix: FakeMatrix) -> list[str]:
+    return [one.text for one in sent(matrix)]
+
+
+async def test_a_decision_is_posted_once_with_its_options_and_the_recommended_one(
+    store: Store, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    await sender.send_due()
+    # Nothing was open when the posts began, so there is no count to give.
+    assert sent(matrix) == []
+    item = await ask(store, recommended=2, recommended_reason="It cools by itself.")
+    await sender.send_due()
+    await sender.send_due()
+    # A new process, which knows only what the database holds.
+    await RoomSender(store, matrix, OperationsRoom(ALIAS, PILOT)).send_due()
+    (message,) = sent(matrix)
+    assert message.text == asked(item) + " (recommended: It cools by itself.)"
+    assert (message.notice, message.thread) == (False, None)
+    assert message.event == {"kind": "decision", "item": item}
+
+
+async def test_a_decision_with_no_recommendation_and_no_issue_is_posted_plain(
+    store: Store, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    await sender.send_due()
+    first = await ask(store)
+    second = await ask(store, key="finding:widget-press-hot")
+    await sender.send_due()
+    about = asked(second).replace(f"issue {REPO}#101", "finding:widget-press-hot")
+    assert told(matrix) == [asked(first), about]
+
+
+async def test_the_longest_decision_fits_a_post(
+    store: Store, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    await sender.send_due()
+    options = [f"{number}{'x' * 499}" for number in range(10)]
+    await ask(
+        store, summary="s" * 500, options=options, recommended=10, recommended_reason="r" * 500
+    )
+    await sender.send_due()
+    (text,) = told(matrix)
+    assert all(option in text for option in options)
+    assert text.endswith(f"(recommended: {'r' * 500})")
+
+
+async def test_a_waiting_decision_is_posted_once_it_can_be_acted_on(
+    store: Store, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    await sender.send_due()
+    step = (await store.create_item(SESSION, manual(102))).item.id
+    item = await ask(store, after=(step,))
+    await sender.send_due()
+    assert sent(matrix) == []
+    await store.close_item(OPERATOR, step, Resolution.DONE)
+    await sender.send_due()
+    await sender.send_due()
+    assert told(matrix) == [asked(item)]
+
+
+async def test_a_deferred_decision_is_posted_once_it_is_due(
+    store: Store, conn: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    await sender.send_due()
+    item = await ask(store, not_before=AHEAD)
+    await sender.send_due()
+    assert sent(matrix) == []
+    conn.execute("UPDATE items SET not_before = now() WHERE id = %s", (item,))
+    await sender.send_due()
+    assert told(matrix) == [asked(item)]
+    # Put off after it was posted: it is not posted again.
+    await store.set_not_before(OPERATOR, item, AHEAD)
+    await sender.send_due()
+    conn.execute("UPDATE items SET not_before = now() WHERE id = %s", (item,))
+    await sender.send_due()
+    assert told(matrix) == [asked(item)]
+
+
+async def test_what_the_operator_can_t_answer_is_not_posted(
+    store: Store, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    await sender.send_due()
+    # `answer` is refused on an item a process holds.
+    await ask(store, by=NIGHTLY, held_by=NIGHTLY.identity, key="finding:widget-press-hot")
+    await store.create_item(SESSION, manual())
+    await sender.send_due()
+    assert sent(matrix) == []
+
+
+async def test_the_decisions_already_open_give_one_count_and_no_post(
+    store: Store, conn: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    first, second = await ask(store, 101), await ask(store, 102)
+    deferred = await ask(store, 103, not_before=AHEAD)
+    gone = await ask(store, 104)
+    await store.close_item(OPERATOR, gone, Resolution.REJECTED, {"reason": "no"})
+    await sender.send_due()
+    await sender.send_due()
+    (count,) = sent(matrix)
+    assert count.text == count_of("2 were open already and have no posts of their own.")
+    assert (count.notice, count.thread, count.event) == (False, None, {"kind": "decision"})
+
+    # One written later, and the one that comes due later, are posted.
+    later = await ask(store, 105)
+    await sender.send_due()
+    conn.execute("UPDATE items SET not_before = now() WHERE id = %s", (deferred,))
+    # What was never posted closes without a word.
+    for item in (first, second):
+        await store.close_item(OPERATOR, item, Resolution.ANSWERED, {"answer": "sell the press"})
+    await sender.send_due()
+    assert told(matrix)[1:] == [asked(later, 105), asked(deferred, 103)]
+
+
+async def test_a_count_the_room_never_got_is_taken_again(
+    store: Store, conn: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    """The setting may be there days before the room is."""
+    matrix.aliases.clear()
+    await ask(store, 101)
+    await sender.send_due()
+    await ask(store, 102)
+    await sender.send_due()
+    conn.execute("UPDATE matrix_outbox SET created_at = now() - interval '25 hours'")
+    await sender.send_due()
+    matrix.aliases[ALIAS] = ROOM
+    await sender.send_due()
+    assert told(matrix) == [count_of("2 were open already and have no posts of their own.")]
+
+
+async def test_a_count_taken_again_with_nothing_open_takes_no_later_decision_in(
+    store: Store, conn: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    matrix.aliases.clear()
+    gone = await ask(store, 101)
+    await sender.send_due()
+    await store.close_item(OPERATOR, gone, Resolution.ANSWERED, {"answer": "sell the press"})
+    conn.execute("UPDATE matrix_outbox SET created_at = now() - interval '25 hours'")
+    await sender.send_due()
+    matrix.aliases[ALIAS] = ROOM
+    await sender.send_due()
+    assert sent(matrix) == []
+    later = await ask(store, 102)
+    await sender.send_due()
+    assert told(matrix) == [asked(later, 102)]
+
+
+async def test_one_decision_already_open_is_counted_as_one(
+    store: Store, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    await ask(store)
+    await sender.send_due()
+    assert told(matrix) == [count_of("1 was open already and has no post of its own.")]
+
+
+async def test_a_decision_whose_post_was_given_up_is_posted_while_it_is_open(
+    store: Store, conn: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    await sender.send_due()
+    matrix.refuse["*"] = MatrixError("Synapse could not be reached", "unreachable")
+    kept, closed = await ask(store, 101), await ask(store, 102)
+    await sender.send_due()
+    await store.close_item(OPERATOR, closed, Resolution.ANSWERED, {"answer": "sell the press"})
+    conn.execute("UPDATE matrix_outbox SET created_at = now() - interval '25 hours'")
+    del matrix.refuse["*"]
+    # This pass gives the two up, and the next one queues the open one again.
+    await sender.send_due()
+    await sender.send_due()
+    assert told(matrix) == [asked(kept)]
+
+
+@pytest.mark.parametrize(
+    ("route", "said"),
+    [
+        ("option", "answered: 2. leave it"),
+        ("note", "answered: 2. leave it (note: until Friday)"),
+        ("text", "answered: sell the press"),
+        ("reject", "closed as rejected"),
+        ("reply", "closed as replied"),
+        ("supersede", "withdrawn: closed"),
+    ],
+)
+async def test_a_posted_decision_s_close_is_told_in_its_thread(
+    store: Store, sender: RoomSender, matrix: FakeMatrix, route: str, said: str
+) -> None:
+    await sender.send_due()
+    other = await ask(store, 102)
+    # A key whose decision the reconciler takes back once the issue closed.
+    item = await ask(store, by=RECONCILER, key="orphaned-limit:repo:101")
+    await sender.send_due()
+    answers: dict[str, dict[str, Any]] = {
+        "option": {"option": 2, "answer": "leave it"},
+        "note": {"option": 2, "answer": "leave it", "note": "until Friday"},
+        "text": {"answer": "sell the press"},
+    }
+    if route in answers:
+        await store.close_item(OPERATOR, item, Resolution.ANSWERED, answers[route])
+    elif route == "reject":
+        await store.close_item(OPERATOR, item, Resolution.REJECTED, {"reason": "a private line"})
+    elif route == "reply":
+        await store.reply_and_close(OPERATOR, item, "a private line")
+    else:
+        await store.supersede_decision(RECONCILER, item, "closed")
+    await sender.send_due()
+    await sender.send_due()
+    first, second, close = sent(matrix)
+    assert [first.event, second.event] == [
+        {"kind": "decision", "item": other},
+        {"kind": "decision", "item": item},
+    ]
+    assert close.text == f"Decision {item} was {said}"
+    assert (close.notice, close.thread) == (True, second.id)
+    assert close.event == {"kind": "decision-closed", "item": item}
+
+
+async def test_a_decision_that_closes_before_its_post_goes_out_is_closed_after_it(
+    store: Store, conn: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    await sender.send_due()
+    matrix.refuse["*"] = MatrixError("Synapse could not be reached", "unreachable")
+    item = await ask(store)
+    await sender.send_due()
+    await store.close_item(OPERATOR, item, Resolution.ANSWERED, {"option": 1, "answer": "cool it"})
+    del matrix.refuse["*"]
+    make_due(conn)
+    await sender.send_due()
+    await sender.send_due()
+    first, close = sent(matrix)
+    assert (first.text, close.text) == (asked(item), f"Decision {item} was answered: 1. cool it")
+    assert close.thread == first.id
+
+
+async def test_without_the_setting_no_decision_is_posted(
+    store: Store, conn: psycopg.Connection, matrix: FakeMatrix
+) -> None:
+    await ask(store)
+    await RoomSender(store, matrix).send_due()
+    assert matrix.calls == []
+    assert kinds(conn) == []
+
+
+async def test_a_decision_s_post_waits_when_the_setting_goes_and_no_room_is_made_for_it(
+    store: Store, conn: psycopg.Connection, sender: RoomSender, matrix: FakeMatrix
+) -> None:
+    await sender.send_due()
+    matrix.refuse["*"] = MatrixError("Synapse could not be reached", "unreachable")
+    await ask(store)
+    await sender.send_due()
+    del matrix.refuse["*"]
+    make_due(conn)
+    matrix.calls.clear()
+    await RoomSender(store, matrix).send_due()
+    assert matrix.calls == []
+    assert sent(matrix) == []
+
+
+async def test_an_error_about_the_decisions_costs_a_page_nothing(
+    store: Store,
+    conn: psycopg.Connection,
+    sender: RoomSender,
+    matrix: FakeMatrix,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    conn.execute("ALTER TABLE matrix_decisions_start RENAME TO away")
+    assert await notify(store) == "written"
+    await sender.send_due()
+    assert how(sent(matrix)) == [("Page:", False, None)]
+    assert "the posts about the decisions could not be queued" in caplog.text
+
+
+def test_no_tier_reads_or_writes_where_the_decisions_began(
+    migrated: None, conn: psycopg.Connection
+) -> None:
+    # No ACL at all: nobody but the owner was ever granted anything.
+    assert conn.execute(
+        "SELECT relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner), relacl::text "
+        "FROM pg_class WHERE relname = 'matrix_decisions_start'"
+    ).fetchall() == [(True, True, "board_owner", None)]
