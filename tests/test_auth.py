@@ -148,7 +148,7 @@ async def served(
     settings = replace(settings, **overrides)
     key_value = MemoryStore()
     auth, static = build_auth(settings, key_value)
-    resolve = identity_resolver(settings.operator_group, static)
+    resolve = identity_resolver(settings.operator_group, static, settings.test_operator)
     mcp = FastMCP("test", auth=auth)
 
     @mcp.tool

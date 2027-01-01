@@ -73,7 +73,7 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
             auth, static = build_auth(settings, postgres_store(proxy_pool), store.run_for_token)
             mcp = build_server(
                 store,
-                identity_resolver(settings.operator_group, static),
+                identity_resolver(settings.operator_group, static, settings.test_operator),
                 settings.operator,
                 auth=auth,
                 gateway=settings.gateway_token_sha256 is not None,

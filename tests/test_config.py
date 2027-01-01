@@ -285,6 +285,7 @@ def test_an_unusable_server_setting_is_refused(extra: dict[str, str], message: s
         "FACTORY_BOARD_DISPATCHER_TOKEN_SHA256",
         "FACTORY_BOARD_GATEWAY_TOKEN_SHA256",
         "FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256",
+        "FACTORY_BOARD_TEST_OPERATOR_TOKEN_SHA256",
     ],
 )
 def test_the_hash_of_an_empty_token_is_refused(name: str) -> None:

@@ -1,6 +1,6 @@
 """Who is calling, and at which tier.
 
-Seven ways in, and the tier belongs to the token:
+Eight ways in, and the tier belongs to the token:
 
 - **The operator** signs in through FastMCP's OIDCProxy in front of Pocket ID (claude.ai).
   A user in the operator group is `human:<username>` at the operator tier.
@@ -20,6 +20,11 @@ Seven ways in, and the tier belongs to the token:
   and the database says whose it is while the claim runs: the token is dead once the item
   closes or the claim is released or runs out. Any coding harness can hold one: it is a
   plain bearer token.
+
+- **The test operator's token** is `human:<operator>` at the operator tier, for a second
+  board on which a script plays the operator (homelab#3107). It has no sign-in behind it,
+  so a board takes one only when its operator's name begins with `test-` and refuses to
+  start otherwise (factory_board/config.py). The real board's operator has no such name.
 
 Alertmanager's token is no way in here: it is `process:alertmanager` on the hook's own
 port only (factory_board/hook.py), and the MCP does not know it.
@@ -58,6 +63,7 @@ NIGHTLY = "nightly"
 RECONCILER = "reconciler"
 DISPATCHER = "dispatcher"
 GATEWAY = "gateway"
+TEST_OPERATOR = "test-operator"
 # The client name of a run's token: no configured token's, since a run's is minted.
 RUN = "run"
 # The refused-token counter's label for an empty bearer token: no token has this name.
@@ -93,7 +99,7 @@ class Identity:
 
 
 class StaticTokens(TokenVerifier):
-    """The session, nightly, reconciler, dispatcher and gateway tokens, and with
+    """The session, nightly, reconciler, dispatcher, gateway and test operator's tokens, and with
     `run_for_token` the runs' tokens, on the private route only."""
 
     def __init__(
@@ -128,8 +134,8 @@ class StaticTokens(TokenVerifier):
         return request.headers.getlist(self._route_header) == ["private"]
 
     def accepts(self, token: str) -> str | None:
-        """The token's name (`session`, `nightly`, `reconciler`, `dispatcher` or
-        `gateway`), or None when it is not accepted."""
+        """The token's name (`session`, `nightly`, `reconciler`, `dispatcher`, `gateway` or
+        `test-operator`), or None when it is not accepted."""
         name = self._named(token)
         if name is None:
             return None
@@ -227,6 +233,7 @@ def build_auth(
             (RECONCILER, settings.reconciler_token_sha256),
             (DISPATCHER, settings.dispatcher_token_sha256),
             (GATEWAY, settings.gateway_token_sha256),
+            (TEST_OPERATOR, settings.test_operator_token_sha256),
         )
         if sha256 is not None
     }
@@ -250,10 +257,13 @@ def _session_identity() -> Identity:
 
 
 def identity_resolver(
-    operator_group: str, static: StaticTokens | None
+    operator_group: str, static: StaticTokens | None, test_operator: str | None = None
 ) -> Callable[[], Awaitable[Identity]]:
     """The per-call identity check every tool runs before it touches the store. A run's
-    token is looked up again here, so a call made after its claim ended is refused."""
+    token is looked up again here, so a call made after its claim ended is refused.
+
+    `test_operator` is the username the test operator's token stands for, None on a board
+    that has no such token (ServerSettings.test_operator)."""
 
     async def resolve() -> Identity:
         token = get_access_token()
@@ -271,6 +281,12 @@ def identity_resolver(
                 return Identity(Caller(Tier.PROCESS, DISPATCHER_IDENTITY), operator_typed=False)
             if name == GATEWAY:
                 return Identity(Caller(Tier.PROCESS, GATEWAY_IDENTITY), operator_typed=False)
+            if name == TEST_OPERATOR:
+                if test_operator is None:
+                    raise ToolError("this board has no test operator")
+                return Identity(
+                    Caller(Tier.OPERATOR, f"human:{test_operator}"), operator_typed=True
+                )
             run = await static.run_of(token.token)
             if run is not None:
                 return Identity(Caller(Tier.AGENT, f"run:{run.run}"), operator_typed=False, run=run)
