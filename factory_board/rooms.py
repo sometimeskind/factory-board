@@ -31,6 +31,9 @@ to that one room instead, and no room is made, invited to or looked for by its k
 - **Decisions are posted too** (homelab#4901, migrations/0060_operations_decisions.sql). Each pass
   first has the database queue what the room is owed: a post for each decision the operator can
   act on, and a notice in its thread once it closed. An error there costs the other posts nothing.
+- **The factory's stops are posted too** (homelab#4902, migrations/0061_operations_stops.sql): a
+  pause and its resume, and a gate, each in the main timeline, and a notice in the gate's thread
+  once a run starts.
 
 Nothing here reads a message.
 """
@@ -61,9 +64,9 @@ LEASE_SECONDS = 120
 INVITE_SECONDS = 20.0
 MAX_WAIT_SECONDS = 1800.0
 
-# The kinds of event that go in a thread, as a notice: a page's (migrations/0058) and a
-# decision's (migrations/0060).
-IN_THREAD = frozenset({"incident-update", "decision-closed"})
+# The kinds of event that go in a thread, as a notice: a page's (migrations/0058), a decision's
+# (migrations/0060) and a gate's (migrations/0061).
+IN_THREAD = frozenset({"incident-update", "decision-closed", "gate-open"})
 # Why a post waits for the Operations room, as the metric's `reason`: its alias names no room,
 # the board is not in that room, or another account than the configured bot made it.
 NO_ROOM = "operations-room-missing"
@@ -149,10 +152,8 @@ class RoomSender:
     async def _deliver_to(self, operations: OperationsRoom, post: RoomPost) -> tuple[str, str]:
         """Sends a post to the Operations room. Answers the message's event and the room's ID."""
         room = await self._operations_room(operations)
-        kind, item, head = await self._store.post_place(CALLER, post, room)
-        # No `cause`: that is a pause's.
-        event = {"kind": kind} if item is None else {"kind": kind, "item": item}
-        threaded = kind in IN_THREAD
+        event, head = await self._store.post_place(CALLER, post, room)
+        threaded = event["kind"] in IN_THREAD
         sent = await self._matrix.send(
             room,
             post.txn_id,
