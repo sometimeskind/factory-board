@@ -21,6 +21,15 @@
 </ol>
 {% endmacro %}
 
+{# The way from a decision to its issue's working room: the lobby, and the line to send there.
+   Only with the lobby's link set, and only for a decision that has a ticket. #}
+{% macro discuss(item) %}
+{% if lobby_url and item.kind == "decision" and item.issue %}
+<p><a href="{{ lobby_url }}">discuss</a>: send this line in the lobby</p>
+<pre>new {{ item.issue[0] }} {{ item.issue[1] }}</pre>
+{% endif %}
+{% endmacro %}
+
 {# When each repo's issues were last reported. #}
 {% macro snapshot_ages(repos) %}
 <ul class="dim">

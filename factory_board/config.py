@@ -80,6 +80,10 @@ _TOKEN = re.compile(r"[!-~]+")
 _MATRIX_USER_ID = re.compile(r"@(?P<localpart>[a-z0-9._=/+-]+):(?P<server>[A-Za-z0-9.:\[\]-]+)")
 _HTTP_URL = re.compile(r"https?://[^\s/?#]+(/[^\s?#]*)?")
 
+LOBBY_URL_VAR = "FACTORY_BOARD_LOBBY_URL"
+# A link a browser follows, with its query and fragment: a `matrix.to` link has both.
+_HTTPS_LINK = re.compile(r"https://[^\s/?#]+([/?#]\S*)?")
+
 
 @dataclass(frozen=True)
 class MatrixSettings:
@@ -174,6 +178,10 @@ class ServerSettings:
     # The HMAC key of the overview page's cookies (factory_board/web.py). Unset, the page is
     # off: every page path is 404.
     session_key: str | None = None
+    # The link to the lobby, the Matrix room where a line makes an issue's working room
+    # (homelab#4763). The overview page shows it with a decision that has a ticket. Unset, the
+    # page has no such link.
+    lobby_url: str | None = None
     # "" binds every address of both families (uvicorn makes "::" IPv6-only).
     host: str = ""
     port: int = 8000
@@ -224,6 +232,8 @@ class ServerSettings:
             raise ConfigError(
                 f"FACTORY_BOARD_SESSION_KEY must be at least {MIN_SESSION_KEY_LENGTH} characters"
             )
+        if self.lobby_url is not None and not _HTTPS_LINK.fullmatch(self.lobby_url):
+            raise ConfigError(f"{LOBBY_URL_VAR} is not an https URL")
         if not _HEADER_NAME.fullmatch(self.route_header):
             raise ConfigError("FACTORY_BOARD_ROUTE_HEADER is not a header name")
         if not self.allowed_redirects:
@@ -276,6 +286,7 @@ class ServerSettings:
             gateway_token_sha256=optional("FACTORY_BOARD_GATEWAY_TOKEN_SHA256"),
             alertmanager_token_sha256=optional("FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256"),
             session_key=optional("FACTORY_BOARD_SESSION_KEY"),
+            lobby_url=optional(LOBBY_URL_VAR),
             alert_stage=optional("FACTORY_BOARD_ALERT_STAGE") or StageKind.ASSESS.value,
             matrix=MatrixSettings.from_env(env),
             revision=optional("FACTORY_BOARD_REVISION"),

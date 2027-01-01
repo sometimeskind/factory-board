@@ -382,6 +382,12 @@ own database and nothing else: not Prometheus, not GitHub.
 - **Escaping.** Jinja2 escapes every value. Text an agent wrote (a summary, a command, an
   option, a recommendation's reason, an issue's title) is shown as it is written, with no
   Markdown.
+- **A decision's way to its working room** (homelab#4763). With `FACTORY_BOARD_LOBBY_URL` set, a
+  decision that has a ticket shows, on You and on Decide, a "discuss" link to the lobby and the
+  line to send there, `new <repo> <issue>`, as text to copy. The line makes the issue's working
+  room; when there is one already, the lobby's answer names it. The page itself neither makes nor
+  opens a room. A decision without a ticket and any other kind of item have neither, and with the
+  setting unset nothing has.
 - **An item whose fields no longer fit its kind** is listed with a line that says so, without
   its command. An empty list says that it is empty, and so does a tick status, a snapshot or a
   run record that was never reported.
@@ -1777,6 +1783,7 @@ wake assess.
 | `FACTORY_BOARD_ALERT_STAGE` | The stage an alert-born item goes to: `assess` (the default) or `incident` ([The incident stage](#the-incident-stage)). Anything else is refused at start-up |
 | `FACTORY_BOARD_REVISION` | The full commit SHA the image was built from, which `result_schemas` reports. The Dockerfile sets it from the build argument `FACTORY_BOARD_REVISION`; empty or unset, the board reports none. Anything but 40 lower-case hex characters is refused at start-up |
 | `FACTORY_BOARD_SESSION_KEY` | The HMAC key of the overview page's cookies, at least 32 characters. Unset, every page path is 404 ([The overview page](#the-overview-page)) |
+| `FACTORY_BOARD_LOBBY_URL` | The link to the lobby, an `https` URL such as a `matrix.to` link with its fragment and query. With it, a decision that has a ticket shows a "discuss" link and the line to send there ([What each page shows](#what-each-page-shows)). Unset, the pages have neither. Anything but an `https` URL is refused at start-up |
 | `FACTORY_BOARD_MATRIX_URL` | Synapse's base URL, `http` or `https` ([Matrix](#matrix)) |
 | `FACTORY_BOARD_MATRIX_USER_ID` | The bot's Matrix ID, `@factory:<server>` |
 | `FACTORY_BOARD_MATRIX_TOKEN_FILE` | A file that holds the bot's application-service token, read for each request. While it is missing, empty or unreadable the board runs, logs an error at start-up and keeps the posts for later. The three Matrix settings are all set or none: a partial set, or a malformed URL or user ID, is refused at start-up. Unset, the board has no Matrix client |

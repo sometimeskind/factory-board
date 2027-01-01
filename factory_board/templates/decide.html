@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "parts.html" import facts, options, snapshot_ages with context %}
+{% from "parts.html" import discuss, facts, options, snapshot_ages with context %}
 {% block title %}Decide{% endblock %}
 
 {% block header %}
@@ -29,6 +29,7 @@
 {{ facts(item) }}
 <p>This decision's fields do not fit its kind any more, so its options can't be shown.</p>
 {% endif %}
+{{ discuss(item) }}
 </article>
 {% endfor %}
 </section>

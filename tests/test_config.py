@@ -128,6 +128,49 @@ def test_the_session_key_is_read_and_a_short_one_refused() -> None:
         ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_SESSION_KEY": "k" * 31})
 
 
+@pytest.mark.parametrize(
+    "link",
+    [
+        # A room ID's link: everything after the `#` is the fragment, its `?` included.
+        "https://matrix.to/#/!lobby:example.test?via=example.test",
+        "https://matrix.to/#/!lobby:example.test?via=example.test&via=other.example.test",
+        "https://chat.example.test",
+        "https://chat.example.test:8443/lobby?from=board#latest",
+    ],
+)
+def test_the_lobby_s_link_is_read_with_its_fragment_and_query(link: str) -> None:
+    settings = ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_LOBBY_URL": f" {link} "})
+    assert settings.lobby_url == link
+
+
+def test_without_the_lobby_s_link_there_is_none() -> None:
+    assert ServerSettings.from_env(SERVER_ENV).lobby_url is None
+    blank = ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_LOBBY_URL": "  "})
+    assert blank.lobby_url is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://matrix.to/#/!lobby:example.test",
+        "javascript:alert(1)",
+        "javascript:alert(1)//https://matrix.to/",
+        "matrix:roomid/lobby:example.test",
+        "matrix.to/#/!lobby:example.test",
+        "//matrix.to/#/!lobby:example.test",
+        "!lobby:example.test",
+        "https://",
+        "https:///lobby",
+        "https://#/!lobby:example.test",
+        "https://matrix.to/#/!lobby:example.test and more",
+        "https://matrix.to/\nhttps://matrix.to/",
+    ],
+)
+def test_a_lobby_s_link_that_is_not_an_https_url_is_refused(value: str) -> None:
+    with pytest.raises(ConfigError, match="FACTORY_BOARD_LOBBY_URL is not an https URL"):
+        ServerSettings.from_env(SERVER_ENV | {"FACTORY_BOARD_LOBBY_URL": value})
+
+
 def test_the_hook_s_port_and_token_are_read() -> None:
     settings = ServerSettings.from_env(
         SERVER_ENV

@@ -133,8 +133,9 @@ _CSS = (files("factory_board") / "templates" / "board.css").read_text(encoding="
 type Reader = Callable[[Caller, datetime], Awaitable[Overview]]
 
 
-def render_page(path: str, username: str, overview: Overview) -> str:
-    """The page at `path` for a signed-in member. The template escapes every value."""
+def render_page(path: str, username: str, overview: Overview, lobby_url: str | None = None) -> str:
+    """The page at `path` for a signed-in member. The template escapes every value. Without
+    `lobby_url` no decision has a link to the lobby."""
 
     def when(at: datetime) -> str:
         return stamp(at, overview.read_at)
@@ -143,7 +144,13 @@ def render_page(path: str, username: str, overview: Overview) -> str:
         return relative(at, overview.read_at)
 
     return _TEMPLATES.get_template(PAGES[path]).render(
-        path=path, links=_LINKS, username=username, overview=overview, when=when, ago=ago
+        path=path,
+        links=_LINKS,
+        username=username,
+        overview=overview,
+        lobby_url=lobby_url,
+        when=when,
+        ago=ago,
     )
 
 
@@ -391,6 +398,7 @@ class Pages:
         self._route_header = settings.route_header
         self._operator_group = settings.operator_group
         self._client_id = settings.oidc_client_id
+        self._lobby_url = settings.lobby_url
         self._signer = None if settings.session_key is None else Signer(settings.session_key)
         self._clock = clock
         self._callback_url = settings.base_url.rstrip("/") + CALLBACK
@@ -459,7 +467,8 @@ class Pages:
             except (StoreError, psycopg.Error):
                 log.exception("the page %s could not be read", path)
                 return _plain(503, "The board's data can't be read; try again later")
-            return _secured(HTMLResponse(render_page(path, username, overview)))
+            page = render_page(path, username, overview, self._lobby_url)
+            return _secured(HTMLResponse(page))
 
         return show
 
