@@ -24,6 +24,7 @@ from factory_board.kinds import (
     IssueState,
     OperatorKind,
     SeatStatus,
+    Steps,
     SubjectType,
     Ticket,
     TickStatus,
@@ -164,6 +165,8 @@ class OperatorEntry:
     commands: tuple[str, ...] = ()
     # True when the command is its writer's own text, not built from checked fields.
     free_text: bool = False
+    # Where the steps are written, of an item with no command; `url` links to the file.
+    steps: Steps | None = None
     url: str | None = None
     options: tuple[str, ...] = ()
     # The number of the option a decision's writer recommends, from 1, and why.
@@ -484,6 +487,7 @@ def _operator_entry(item: Item, now: datetime) -> OperatorEntry:
         where=shown.get("place") or shown["machine"],
         commands=tuple(shown["commands"]),
         free_text=shown["free_text"],
+        steps=Steps.model_validate(shown["steps"]) if "steps" in shown else None,
         url=shown["url"],
     )
 

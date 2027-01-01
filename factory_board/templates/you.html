@@ -25,6 +25,9 @@
 <pre>{{ command }}</pre>
 {% endfor %}
 {% endif %}
+{% if item.steps %}
+<p>No command. The steps{% if item.where %} ({{ item.where }}){% endif %} are written under the heading <strong>{{ item.steps.heading }}</strong> in {{ item.steps.path }} of {{ item.steps.repo }}, on its default branch:</p>
+{% endif %}
 {% if item.url %}
 <p><a href="{{ item.url }}">{{ item.url }}</a></p>
 {% endif %}

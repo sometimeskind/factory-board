@@ -301,8 +301,11 @@ async def test_a_plan_run_s_close_as_planned_wakes_assess(board: Board) -> None:
 
 async def test_a_plan_run_hands_a_choice_to_the_operator(board: Board) -> None:
     run, _ = await planning(board)
-    for item in (MANUAL, SESSION_ITEM):
-        with pytest.raises(ToolError, match="a plan run writes decision items, not a"):
+    for item, message in (
+        (MANUAL, "a plan run's manual item holds no command"),
+        (SESSION_ITEM, "a plan run writes decision or manual items, not a session"),
+    ):
+        with pytest.raises(ToolError, match=message):
             await board.call(run, "create_item", item=item)
     with pytest.raises(ToolError, match="write_work_item is an assess or an incident run's"):
         await board.call(run, "write_work_item", repo=REPO, files=["press/config.yaml"])

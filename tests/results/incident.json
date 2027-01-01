@@ -283,6 +283,129 @@
       "title": "Decision",
       "type": "object"
     },
+    "manual": {
+      "$defs": {
+        "Machine": {
+          "description": "Where the operator runs an item's command, or does its steps.",
+          "enum": [
+            "browser",
+            "phone-vm",
+            "workstation",
+            "pilot",
+            "other"
+          ],
+          "title": "Machine",
+          "type": "string"
+        },
+        "Steps": {
+          "additionalProperties": false,
+          "description": "Where the steps of a `manual` item are written: a heading in a file on the repo's\ndefault branch. Nothing checks that either exists.",
+          "properties": {
+            "heading": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Heading",
+              "type": "string"
+            },
+            "path": {
+              "pattern": "^[A-Za-z0-9._][A-Za-z0-9._/@+-]{0,254}$",
+              "title": "Path",
+              "type": "string"
+            },
+            "repo": {
+              "maxLength": 140,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$",
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          "required": [
+            "repo",
+            "path",
+            "heading"
+          ],
+          "title": "Steps",
+          "type": "object"
+        },
+        "Ticket": {
+          "additionalProperties": false,
+          "description": "The issue an operator item belongs to.",
+          "properties": {
+            "number": {
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Number",
+              "type": "integer"
+            },
+            "repo": {
+              "maxLength": 140,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$",
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          "required": [
+            "repo",
+            "number"
+          ],
+          "title": "Ticket",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "manual",
+          "default": "manual",
+          "title": "Kind",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/Machine"
+        },
+        "place": {
+          "anyOf": [
+            {
+              "maxLength": 60,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Place"
+        },
+        "steps": {
+          "$ref": "#/$defs/Steps"
+        },
+        "summary": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        },
+        "ticket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ticket"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "summary",
+        "machine",
+        "steps"
+      ],
+      "title": "Manual",
+      "type": "object"
+    },
     "session": {
       "$defs": {
         "Ticket": {

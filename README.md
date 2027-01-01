@@ -45,7 +45,23 @@ renders each one's command and picks its machine, except where the writer picks:
 | `music-tool` | a tool and its arguments | the tool call | `browser` |
 | `decision` | 2 to 10 distinct options; optionally the one its writer recommends, `recommended` and `recommended_reason` | none | none |
 | `session` | a prompt, shown as free text | the prompt | `pilot` |
-| `manual` | a free-text command and its machine | the command | the writer's: `browser`, `phone-vm`, `workstation`, `pilot`, or `other` with a `place` |
+| `manual` | a machine, and exactly one of `command`, in free text, and `steps`, where the steps are written: `repo`, `path` and `heading` | the command; with `steps` none, and a link to the file | the writer's: `browser`, `phone-vm`, `workstation`, `pilot`, or `other` with a `place` |
+
+**A step by hand has two forms** (homelab#4866), and a `manual` item with both or neither is
+refused:
+
+- **`command`**: the writer's own text, which nothing checks and which is shown as free text. A
+  session, the nightly and the Alertmanager hook write it. A run never does: text it read in an
+  issue or a log must not become a command the operator pastes into an admin shell.
+- **`steps`**: where the step is written down, and no command. `repo` is the repository, `path` a
+  file in it, from its root, with no `..` and no leading `/`, and `heading` a heading in that file,
+  in at most 200 characters. Path and heading are one line each. `get_item`, `list_items` and the
+  page show the three with a link to the file on the default branch (`url`, through GitHub's
+  `HEAD`), and the confirmation names them. It is the form a run may write
+  ([A run's tools](#a-runs-tools)). The board does not read GitHub, so it checks neither that the
+  file or the heading exists nor whose repository it is: the page shows the repository in full.
+
+Both close with the same verbs: `done`, `reply` and `reject`.
 
 A `decision` may name the option its writer recommends (homelab#4742): `recommended` is the
 option's number, counted from 1 as `answer` counts them, and `recommended_reason` says why, in
@@ -139,9 +155,10 @@ What each tier may do with a row (`migrations/0003_access.sql`):
   delete one. See [Waiting](#waiting).
 - `holds` is written with the item and never changed. It says whether an operator's item
   holds its issue (the issue waits on the operator because of it), and may be false only on
-  an operator's item about an issue, or on an incident run's `decision` or `session` with
-  no ticket under a key `alert:<ref>:<n>` of the page it holds (a CHECK, and a restrictive
-  insert policy for the second, `migrations/0030_incident_fold_and_run_writes.sql`). The
+  an operator's item about an issue, or on an incident run's `decision`, `session` or `manual`
+  item with `steps`, with no ticket under a key `alert:<ref>:<n>` of the page it holds (a CHECK,
+  `migrations/0059_run_step_items.sql`, and a restrictive insert policy for the second,
+  `migrations/0030_incident_fold_and_run_writes.sql`). The
   board writes one such `decision` itself, about a page whose runs fail
   ([Claims](#claims)), and the report of a serious incident, a `session` under
   `alert:<ref>:report:<item>`, a key no one else may write under
@@ -382,7 +399,7 @@ own database and nothing else: not Prometheus, not GitHub.
 | Page and part | Shows | From | Its age |
 |---|---|---|---|
 | You, the line on top | Whether the factory is running or paused, and each run that is going: its stage and its issue or PR (the stage alone for a run on neither). Why it is paused is on the factory's page | `pause_state`, `running_claims` | The time of the request |
-| You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, and a decision's options, the recommended one marked with its reason | `list_open` | The same |
+| You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, or where its steps are written with a link to the file, and a decision's options, the recommended one marked with its reason | `list_open` | The same |
 | Streams | A line for each open issue with an open sub-issue, and what holds it up ([below](#what-holds-a-stream-up)); a tap opens it (a `<details>`, no script) to its open sub-issues, each with its title, number and what holds it. The number on top counts the lines that the operator holds. Other, the last line, has the open issues of no parent | `issue_snapshot`; `list_open`, `running_claims` and `list_claimable` for what holds them | When each repo's snapshot was received; for the items, claims and queue, the time of the request |
 | Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, the recommended one marked with its reason | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
 | Factory, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The time of the request |
@@ -401,9 +418,9 @@ own database and nothing else: not Prometheus, not GitHub.
 - **Times** are in UTC, each with how long ago or ahead it is.
 - **Read-only.** The pages have no form and ask for no change. A claim that ran out is
   counted by the dispatcher's `list_claimable`, not by a page.
-- **Escaping.** Jinja2 escapes every value. Text an agent wrote (a summary, a command, an
-  option, a recommendation's reason, an issue's title) is shown as it is written, with no
-  Markdown.
+- **Escaping.** Jinja2 escapes every value. Text an agent wrote (a summary, a command, a
+  step's heading, an option, a recommendation's reason, an issue's title) is shown as it is
+  written, with no Markdown.
 - **A decision's way to its working room** (homelab#4763). With `FACTORY_BOARD_LOBBY_URL` set, a
   decision that has a ticket shows, on You and on Decide, a "discuss" link to the lobby and the
   line to send there, `new <repo> <issue>`, as text to copy. The line makes the issue's working
@@ -865,7 +882,8 @@ its `refresh.py`). It is the dispatcher's, read-only.
   write (`RUN_CREATES`) or a reason it may release with (`RUN_RELEASES`). Any other stage is
   refused.
 - `close` is the stage's result model's schema (null when it has none). `creates` holds the
-  schema of each operator kind its run may write, by kind. `work` is assess's alone: the
+  schema of each operator kind its run may write, by kind, and for `manual` the form a run may
+  write: no `command`, and `steps` required. `work` is assess's alone: the
   issue's `work` item as an assess close carries it, `IssueWork` without `kind`, `issue`,
   `follows` and `done_when`, which the board and the runner fill. Those leave its
   `properties` and `required`, and every definition stays, as `refresh.py` keeps them.
@@ -1288,10 +1306,13 @@ run holds.
   (`RUN_CREATES`): a `deploy-check` run a `decision`, for a change that is stuck, and a
   `review` run a `decision`, for a block it escalates, and an `assess` run a `decision`
   or a `session`: it reads issue text, so it writes no item whose command the operator
-  would run, and proposes a step for the operator's hands inside a `decision`. A `work`
-  run writes a `decision`, for a fork, under the same rule, and an `incident` run a
-  `decision` or a `session`, since it reads log lines and alert state. A `plan` run writes
-  a `decision`, for a choice the plan needs. An `approver`, a `health` or a `postmortem` run writes none. The item
+  would run. A `work` run writes a `decision`, for a fork, under the same rule, and an
+  `incident` run a `decision` or a `session`, since it reads log lines and alert state. A
+  `plan` run writes a `decision`, for a choice the plan needs. Each of these six may also write a `manual` item,
+  for a step for the operator's hands, and only the form with `steps`, which names where the
+  step is written (homelab#4866, [Items](#items)): one with a `command` is refused. Its ticket,
+  its key and whether it holds follow the same rules as the stage's `decision`.
+  An `approver`, a `health` or a `postmortem` run writes none. The item
   is the run's (`created_by`, `created_run`) and the operator holds it. It is urgent
   exactly when the item the run holds is urgent (homelab#3556), read from that item at the
   write, so a bump during the run counts; an open item returned in place of a new one keeps
@@ -1563,9 +1584,9 @@ may, after diagnosis ([An incident's pause](#an-incidents-pause)).
     `fold_page(item, key)` (the agent tier, checking that its caller is the run holding the
     open `incident` item) and `alert_fold_firing(key)` (the process tier, for
     `process:alertmanager` only) run as the owner.
-- **A run** on it writes a `decision` or a `session` for the operator, urgent as the item
-  is; one that does not hold the page says `holds` false with no ticket, under the key
-  `<page>:<n>` (the incident's own key, a colon and a number from 1). The board refuses
+- **A run** on it writes a `decision`, a `session` or a `manual` item with `steps` for the
+  operator, urgent as the item is; one that does not hold the page says `holds` false with no
+  ticket, under the key `<page>:<n>` (the incident's own key, a colon and a number from 1). The board refuses
   `holds` false without a ticket on any other item. It may write one urgent `work` item per
   issue ([A run's tools](#a-runs-tools)), which the fix-forward limit does not count. It
   closes with the incident result: `resolved`, `handed-off` or `none`, a `summary`, the

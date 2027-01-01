@@ -242,7 +242,7 @@ async def test_a_review_run_closes_with_its_verdict(board: Board) -> None:
 
 async def test_an_escalated_block_names_the_decision_the_run_wrote(board: Board) -> None:
     reviewer, _, _ = await running(board, REVIEW, "20260101-review-01")
-    with pytest.raises(ToolError, match="a review run writes decision items, not a manual"):
+    with pytest.raises(ToolError, match="a review run's manual item holds no command"):
         await board.call(reviewer, "create_item", item=MANUAL)
     theirs = await board.create(DECISION)
     with pytest.raises(ToolError, match="not a decision item this run wrote"):
@@ -396,11 +396,18 @@ async def test_a_run_s_decision_keeps_its_recommended_option(board: Board) -> No
 
 async def test_a_run_writes_only_the_kinds_its_stage_may(board: Board) -> None:
     run, _, _ = await running(board)
-    with pytest.raises(ToolError, match="a deploy-check run writes decision items, not a manual"):
-        await board.call(run, "create_item", item=MANUAL)
+    session = {"kind": "session", "ticket": TICKET, "summary": "Look.", "prompt": "Look at it."}
+    with pytest.raises(
+        ToolError, match="a deploy-check run writes decision or manual items, not a session"
+    ):
+        await board.call(run, "create_item", item=session)
     worker, _, _ = await running(board, WORK, "20260101-work-01")
-    with pytest.raises(ToolError, match="a work run writes decision items, not a manual"):
-        await board.call(worker, "create_item", item=MANUAL)
+    with pytest.raises(ToolError, match="a work run writes decision or manual items, not a"):
+        await board.call(worker, "create_item", item=session)
+    # And a manual item of theirs holds no command (test_run_steps.py).
+    for caller in (run, worker):
+        with pytest.raises(ToolError, match="run's manual item holds no command"):
+            await board.call(caller, "create_item", item=MANUAL)
     assert (await board.call(AS_OPERATOR, "list_items"))["items"] == []
     # A session's create is as it was.
     assert (await board.call(AS_SESSION, "create_item", item=MANUAL))["status"] == "created"

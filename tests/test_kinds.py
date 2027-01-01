@@ -326,8 +326,8 @@ def test_a_bad_incident_close_is_refused(close: dict[str, object]) -> None:
         IncidentResult.model_validate(close)
 
 
-def test_an_incident_run_writes_a_decision_or_a_session_for_the_operator() -> None:
-    assert kinds.RUN_CREATES["incident"] == {"decision", "session"}
+def test_an_incident_run_writes_a_decision_a_session_or_a_step_for_the_operator() -> None:
+    assert kinds.RUN_CREATES["incident"] == {"decision", "session", "manual"}
 
 
 def test_an_assess_or_an_incident_run_writes_a_work_item() -> None:
@@ -337,7 +337,7 @@ def test_an_assess_or_an_incident_run_writes_a_work_item() -> None:
 PAGE = "alert:0123456789abcdef"
 
 
-@pytest.mark.parametrize("kind", ["decision", "session"])
+@pytest.mark.parametrize("kind", ["decision", "session", "manual"])
 @pytest.mark.parametrize("key", [f"{PAGE}:1", f"{PAGE}:2", f"{PAGE}:999999"])
 def test_an_incident_run_s_item_that_does_not_hold_the_page_is_keyed_by_it(
     kind: str, key: str
@@ -348,7 +348,7 @@ def test_an_incident_run_s_item_that_does_not_hold_the_page_is_keyed_by_it(
 @pytest.mark.parametrize(
     ("key", "page", "kind"),
     [
-        (f"{PAGE}:1", PAGE, "manual"),
+        (f"{PAGE}:0", PAGE, "manual"),
         (f"{PAGE}:1", PAGE, "kubectl"),
         (f"{PAGE}:0", PAGE, "decision"),
         (f"{PAGE}:01", PAGE, "decision"),
@@ -448,8 +448,8 @@ def test_a_bad_plan_close_is_refused(close: dict[str, object], message: str) -> 
         PlanResult.model_validate(close)
 
 
-def test_a_plan_run_writes_a_decision_for_the_operator() -> None:
-    assert kinds.RUN_CREATES["plan"] == {"decision"}
+def test_a_plan_run_writes_a_decision_or_a_step_for_the_operator() -> None:
+    assert kinds.RUN_CREATES["plan"] == {"decision", "manual"}
     assert "plan" not in kinds.WORK_WRITERS
 
 
@@ -1003,6 +1003,94 @@ def test_manual_elsewhere_names_its_place() -> None:
     pr = {"repo": "example/repo", "number": 202, "head_sha": SHA}
     refused(item("pr-approve", machine="other", **pr))
     refused(item("decision", options=["one", "two"], place="widget press"))
+
+
+# --- A step by hand that names where its steps are written (homelab#4866) ------------------
+
+STEPS: dict[str, object] = {
+    "repo": "example/other",
+    "path": "docs/widgets/press-v2.md",
+    "heading": "Oil the press: `once` a year",
+}
+
+
+def test_manual_may_name_where_its_steps_are_written() -> None:
+    data = item("manual", machine="workstation", steps=STEPS)
+    parsed = parse_operator_item(data)
+    assert isinstance(parsed, Manual)
+    rendered = parsed.render(ISSUE)
+    assert rendered.machine is Machine.WORKSTATION
+    assert (rendered.commands, rendered.free_text) == ((), False)
+    assert rendered.steps is not None
+    assert rendered.steps.model_dump() == STEPS
+    assert rendered.url == "https://github.com/example/other/blob/HEAD/docs/widgets/press-v2.md"
+    assert rendered.confirmation == (
+        'manual for issue example/repo#101: the steps under "Oil the press: `once` a year" in '
+        "docs/widgets/press-v2.md of example/other"
+    )
+    # Its fields have no command, not even an empty one.
+    dumped = parsed.model_dump(mode="json")
+    assert dumped == data | {"place": None}
+    assert parse_operator_item(dumped) == parsed
+
+
+def test_manual_with_a_command_reads_as_before() -> None:
+    data = item("manual", command="widgetctl status", machine="pilot")
+    parsed = parse_operator_item(data)
+    assert parsed.model_dump(mode="json") == data | {"place": None}
+    assert parsed.render(ISSUE).steps is None
+
+
+def test_manual_has_exactly_one_of_a_command_and_steps() -> None:
+    message = "exactly one of `command` and `steps`"
+    assert message in refused(item("manual", machine="pilot"))
+    assert message in refused(item("manual", machine="pilot", command=None, steps=None))
+    both = item("manual", machine="pilot", command="widgetctl status", steps=STEPS)
+    assert message in refused(both)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "..",
+        "../press.md",
+        "docs/../press.md",
+        "docs/..",
+        "/docs/press.md",
+        "/",
+        "docs//press.md",
+        "docs/",
+        "docs/press.md\n",
+        "docs/press.md\nmake widgets",
+        "docs/press.md#oil",
+        "docs/press.md?plain=1",
+        "docs/%2e%2e/press.md",
+        "docs\\press.md",
+        "",
+        "p" * 256,
+    ],
+)
+def test_steps_are_in_a_path_from_the_repo_s_root(path: str) -> None:
+    assert "steps.path" in refused(item("manual", machine="pilot", steps=STEPS | {"path": path}))
+
+
+@pytest.mark.parametrize("heading", ["", "two\nlines", "a\ttab", " leading space", "h" * 201])
+def test_steps_are_under_a_heading_of_one_clean_line(heading: str) -> None:
+    bad = STEPS | {"heading": heading}
+    assert "steps.heading" in refused(item("manual", machine="pilot", steps=bad))
+
+
+@pytest.mark.parametrize("name", ["repo", "path", "heading"])
+def test_steps_need_a_repo_a_path_and_a_heading(name: str) -> None:
+    short = {key: value for key, value in STEPS.items() if key != name}
+    assert f"steps.{name}" in refused(item("manual", machine="pilot", steps=short))
+
+
+def test_steps_elsewhere_name_their_place_too() -> None:
+    data = item("manual", machine="other", place="widget press", steps=STEPS)
+    assert parse_operator_item(data).render(ISSUE).place == "widget press"
+    assert "needs a place" in refused(item("manual", machine="other", steps=STEPS))
+    assert "machine" in refused(item("manual", steps=STEPS))
 
 
 def test_only_manual_and_session_are_free_text() -> None:
