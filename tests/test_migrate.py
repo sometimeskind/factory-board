@@ -167,7 +167,9 @@ def test_shipped_migrations_apply_and_reapply(owner_url: str) -> None:
     assert apply_migrations(owner_url, DEFAULT_MIGRATIONS_DIR) == []
 
 
-def test_shipped_migrations_name_a_missing_role(owner_url: str, conn: psycopg.Connection) -> None:
+def test_shipped_migrations_name_a_missing_role(
+    owner_url: str, conn: psycopg.Connection, roles_alone: None
+) -> None:
     """The migrations never create a role, and say which one they miss."""
     conn.execute("ALTER ROLE board_process RENAME TO board_process_away")
     try:

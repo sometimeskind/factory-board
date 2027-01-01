@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "parts.html" import facts, options with context %}
+{% from "parts.html" import discuss, facts, options with context %}
 {% block title %}You{% endblock %}
 
 {% block header %}
@@ -35,6 +35,7 @@
 {% else %}
 <p>This item's fields do not fit its kind any more, so its command can't be shown.</p>
 {% endif %}
+{{ discuss(item) }}
 </div>
 </details>
 {% endfor %}
