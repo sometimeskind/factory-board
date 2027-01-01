@@ -3,7 +3,8 @@
 An operator item is one model per kind, picked by its `kind` field. A typed kind renders
 its command from checked fields, so nothing a writer sends reaches a command line unchecked.
 `manual` (a command) and `session` (a prompt) carry the writer's own text, which nothing
-checks, and their rendering says so.
+checks, and their rendering says so. A `manual` item may name where its steps are written in
+place of a command, and a run's always does (homelab#4866).
 
 A stage item is one model per kind too, for the kinds the reconciler writes: `assess`,
 `review`, `merge`, `deploy-check`, a continuing `work` item, and the day's `health` and
@@ -84,7 +85,7 @@ ALERT_STAGES: tuple[str, ...] = (StageKind.ASSESS.value, StageKind.INCIDENT.valu
 
 
 class Machine(StrEnum):
-    """Where the operator runs an item's command."""
+    """Where the operator runs an item's command, or does its steps."""
 
     BROWSER = "browser"
     PHONE_VM = "phone-vm"
@@ -456,6 +457,23 @@ Repo = Annotated[
     ),
     AfterValidator(_not_dots),
 ]
+
+
+# A path in a repo, as git spells it: no leading slash, no `..`.
+def _a_repo_path(value: str) -> str:
+    if ".." in value.split("/") or value.endswith("/") or "//" in value:
+        raise ValueError("a path in the repo: no `..`, no empty part, no trailing slash")
+    return value
+
+
+RepoPath = Annotated[
+    str,
+    StringConstraints(pattern=r"^[A-Za-z0-9._][A-Za-z0-9._/@+-]{0,254}$"),
+    AfterValidator(_a_repo_path),
+]
+# A heading in a file, without its `#` marks. One line.
+Heading = Annotated[str, StringConstraints(min_length=1, max_length=200), AfterValidator(_one_line)]
+
 Number = Annotated[int, Field(strict=True, gt=0, le=2**31 - 1)]
 HeadSha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 # An alert name or a finding ID.
@@ -550,6 +568,20 @@ class PullRequest(_Model):
         return f"{GITHUB_URL}/{self.repo}/pull/{self.number}"
 
 
+class Steps(_Model):
+    """Where the steps of a `manual` item are written: a heading in a file on the repo's
+    default branch. Nothing checks that either exists."""
+
+    repo: Repo
+    path: RepoPath
+    heading: Heading
+
+    @property
+    def url(self) -> str:
+        # GitHub takes HEAD for the default branch. A path holds nothing a URL would escape.
+        return f"{GITHUB_URL}/{self.repo}/blob/HEAD/{self.path}"
+
+
 # --- The rendered form -----------------------------------------------------------------
 
 
@@ -563,6 +595,9 @@ class Rendered(_Model):
     # In the order to run them.
     commands: tuple[str, ...]
     url: str | None
+    # Where the steps are written, for an item that names them in place of a command. `url` is
+    # then the link to the file.
+    steps: Steps | None = None
     # True when the command is the writer's own text and not built from checked fields.
     free_text: bool
     # One line that repeats the subject and the command, for the board's confirmations.
@@ -588,6 +623,7 @@ class _OperatorItem(_Model):
         place: str | None = None,
         commands: tuple[str, ...] = (),
         url: str | None = None,
+        steps: Steps | None = None,
         free_text: bool = False,
         action: str | None = None,
     ) -> Rendered:
@@ -601,6 +637,7 @@ class _OperatorItem(_Model):
             place=place,
             commands=commands,
             url=url,
+            steps=steps,
             free_text=free_text,
             confirmation=f"{kind.value} for {subject.label}: {action}",
         )
@@ -840,11 +877,24 @@ class Session(_OperatorItem):
 
 class Manual(_OperatorItem):
     kind: Literal["manual"] = "manual"
+    # Exactly one of `command` and `steps`, and the other is left out of the fields.
     # Shown as written. Nothing checks it, so the rendering marks it as free text.
-    command: CommandText
+    command: CommandText | None = Field(default=None, exclude_if=lambda value: value is None)
     machine: Machine
     # Free text like the command: where the step happens when no listed machine fits.
     place: Place | None = None
+    # Where the steps are written (homelab#4866). The one form a run writes: text it read can't
+    # become a command the operator pastes.
+    steps: Steps | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _a_command_or_steps(self) -> Self:
+        if (self.command is None) == (self.steps is None):
+            raise ValueError(
+                "a manual item has exactly one of `command` and `steps` (the repo, path and "
+                "heading where its steps are written)"
+            )
+        return self
 
     @model_validator(mode="after")
     def _place_goes_with_other(self) -> Self:
@@ -855,6 +905,18 @@ class Manual(_OperatorItem):
         return self
 
     def render(self, subject: Subject) -> Rendered:
+        if self.steps is not None:
+            steps = self.steps
+            return self._rendered(
+                OperatorKind.MANUAL,
+                subject,
+                machine=self.machine,
+                place=self.place,
+                url=steps.url,
+                steps=steps,
+                action=f'the steps under "{steps.heading}" in {steps.path} of {steps.repo}',
+            )
+        assert self.command is not None
         return self._rendered(
             OperatorKind.MANUAL,
             subject,
@@ -1691,20 +1753,6 @@ class ReviewResult(_Model):
         return self
 
 
-# A path in a repo, as git spells it: no leading slash, no `..`.
-def _a_repo_path(value: str) -> str:
-    if ".." in value.split("/") or value.endswith("/") or "//" in value:
-        raise ValueError("a path in the repo: no `..`, no empty part, no trailing slash")
-    return value
-
-
-RepoPath = Annotated[
-    str,
-    StringConstraints(pattern=r"^[A-Za-z0-9._][A-Za-z0-9._/@+-]{0,254}$"),
-    AfterValidator(_a_repo_path),
-]
-
-
 # --- Probes ----------------------------------------------------------------------------
 # A probe checks a `probe` done-when item once the PR is live, run by a script without a
 # model (homelab#3638). Its fields are checked here, so nothing a run writes reaches a
@@ -2204,20 +2252,38 @@ STAGE_RESULTS: dict[str, type[StageResult]] = {
 # run, whose findings are in its close alone (homelab#4661), and a postmortem run, which
 # files an issue on GitHub (homelab#4569). An
 # assess run reads issue text, which is not all its author's (comments, quoted logs), so it
-# writes no item whose command the operator would run: a step for the operator's hands is
-# proposed inside a `decision` item (the operator's answer to item d4q67aga, 2026-11-28).
+# writes no item whose command the operator would run (the operator's answer to item d4q67aga,
+# 2026-11-28). The same holds for every run. A stage that may write a `decision` may write a
+# `manual` item too, for a step for the operator's hands, and only the form that names where
+# the steps are written (homelab#4866): `run_item_refusal` refuses one with a command.
+_DECISION_OR_STEP = frozenset({OperatorKind.DECISION.value, OperatorKind.MANUAL.value})
 RUN_CREATES: dict[str, frozenset[str]] = {
-    StageKind.DEPLOY_CHECK.value: frozenset({OperatorKind.DECISION.value}),
-    StageKind.REVIEW.value: frozenset({OperatorKind.DECISION.value}),
-    StageKind.ASSESS.value: frozenset({OperatorKind.DECISION.value, OperatorKind.SESSION.value}),
+    StageKind.DEPLOY_CHECK.value: _DECISION_OR_STEP,
+    StageKind.REVIEW.value: _DECISION_OR_STEP,
+    StageKind.ASSESS.value: _DECISION_OR_STEP | {OperatorKind.SESSION.value},
     # A work run reads issue and PR text too: the same rule as assess, and no `session`.
-    StageKind.WORK.value: frozenset({OperatorKind.DECISION.value}),
+    StageKind.WORK.value: _DECISION_OR_STEP,
     # An incident run reads log lines and alert state, which are not its author's either:
     # the same rule as assess (homelab#3696).
-    StageKind.INCIDENT.value: frozenset({OperatorKind.DECISION.value, OperatorKind.SESSION.value}),
+    StageKind.INCIDENT.value: _DECISION_OR_STEP | {OperatorKind.SESSION.value},
     # A plan run reads issue text too: a decision, for a choice the plan needs (homelab#4046).
-    StageKind.PLAN.value: frozenset({OperatorKind.DECISION.value}),
+    StageKind.PLAN.value: _DECISION_OR_STEP,
 }
+
+
+def run_item_refusal(stage: str, item: OperatorItem) -> str | None:
+    """Why a run of this stage may not write the item, or None when it may."""
+    allowed = RUN_CREATES.get(stage, frozenset())
+    run = f"{'an' if stage[0] in 'aeiou' else 'a'} {stage} run"
+    if item.kind not in allowed:
+        return f"{run} writes {' or '.join(sorted(allowed)) or 'no'} items, not a {item.kind} item"
+    if isinstance(item, Manual) and item.command is not None:
+        return (
+            f"{run}'s manual item holds no command: name where its steps are written, in "
+            "`steps` (repo, path and heading)"
+        )
+    return None
+
 
 # The stages whose runs write an issue's `work` item (write_work_item), the one stage item a
 # run writes: assess, for the issue it assesses, and incident, for an issue the run names,
@@ -2225,7 +2291,7 @@ RUN_CREATES: dict[str, frozenset[str]] = {
 # (homelab#3696; migrations/0030_incident_fold_and_run_writes.sql).
 WORK_WRITERS: frozenset[str] = frozenset({StageKind.ASSESS.value, StageKind.INCIDENT.value})
 
-# How an incident run keys its decision or session item that does not hold the page
+# How an incident run keys its decision, session or manual item that does not hold the page
 # (holds=false, no ticket): the page's key, `alert:<ref>`, and `:<n>`. The report of a serious
 # incident is keyed `alert:<ref>:report:<item>`, and only the board writes one
 # (migrations/0052_incident_report.sql).
@@ -2234,11 +2300,13 @@ INCIDENT_ITEM_KEY = re.compile(r"^(alert:[0-9a-f]{16}):[1-9][0-9]{0,5}$")
 
 def incident_item_key_refusal(key: str | None, page: str | None, kind: str) -> str | None:
     """Why an incident run's item with holds=false and no ticket is refused, or None when it
-    fits: a decision or a session, under `<page>:<n>` where the page is the held item's key."""
-    if kind not in (OperatorKind.DECISION.value, OperatorKind.SESSION.value):
+    fits: of a kind the run may write (the SQL's items_holds_false_on_operator_issue lists the
+    same, migrations/0059_run_step_items.sql), under `<page>:<n>` where the page is the held
+    item's key."""
+    if kind not in RUN_CREATES[StageKind.INCIDENT.value]:
         return (
-            "an incident run's item that does not hold the page is a decision or a session, "
-            f"not a {kind}"
+            "an incident run's item that does not hold the page is a decision, a session or a "
+            f"manual item, not a {kind}"
         )
     matched = None if key is None else INCIDENT_ITEM_KEY.fullmatch(key)
     if matched is None or page is None or matched.group(1) != page:
@@ -2321,11 +2389,22 @@ def _continuation_schema() -> dict[str, Any]:
     return schema
 
 
+def _run_create_schema(kind: str) -> dict[str, Any]:
+    """An operator kind's schema as a run may write it: the model's own, and for `manual` the
+    form without `command`, whose `steps` are needed (homelab#4866)."""
+    schema = OPERATOR_MODELS[kind].model_json_schema()
+    if kind == OperatorKind.MANUAL.value:
+        del schema["properties"]["command"]
+        schema["properties"]["steps"] = {"$ref": "#/$defs/Steps"}
+        schema["required"] = [*schema["required"], "steps"]
+    return schema
+
+
 def result_schema(stage: str, commit: str | None) -> dict[str, Any]:
     """What a `stage` run's result may hold, as JSON Schema: `close` (the stage's result
-    model, or None when it has none yet), `creates` (each operator kind it may write),
-    `work` (the issue's work item, for assess only), `continuation` (the PR's continuation
-    item, on assess's schema only: the others lack the key), `releases` (each reason it may release
+    model, or None when it has none yet), `creates` (each operator kind it may write, in the
+    form a run may), `work` (the issue's work item, for assess only), `continuation` (the PR's
+    continuation item, on assess's schema only: the others lack the key), `releases` (each reason it may release
     with, and whether it needs `not_before`), `format`, and `board`: this repository, the
     commit the running board was built from (None when not known) and Pydantic's version.
 
@@ -2338,8 +2417,7 @@ def result_schema(stage: str, commit: str | None) -> dict[str, Any]:
         "stage": stage,
         "close": None if result is None else result.model_json_schema(),
         "creates": {
-            kind: OPERATOR_MODELS[kind].model_json_schema()
-            for kind in sorted(RUN_CREATES.get(stage, frozenset()))
+            kind: _run_create_schema(kind) for kind in sorted(RUN_CREATES.get(stage, frozenset()))
         },
         "work": _work_schema() if stage == RESULT_WORK_STAGE else None,
         "releases": {

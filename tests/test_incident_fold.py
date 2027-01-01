@@ -25,6 +25,7 @@ from helpers import (
     insert_stage_row,
 )
 from psycopg import errors
+from psycopg.types.json import Jsonb
 from test_hook import (
     ALERTMANAGER,
     ASSESS_RUN,
@@ -73,6 +74,12 @@ SESSION_ITEM = {
     "kind": "session",
     "summary": "Look at the widget press with the operator.",
     "prompt": "Walk through the widget press's belt with the operator.",
+}
+STEP: dict[str, Any] = {
+    "kind": "manual",
+    "summary": "The widget press's belt needs a new one.",
+    "machine": "workstation",
+    "steps": {"repo": REPO, "path": "docs/press.md", "heading": "Replace the belt"},
 }
 
 
@@ -344,10 +351,19 @@ async def test_an_incident_run_s_item_that_does_not_hold_the_page_is_keyed_by_it
         holds=False,
     )
     assert session["item"]["holds"] is False
+    # A step that names where its steps are written too (homelab#4866, migrations/0059).
+    step = await call_as(store, run, "create_item", item=STEP, key=f"{KEY}:3", holds=False)
+    assert (step["status"], step["item"]["holds"], step["item"]["urgent"]) == (
+        "created",
+        False,
+        True,
+    )
+    assert step["item"]["steps"] == STEP["steps"]
     # Another page's key, a key that is not `<page>:<n>`, or the page's own.
     for key in (f"{BELT}:1", f"{KEY}:operator", f"{KEY}:0", KEY, "finding:widget-press-hot"):
-        with pytest.raises(ToolError, match="keyed"):
-            await call_as(store, run, "create_item", item=DECISION, key=key, holds=False)
+        for item in (DECISION, STEP):
+            with pytest.raises(ToolError, match="keyed"):
+                await call_as(store, run, "create_item", item=item, key=key, holds=False)
     with pytest.raises(ToolError, match="a ticket or a key"):
         await call_as(store, run, "create_item", item=DECISION, holds=False)
 
@@ -433,9 +449,20 @@ async def test_only_the_run_holding_the_page_writes_an_item_that_does_not_hold_i
             as_tier(app_url, HOLDER) as tier,
         ):
             insert_row(tier, **holds_false_row(key=bad, subject_ref=bad))
+    # And a step by hand holds no command (migrations/0059_run_step_items.sql).
+    command = {"command": "make widgets", "machine": "workstation"}
+    for fields in (command, command | {"steps": STEP["steps"]}, {"machine": "workstation"}):
+        with (
+            pytest.raises(errors.CheckViolation, match=HOLDS_FALSE_CHECK),
+            as_tier(app_url, HOLDER) as tier,
+        ):
+            insert_row(tier, **holds_false_row(kind="manual", fields=Jsonb(fields)))
     with as_tier(app_url, HOLDER) as tier:
         insert_row(tier, **holds_false_row())
-    assert (await item_of(store, "bcdefghj")).holds is False
+        second = {"id": "bcdefghk", "key": f"{KEY}:2", "subject_ref": f"{KEY}:2"}
+        insert_row(tier, **holds_false_row(kind="manual", fields=Jsonb(STEP), **second))
+    for item_id in ("bcdefghj", "bcdefghk"):
+        assert (await item_of(store, item_id)).holds is False
 
 
 async def test_no_tier_writes_a_fold_past_the_functions(

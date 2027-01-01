@@ -402,6 +402,29 @@ async def test_a_session_s_item_is_held_by_the_operator_and_rendered(board: Boar
     assert [entry["id"] for entry in listed["items"]] == [item["id"]]
 
 
+async def test_a_step_shows_where_its_steps_are_written_and_no_command(board: Board) -> None:
+    # homelab#4866.
+    steps = {"repo": "example/other", "path": "docs/press.md", "heading": "Oil the press"}
+    step = {name: value for name, value in MANUAL.items() if name != "command"} | {"steps": steps}
+    created = await board.call(AS_SESSION, "create_item", item=step)
+    assert created["confirmation"] == (
+        f'manual for issue {REPO}#101: the steps under "Oil the press" in docs/press.md '
+        "of example/other"
+    )
+    item_id = created["item"]["id"]
+    shown = await board.call(AS_OPERATOR, "get_item", item_id=item_id)
+    (listed,) = (await board.call(AS_OPERATOR, "list_items"))["items"]
+    for item in (created["item"], shown, listed):
+        assert (item["id"], item["steps"]) == (item_id, steps)
+        assert item["url"] == "https://github.com/example/other/blob/HEAD/docs/press.md"
+        assert (item["machine"], item["commands"], item["free_text"]) == ("workstation", [], False)
+        assert "command" not in item["fields"]
+    # An item with a command has no steps, and reads as before.
+    plain = (await board.call(AS_SESSION, "create_item", item=numbered(MANUAL, 102)))["item"]
+    assert "steps" not in plain
+    assert (plain["url"], plain["fields"]) == (None, numbered(MANUAL, 102) | {"place": None})
+
+
 async def test_an_item_needs_a_ticket_or_a_key(board: Board) -> None:
     with pytest.raises(ToolError, match="needs a ticket or a key"):
         await board.call(AS_SESSION, "create_item", item=KEYED)

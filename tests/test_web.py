@@ -1055,6 +1055,37 @@ async def test_an_item_on_you_is_one_line_that_opens_without_a_script(
     assert f'href="https://github.com/{REPO}/pull/202"' in entry_of(page, approval)
 
 
+def by_the_book(number: int, heading: str, **change: Any) -> NewItem:
+    """A step that names where its steps are written (homelab#4866)."""
+    fields = {
+        "kind": "manual",
+        "summary": "Oil the widget press",
+        "machine": "workstation",
+        "steps": {"repo": "example/other", "path": "docs/press.md", "heading": heading},
+    }
+    return for_operator(number, fields | change)
+
+
+async def test_an_item_with_steps_names_where_they_are_written_and_no_command(
+    settings: ServerSettings, store: Store
+) -> None:
+    item = await written(store, SESSION, by_the_book(101, "Oil the press"))
+    command = await written(store, SESSION, step(102))
+    page = await page_of(settings, store)
+    entry = entry_of(page, item)
+    assert (
+        "No command. The steps (workstation) are written under the heading Oil the press in "
+        "docs/press.md of example/other, on its default branch:"
+    ) in text_of(entry)
+    link = "https://github.com/example/other/blob/HEAD/docs/press.md"
+    assert f'<a href="{link}">{link}</a>' in entry
+    assert "<pre>make" not in entry
+    assert "Free text" not in entry
+    # The other form is shown as before.
+    assert "<pre>make widgets</pre>" in entry_of(page, command)
+    assert "No command" not in entry_of(page, command)
+
+
 async def test_you_says_in_one_line_whether_the_factory_runs_and_what(
     settings: ServerSettings, store: Store, conn: psycopg.Connection
 ) -> None:
@@ -1812,6 +1843,8 @@ async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: S
     options = await written(store, SESSION, choice(103, f"take {HOSTILE}", "leave it"))
     fields = {"kind": "decision", "summary": f"Pick {HOSTILE}", "options": ["cool it", "leave it"]}
     question = await written(store, SESSION, for_operator(104, fields))
+    elsewhere = {"machine": "other", "place": f"shed {HOSTILE}", "summary": f"Oil {HOSTILE}"}
+    steps = await written(store, SESSION, by_the_book(106, f"Oil it {HOSTILE}", **elsewhere))
     now = datetime.now(UTC)
     issues = [
         NewSnapshotIssue(REPO, 10, f"Press {HOSTILE}", now, "queue", f"for {HOSTILE}"),
@@ -1830,6 +1863,8 @@ async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: S
     assert f"Ask {ESCAPED}" in entry_of(you, prompt)
     assert f"Look {ESCAPED}" in entry_of(you, prompt)
     assert f"take {ESCAPED}" in entry_of(you, options)
+    for text in ("<strong>Oil it", "shed", "Oil"):
+        assert f"{text} {ESCAPED}" in entry_of(you, steps)
     decide = await page_of(settings, store, DECIDE)
     assert f"take {ESCAPED}" in entry_of(decide, options)
     assert f"Pick {ESCAPED}" in entry_of(decide, question)

@@ -416,10 +416,17 @@ async def test_an_open_work_item_keeps_its_own_urgency(board: Board) -> None:
     )
 
 
-async def test_an_assess_run_writes_decision_and_session_items_only(board: Board) -> None:
+async def test_an_assess_run_writes_decision_and_session_items_and_no_command(
+    board: Board,
+) -> None:
     run, _ = await assessing(board)
-    with pytest.raises(ToolError, match="an assess run writes decision or session items, not a"):
+    with pytest.raises(ToolError, match="an assess run's manual item holds no command"):
         await board.call(run, "create_item", item=MANUAL)
+    scan = {"kind": "music-tool", "ticket": TICKET, "summary": "Scan.", "tool": "start_scan"}
+    with pytest.raises(
+        ToolError, match="an assess run writes decision or manual or session items, not a music"
+    ):
+        await board.call(run, "create_item", item=scan)
     decision = (await board.call(run, "create_item", item=DECISION))["item"]["id"]
     session = (await board.call(run, "create_item", item=SESSION_ITEM))["item"]["id"]
     theirs = await board.create(DECISION)

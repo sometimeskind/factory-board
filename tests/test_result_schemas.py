@@ -2,9 +2,9 @@
 
 tests/results/ holds the factory's committed copies, which its `factory/results/refresh.py`
 wrote from factory-board 57a5214 (sometimeskind/factory#33). The models they were built from
-have changed since in three fields, which are added to the copies here: an incident close's
-`data_at_risk` (homelab#4664), and a decision's `recommended` and `recommended_reason`
-(homelab#4742). So the board's own must match them field for field: the factory then
+have changed since, and what changed is added to the copies here: an incident close's
+`data_at_risk` (homelab#4664), a decision's `recommended` and `recommended_reason`
+(homelab#4742), and the `manual` item a run may write (homelab#4866). So the board's own must match them field for field: the factory then
 checks a run's result against the running board instead of a copy.
 """
 
@@ -39,6 +39,7 @@ from factory_board.kinds import (
     STAGE_RESULTS,
     AssessResult,
     IssueWork,
+    Manual,
     Work,
     result_schema,
 )
@@ -78,7 +79,7 @@ def test_a_stage_s_schema_is_the_factory_s_committed_copy(stage: str) -> None:
 
 def test_assess_s_schema_has_its_close_creates_and_work_item() -> None:
     built = result_schema("assess", None)
-    # An assess run creates what an incident run does: a decision or a session.
+    # An assess run creates what an incident run does: a decision, a session or a step.
     assert built["creates"] == committed("incident")["creates"]
     assert built["close"] == AssessResult.model_json_schema()
     assert built["releases"] == {}
@@ -150,6 +151,34 @@ async def test_a_run_s_decision_may_recommend_an_option(board: Board) -> None:
         # A decision without them is still one, and any other field is still refused.
         assert decision["required"] == ["summary", "options"]
         assert decision["additionalProperties"] is False
+
+
+async def test_a_run_s_manual_item_names_its_steps_and_has_no_command(board: Board) -> None:
+    # homelab#4866: in the schema of every stage whose run may write a decision, as served.
+    served = (await board.call(AS_DISPATCHER, "result_schemas"))["stages"]
+    for stage in RESULT_STAGES:
+        creates = served[stage]["creates"]
+        assert ("manual" in creates) == ("decision" in creates)
+        if "manual" not in creates:
+            continue
+        manual = creates["manual"]
+        assert set(manual["properties"]) == {
+            "ticket",
+            "summary",
+            "kind",
+            "machine",
+            "place",
+            "steps",
+        }
+        assert manual["required"] == ["summary", "machine", "steps"]
+        assert manual["additionalProperties"] is False
+        # Not null either: the item needs them.
+        assert manual["properties"]["steps"] == {"$ref": "#/$defs/Steps"}
+        steps = manual["$defs"]["Steps"]
+        assert steps["required"] == ["repo", "path", "heading"]
+        assert steps["additionalProperties"] is False
+    # The item's own model, as a session writes it, has both forms.
+    assert {"command", "steps"} <= set(Manual.model_json_schema()["properties"])
 
 
 def test_only_a_deploy_check_releases_and_needs_a_time() -> None:

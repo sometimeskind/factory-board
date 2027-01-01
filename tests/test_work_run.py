@@ -153,7 +153,7 @@ async def test_an_issue_s_work_run_names_a_pr_in_the_item_s_repo(board: Board) -
 
 async def test_a_fork_names_a_decision_item_the_run_wrote(board: Board) -> None:
     run, _ = await working(board)
-    with pytest.raises(ToolError, match="a work run writes decision items, not a manual"):
+    with pytest.raises(ToolError, match="a work run's manual item holds no command"):
         await board.call(run, "create_item", item=MANUAL)
     fork = GAVE_UP | {"outcome": "fork", "summary": "The issue does not say which press."}
     theirs = await board.create(DECISION)

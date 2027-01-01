@@ -445,14 +445,14 @@ async def test_an_incident_run_writes_an_urgent_decision_and_closes_with_its_res
     assert written["status"] == "created"
     assert written["item"]["urgent"] is True
     assert written["item"]["created_by"] == f"run:{INCIDENT_RUN}"
-    # Only the kinds its stage may write.
+    # A step for the operator's hands holds no command.
     manual = {
         "kind": "manual",
         "summary": "Restart the widget press.",
         "command": "make restart",
         "machine": "workstation",
     }
-    with pytest.raises(ToolError, match="an incident run writes decision or session items"):
+    with pytest.raises(ToolError, match="an incident run's manual item holds no command"):
         await call_as(store, run, "create_item", item=manual, key=f"{KEY}:operator-2")
     # Another stage's result is refused; its own closes the item as done.
     with pytest.raises(ToolError):

@@ -256,7 +256,7 @@ class NewItem:
     # The items this one waits on. Set here and never changed.
     after: tuple[str, ...] = ()
     # Whether an operator's item holds its issue. Only an item on an issue can say no, and an
-    # incident run's decision or session under a key of its page's (migrations/0030).
+    # incident run's decision, session or step under a key of its page's (migrations/0030, 0059).
     holds: bool = True
     # The fact that closes an item a person holds, as the reconciler sees it on GitHub
     # (migrations/0022_closes_on.sql). Set here and never changed.
