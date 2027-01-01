@@ -2048,7 +2048,8 @@ comes from a real tracker or a real cluster; keep it that way.
 
 ## CI
 
-`.github/workflows/ci.yml` runs ruff, pyright and the tests against a Postgres service, then
+`.github/workflows/ci.yml` runs ruff, pyright and the tests (against a Postgres service) in the
+image's `dev` stage, so the `FROM` lines of the `Dockerfile` set their Python too. It also
 builds the image, creates the roles on a fresh database with `dev/roles.sql` and applies the
 image's migrations to it as `board_owner`, twice. A push to `main` also pushes
 the image to `ghcr.io/sometimeskind/factory-board` (`latest` and `sha-<short>`) and attests
