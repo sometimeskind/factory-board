@@ -244,12 +244,13 @@ def test_an_incident_run_s_own_items_and_the_board_s_decision_keep_their_keys(
 # ---- What an answer does ----
 
 
+@pytest.mark.parametrize("note", [{}, {"note": "the vent is open"}], ids=["alone", "with-a-note"])
 def test_try_again_ends_the_back_off_and_starts_the_count_over(
-    app_url: str, owner: psycopg.Connection, page: str
+    app_url: str, owner: psycopg.Connection, page: str, note: dict[str, str]
 ) -> None:
     decision = fail_twice(owner, app_url, page)
     assert queue(app_url) == []
-    close_as(app_url, decision, "answered", {"option": 1, "answer": "Try again now"})
+    close_as(app_url, decision, "answered", {"option": 1, "answer": "Try again now"} | note)
     assert queue(app_url) == [page]
     # Two more runs, then a second decision and the first back-off again.
     assert run_out(owner, app_url, page, run_id(3)) is None

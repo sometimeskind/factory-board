@@ -573,6 +573,16 @@ async def test_a_close_as_not_planned_names_the_operator_s_answer(board: Board) 
     )
 
 
+async def test_a_note_on_the_answer_leaves_it_a_close_as_not_planned(board: Board) -> None:
+    close = await board.create(SHOULD_IT)
+    await board.call(
+        AS_OPERATOR, "answer", item_id=close, option=1, note="The press is sold anyway."
+    )
+    run, _ = await assessing(board)
+    closed = await board.call(run, "close_my_item", result=not_planned(close))
+    assert closed["item"]["result"]["not_planned"] == close
+
+
 async def test_a_later_answer_to_the_same_question_takes_the_close_back(board: Board) -> None:
     close = await answered(board, 1)
     keep = await answered(board, 2)
@@ -691,6 +701,23 @@ async def test_an_assess_run_reads_the_items_about_its_issue(board: Board) -> No
     assert (listed[done]["open"], listed[done]["resolution"]) == (False, "replied")
     assert [reply["text"] for reply in listed[done]["replies"]] == ["The press was restocked."]
     assert listed[approve]["kind"] == "pr-approve"
+
+
+async def test_an_assess_run_reads_the_note_beside_the_option(board: Board) -> None:
+    noted = await board.create(DECISION)
+    await board.call(
+        AS_OPERATOR, "answer", item_id=noted, option=1, note="but not before the restock"
+    )
+    bare = await answered(board, 2, DECISION)
+    run, _ = await assessing(board)
+    shown = await board.call(run, "my_issue_items")
+    results = {entry["id"]: entry.get("result") for entry in shown["items"]}
+    assert results[noted] == {
+        "option": 1,
+        "answer": "cool it",
+        "note": "but not before the restock",
+    }
+    assert results[bare] == {"option": 2, "answer": "leave it"}
 
 
 async def test_the_list_is_the_newest_fifty(board: Board, conn: Any) -> None:

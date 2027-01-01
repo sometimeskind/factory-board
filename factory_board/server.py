@@ -148,7 +148,8 @@ someone has to do. Items for the operator carry a command or a question, written
 sessions and by the nightly check.
 
 The tier belongs to the token. The operator lists items and uses the verbs: done (the
-command was run), answer (a decision), reply (free text), defer (hide until a date), reject
+command was run), answer (a decision: an option, with a note if they add something to it, or
+a text when no option fits), reply (free text), defer (hide until a date), reject
 ("not doing this", with a reason), bump (make it urgent, and due now when deferred), wake
 (make an item deferred ahead due now, and leave it as urgent as it was) and run (the tool
 gateway runs a kubectl item's command on the cluster, once). A session creates items for the
@@ -968,11 +969,18 @@ def build_server(
         text: Annotated[
             Text | None, Field(description="the operator's own answer, when no option fits")
         ] = None,
+        note: Annotated[
+            Text | None,
+            Field(description="what the operator adds to the chosen option, e.g. a condition"),
+        ] = None,
     ) -> dict[str, Any]:
-        """Answer a decision: one of its options by number, or the operator's own text.
-        Refused on a waiting item, until the items it waits on are closed."""
+        """Answer a decision: one of its options by number, with a note when the operator adds
+        something to it, or the operator's own text when no option fits. A note goes with an
+        option only. Refused on a waiting item, until the items it waits on are closed."""
 
         async def run(identity: Identity) -> dict[str, Any]:
+            if note is not None and option is None:
+                raise ToolError("a note goes with an option: give the option too, or a text alone")
             if (option is None) == (text is None):
                 raise ToolError("give an option or a text, and not both")
             item = await operators_own(identity, item_id, "answer")
@@ -984,8 +992,13 @@ def build_server(
                 if option > len(options):
                     raise ToolError(f"item {item_id} has {len(options)} options")
                 result: dict[str, Any] = {"option": option, "answer": options[option - 1]}
+                if note is not None:
+                    # A key of its own: the number and the option's text stay as they are for
+                    # what reads them (the board's triggers, a close as not planned).
+                    result["note"] = note
             else:
                 result = {"answer": text}
+            said = result["answer"] if note is None else f"{result['answer']} (note: {note})"
             closed = await store.close_item(identity.caller, item_id, Resolution.ANSWERED, result)
             record("answer", closed, identity)
             # A decision written after two failed runs closes its item with it, unless
@@ -995,7 +1008,7 @@ def build_server(
                 record("cascade", item, identity)
             return {
                 "status": "answered",
-                "confirmation": f"{_confirmation(closed)}: {result['answer']}",
+                "confirmation": f"{_confirmation(closed)}: {said}",
                 "also_closed": [
                     {"id": item.id, "confirmation": _confirmation(item)} for item in also
                 ],
