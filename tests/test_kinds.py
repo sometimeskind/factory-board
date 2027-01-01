@@ -977,7 +977,8 @@ def test_an_option_may_ask_for_a_fact_under_a_label() -> None:
 
 def test_a_decision_in_which_no_option_asks_for_a_fact_has_no_field_of_one() -> None:
     data = item("decision", options=["One.", "Two."])
-    for given in (data, {**data, "fact_labels": []}):
+    no_labels: list[object] = []
+    for given in (data, {**data, "fact_labels": no_labels}):
         assert parse_operator_item(given).model_dump(mode="json") == data
 
 
