@@ -70,6 +70,11 @@ CLAUDE_REDIRECT = "https://claude.ai/api/mcp/auth_callback"
 # The overview page's session key signs its cookies: a short one is guessable.
 MIN_SESSION_KEY_LENGTH = 32
 
+TEST_OPERATOR_TOKEN_VAR = "FACTORY_BOARD_TEST_OPERATOR_TOKEN_SHA256"
+# How the operator of a board that takes a test operator's token is named. The real board's
+# operator is a person's username, so that board can't be given such a token by mistake.
+TEST_OPERATOR_PREFIX = "test-"
+
 MATRIX_URL_VAR = "FACTORY_BOARD_MATRIX_URL"
 MATRIX_USER_ID_VAR = "FACTORY_BOARD_MATRIX_USER_ID"
 MATRIX_TOKEN_FILE_VAR = "FACTORY_BOARD_MATRIX_TOKEN_FILE"
@@ -215,6 +220,9 @@ class ServerSettings:
     dispatcher_token_sha256: str | None = None
     # The tool gateway's (homelab#3241): it takes the runs the operator asked for.
     gateway_token_sha256: str | None = None
+    # The operator tier without a sign-in, for a script that plays the operator on a second
+    # board (homelab#3107). Only on a board whose operator is named `test-…`.
+    test_operator_token_sha256: str | None = None
     # Alertmanager's, on the hook's port only (factory_board/hook.py). Unset, the hook
     # refuses every request.
     alertmanager_token_sha256: str | None = None
@@ -257,6 +265,7 @@ class ServerSettings:
             ("FACTORY_BOARD_DISPATCHER_TOKEN_SHA256", self.dispatcher_token_sha256),
             ("FACTORY_BOARD_GATEWAY_TOKEN_SHA256", self.gateway_token_sha256),
             ("FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256", self.alertmanager_token_sha256),
+            (TEST_OPERATOR_TOKEN_VAR, self.test_operator_token_sha256),
         )
         seen: dict[str, str] = {}
         for name, value in hashes:
@@ -271,6 +280,13 @@ class ServerSettings:
             if value in seen:
                 raise ConfigError(f"{seen[value]} and {name} must differ")
             seen[value] = name
+        if self.test_operator_token_sha256 is not None and not self.operator.startswith(
+            TEST_OPERATOR_PREFIX
+        ):
+            raise ConfigError(
+                f"{TEST_OPERATOR_TOKEN_VAR} is for a test board only: FACTORY_BOARD_OPERATOR "
+                f"does not begin with {TEST_OPERATOR_PREFIX}"
+            )
         if self.session_key is not None and len(self.session_key) < MIN_SESSION_KEY_LENGTH:
             raise ConfigError(
                 f"FACTORY_BOARD_SESSION_KEY must be at least {MIN_SESSION_KEY_LENGTH} characters"
@@ -328,12 +344,19 @@ class ServerSettings:
             dispatcher_token_sha256=optional("FACTORY_BOARD_DISPATCHER_TOKEN_SHA256"),
             gateway_token_sha256=optional("FACTORY_BOARD_GATEWAY_TOKEN_SHA256"),
             alertmanager_token_sha256=optional("FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256"),
+            test_operator_token_sha256=optional(TEST_OPERATOR_TOKEN_VAR),
             session_key=optional("FACTORY_BOARD_SESSION_KEY"),
             lobby_url=optional(LOBBY_URL_VAR),
             alert_stage=optional("FACTORY_BOARD_ALERT_STAGE") or StageKind.ASSESS.value,
             matrix=MatrixSettings.from_env(env),
             revision=optional("FACTORY_BOARD_REVISION"),
         )
+
+    @property
+    def test_operator(self) -> str | None:
+        """The username the test operator's token stands for: this board's operator. None
+        without that token."""
+        return self.operator if self.test_operator_token_sha256 is not None else None
 
     def matrix_operator(self) -> str | None:
         """The operator's Matrix ID, which the bot invites: Synapse takes a user's localpart

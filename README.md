@@ -272,6 +272,7 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 | Caller | Token | Identity | Tier |
 |---|---|---|---|
 | The operator, in claude.ai | A Pocket ID login in the operator group, through FastMCP's `OIDCProxy` | `human:<username>` | `board_operator` |
+| The test operator, on a test board only | The test operator's token | `human:<operator>` | `board_operator` |
 | An interactive session | The session token, with the session's ID in the `X-Factory-Board-Session` header | `session:<id>` | `board_agent` |
 | The nightly | The nightly token | `process:nightly` | `board_process` |
 | The reconciler | The reconciler token | `process:reconciler` | `board_process` |
@@ -283,6 +284,9 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 - A static token is accepted only when the route header is exactly `private`. The private
   route must set that header and the public route must set it to `public`; a route that
   passes the client's own value through gives every tier to whoever knows a token.
+- The test operator's token gives the operator tier without a sign-in. It is for a second board
+  on which a script plays the operator (homelab#3107). A board with that token set refuses to
+  start unless `FACTORY_BOARD_OPERATOR` begins with `test-`, so never name a real operator so.
 - Every session holds the same token, so a session's ID is asserted, not proven.
 - The dispatcher's token is the tick's. Beside claiming, it reports what only the tick knows:
   `report_status` each pass and `report_run` for each run it collects
@@ -1855,7 +1859,8 @@ wake assess.
 | `FACTORY_BOARD_RECONCILER_TOKEN_SHA256` | The SHA-256 of the reconciler's token. Unset, that token is off |
 | `FACTORY_BOARD_DISPATCHER_TOKEN_SHA256` | The SHA-256 of the dispatcher's token. Unset, that token is off |
 | `FACTORY_BOARD_GATEWAY_TOKEN_SHA256` | The SHA-256 of the tool gateway's token. Unset, that token is off and no run is taken |
-| `FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256` | The SHA-256 of Alertmanager's token, for the hook only. Unset, the hook refuses every request. The seven hashes must differ, and none may be the hash of an empty token |
+| `FACTORY_BOARD_ALERTMANAGER_TOKEN_SHA256` | The SHA-256 of Alertmanager's token, for the hook only. Unset, the hook refuses every request. The eight hashes must differ, and none may be the hash of an empty token |
+| `FACTORY_BOARD_TEST_OPERATOR_TOKEN_SHA256` | Test boards only: the SHA-256 of the test operator's token ([Callers](#callers)). Unset, that token is off. Refused at start-up unless `FACTORY_BOARD_OPERATOR` begins with `test-` |
 | `FACTORY_BOARD_ALERT_STAGE` | The stage an alert-born item goes to: `assess` (the default) or `incident` ([The incident stage](#the-incident-stage)). Anything else is refused at start-up |
 | `FACTORY_BOARD_REVISION` | The full commit SHA the image was built from, which `result_schemas` reports. The Dockerfile sets it from the build argument `FACTORY_BOARD_REVISION`; empty or unset, the board reports none. Anything but 40 lower-case hex characters is refused at start-up |
 | `FACTORY_BOARD_SESSION_KEY` | The HMAC key of the overview page's cookies, at least 32 characters. Unset, every page path is 404 ([The overview page](#the-overview-page)) |
