@@ -43,7 +43,7 @@ renders each one's command and picks its machine, except where the writer picks:
 | `terraform-apply` | module (`talos`, `backblaze`, `desec`, `cloudflare`, `tailscale`, `hetzner`, `uptimerobot`, `silhouette`), the PR, `expected_plan` | `just plan-<module>`, then `just apply-<module>`; for `silhouette`, `just infra/silhouette/tf plan`, then `just infra/silhouette/tf apply`, both from the root of a `sometimeskind/factory` checkout | `workstation` |
 | `kubectl` | one of four actions: `rollout restart`, `create job` from a CronJob, `delete`, `annotate` (an Argo CD refresh), each with its namespace and names, checked against Kubernetes' name patterns | a bare `kubectl …` | `phone-vm`, or `workstation` with `break_glass` and its reason |
 | `music-tool` | a tool and its arguments | the tool call | `browser` |
-| `decision` | 2 to 10 distinct options; optionally the one its writer recommends, `recommended` and `recommended_reason` | none | none |
+| `decision` | 2 to 10 distinct options; optionally the one its writer recommends, `recommended` and `recommended_reason`, and the facts that options ask for, `fact_labels` | none | none |
 | `session` | a prompt, shown as free text | the prompt | `pilot` |
 | `manual` | a machine, and exactly one of `command`, in free text, and `steps`, where the steps are written: `repo`, `path` and `heading` | the command; with `steps` none, and a link to the file | the writer's: `browser`, `phone-vm`, `workstation`, `pilot`, or `other` with a `place` |
 
@@ -69,24 +69,35 @@ one sentence. They go together: one without the other is refused, and so is a nu
 option's. It is advice only. Nothing is preselected, and the operator answers as before. A
 decision without them has neither field.
 
-**What an answer holds** (homelab#4865). `answer` takes an `option` with an optional `note`, or a
-`text` alone when no option fits, and closes the decision as `answered` with one of these as its
-`result`:
+**An option may ask for a fact** (homelab#4899): something only the operator knows, such as a
+room's ID or what they saw, without which the option can't be acted on. `fact_labels` lists those
+options, each as `{"option": <its number, from 1>, "label": <what the fact is>}`. A label is one
+line of 1 to 100 characters. An option has one label at most, and a number that is no option's is
+refused. `get_item`, `list_items` and the page show each label with its option. A decision in
+which no option asks for a fact does not have the field.
+
+**What an answer holds** (homelab#4865). `answer` takes an `option`, with the `fact` it asks for
+and an optional `note`, or a `text` alone when no option fits, and closes the decision as
+`answered` with one of these as its `result`:
 
 | Given | `result` |
 |---|---|
 | `option` | `{"option": <its number, from 1>, "answer": <the option's text>}` |
-| `option` and `note` | the same, and `"note": <the note>` |
+| `option` and `fact` | the same, and `"fact": <the fact>` |
+| `option` and `note` | the same as without the note, and `"note": <the note>` |
 | `text` | `{"answer": <the text>}` |
 
+- An option with a label is refused without a `fact`, and the message names the label. A fact with
+  an option that asks for none, with a text or without an option is refused too. Each time the
+  item stays open. A `text` needs no fact, whatever the options ask for.
 - A note says something with the option, a condition for one, and changes nothing about which
   option was picked: whatever the number or the option's text decides (the decision after
   [two failed runs](#claims), an urgent incident's back-off, a close as not planned) is decided
   the same.
-- `note` and `text` are each 1 to 4000 characters. A note without an option, a note with a text,
-  an option with a text, and none of them are refused, and the item stays open.
-- The confirmation shows the note after the option, and every tool that shows the closed item has
-  it in the `result`: `get_item`, and an assess or plan run's `my_issue_items`.
+- `fact`, `note` and `text` are each 1 to 4000 characters. A note without an option, a note with a
+  text, an option with a text, and none of them are refused, and the item stays open.
+- The confirmation shows the fact and the note after the option, and every tool that shows the
+  closed item has them in the `result`: `get_item`, and an assess or plan run's `my_issue_items`.
 
 ## Layout
 
@@ -403,9 +414,9 @@ own database and nothing else: not Prometheus, not GitHub.
 | Page and part | Shows | From | Its age |
 |---|---|---|---|
 | You, the line on top | Whether the factory is running or paused, and each run that is going: its stage and its issue or PR (the stage alone for a run on neither). Why it is paused is on the factory's page | `pause_state`, `running_claims` | The time of the request |
-| You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, or where its steps are written with a link to the file, and a decision's options, the recommended one marked with its reason | `list_open` | The same |
+| You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, or where its steps are written with a link to the file, and a decision's options, each with the label of the fact it asks for, the recommended one marked with its reason | `list_open` | The same |
 | Streams | A line for each open issue with an open sub-issue, and what holds it up ([below](#what-holds-a-stream-up)); a tap opens it (a `<details>`, no script) to its open sub-issues, each with its title, number and what holds it. The number on top counts the lines that the operator holds. Other, the last line, has the open issues of no parent | `issue_snapshot`; `list_open`, `running_claims` and `list_claimable` for what holds them | When each repo's snapshot was received; for the items, claims and queue, the time of the request |
-| Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, the recommended one marked with its reason | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
+| Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, each with the label of the fact it asks for, the recommended one marked with its reason | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
 | Factory, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The time of the request |
 | Issues | Every open issue in the reconciler's snapshot, oldest first, with its state and the state's reason, and a parent's open sub-issues under it | `issue_snapshot` ([The issue snapshot](#the-issue-snapshot)) | When each repo's snapshot was received |
 | Factory, the pause and the seats | The pause with its reason, and an incident's with its incidents and the merges they blame. Each run that is going: its seat, stage, item, issue or PR, its minutes against the cap (marked once the claim ran out), and its turns, tool calls by tool name and last activity | `pause_state`, `running_claims`; the progress from `tick_status`, by the run's ID ([What the tick reports](#what-the-tick-reports)) | The time of the request; for the progress, the time of the tick's last pass (`at`) |
@@ -423,8 +434,8 @@ own database and nothing else: not Prometheus, not GitHub.
 - **Read-only.** The pages have no form and ask for no change. A claim that ran out is
   counted by the dispatcher's `list_claimable`, not by a page.
 - **Escaping.** Jinja2 escapes every value. Text an agent wrote (a summary, a command, a
-  step's heading, an option, a recommendation's reason, an issue's title) is shown as it is
-  written, with no Markdown.
+  step's heading, an option, a fact's label, a recommendation's reason, an issue's title) is
+  shown as it is written, with no Markdown.
 - **A decision's way to its working room** (homelab#4763). With `FACTORY_BOARD_LOBBY_URL` set, a
   decision that has a ticket shows, on You and on Decide, a "discuss" link to the lobby and the
   line to send there, `new <repo> <issue>`, as text to copy. The line makes the issue's working

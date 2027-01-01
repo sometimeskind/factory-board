@@ -186,6 +186,30 @@
   "creates": {
     "decision": {
       "$defs": {
+        "FactLabel": {
+          "additionalProperties": false,
+          "description": "The one fact an option asks the operator for, by the option's number from 1.",
+          "properties": {
+            "label": {
+              "maxLength": 100,
+              "minLength": 1,
+              "title": "Label",
+              "type": "string"
+            },
+            "option": {
+              "maximum": 10,
+              "minimum": 1,
+              "title": "Option",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "option",
+            "label"
+          ],
+          "title": "FactLabel",
+          "type": "object"
+        },
         "Ticket": {
           "additionalProperties": false,
           "description": "The issue an operator item belongs to.",
@@ -213,6 +237,15 @@
       },
       "additionalProperties": false,
       "properties": {
+        "fact_labels": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FactLabel"
+          },
+          "maxItems": 10,
+          "title": "Fact Labels",
+          "type": "array"
+        },
         "kind": {
           "const": "decision",
           "default": "decision",

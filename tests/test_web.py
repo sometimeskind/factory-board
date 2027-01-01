@@ -1474,6 +1474,31 @@ async def test_a_decision_s_recommended_option_is_marked(
         assert control not in page
 
 
+@pytest.mark.parametrize("path", [PAGE, DECIDE])
+async def test_an_option_shows_the_label_of_the_fact_it_asks_for(
+    settings: ServerSettings, store: Store, path: str
+) -> None:
+    # homelab#4899.
+    decision = choice(101, "cool it", "leave it", "sell it")
+    asking = {
+        "fact_labels": [{"option": 2, "label": f"press room {HOSTILE}"}],
+        "recommended": 2,
+        "recommended_reason": "It cools by itself",
+    }
+    item = await written(store, SESSION, replace(decision, fields={**decision.fields, **asking}))
+    plain = await written(store, SESSION, choice(102, "cool it", "leave it"))
+
+    # page_of finds no `<script` and no `<form` in it.
+    page = await page_of(settings, store, path)
+    options = entry_of(page, item).split('<ol class="options">', 1)[1]
+    first, second, third = (part.split("</li>", 1)[0] for part in options.split("<li>")[1:])
+    assert (first, third) == ("cool it", "sell it")
+    assert second.startswith("leave it")
+    assert f"<strong>Asks for:</strong> press room {ESCAPED}</p>" in second
+    assert "<strong>Recommended:</strong> It cools by itself</p>" in second
+    assert "Asks for" not in entry_of(page, plain)
+
+
 # A `matrix.to` link: a fragment with a query in it, and a character HTML escapes.
 LOBBY = "https://matrix.to/#/!lobby:example.test?via=example.test&via=other.example.test"
 LOBBY_LINK = f'<a href="{LOBBY.replace("&", "&amp;")}">discuss</a>'

@@ -172,6 +172,8 @@ class OperatorEntry:
     # The number of the option a decision's writer recommends, from 1, and why.
     recommended: int | None = None
     recommended_reason: str | None = None
+    # For each option, in their order, the label of the fact it asks for; None for no fact.
+    fact_labels: tuple[str | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -474,11 +476,14 @@ def _operator_entry(item: Item, now: datetime) -> OperatorEntry:
         return entry
     if item.kind == OperatorKind.DECISION.value:
         fields = shown["fields"]
+        options = tuple(fields["options"])
+        labels = {asked["option"]: asked["label"] for asked in fields.get("fact_labels", ())}
         entry = replace(
             entry,
-            options=tuple(fields["options"]),
+            options=options,
             recommended=fields.get("recommended"),
             recommended_reason=fields.get("recommended_reason"),
+            fact_labels=tuple(labels.get(number) for number in range(1, len(options) + 1)),
         )
     return replace(
         entry,
