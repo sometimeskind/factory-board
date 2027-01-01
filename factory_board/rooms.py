@@ -28,6 +28,9 @@ to that one room instead, and no room is made, invited to or looked for by its k
   notice in its page's thread, or in the main timeline when that page was never sent there. Each
   carries what it tells in a field of its own (`EVENT_FIELD` in matrix.py), for the daemon that
   reads the room.
+- **The factory's stops are posted too** (homelab#4902, migrations/0060_operations_stops.sql): a
+  pause and its resume, and a gate, each in the main timeline, and a notice in the gate's thread
+  once a run starts.
 
 Nothing here reads a message.
 """
@@ -58,8 +61,9 @@ LEASE_SECONDS = 120
 INVITE_SECONDS = 20.0
 MAX_WAIT_SECONDS = 1800.0
 
-# The kind of an event that goes in its page's thread, as a notice (migrations/0058).
-UPDATE = "incident-update"
+# The kinds of event that go in a thread, as a notice: a page's (migrations/0058) and a gate's
+# (migrations/0060).
+IN_THREAD = frozenset({"incident-update", "gate-open"})
 # Why a post waits for the Operations room, as the metric's `reason`: its alias names no room,
 # the board is not in that room, or another account than the configured bot made it.
 NO_ROOM = "operations-room-missing"
@@ -89,7 +93,10 @@ class RoomSender:
     async def send_due(self) -> float:
         """One pass: every post that is due, until none is or Synapse is out. Answers how many
         seconds Synapse asked to be left alone, 0 for none."""
-        while (post := await self._store.take_post(CALLER, LEASE_SECONDS)) is not None:
+        operations = self._operations is not None
+        while (
+            post := await self._store.take_post(CALLER, LEASE_SECONDS, operations=operations)
+        ) is not None:
             try:
                 async with asyncio.timeout(TRY_SECONDS):
                     if self._operations is None:
@@ -129,16 +136,14 @@ class RoomSender:
     async def _deliver_to(self, operations: OperationsRoom, post: RoomPost) -> tuple[str, str]:
         """Sends a post to the Operations room. Answers the message's event and the room's ID."""
         room = await self._operations_room(operations)
-        kind, item, page = await self._store.post_place(CALLER, post, room)
-        # No `cause`: that is a pause's.
-        event = {"kind": kind} if item is None else {"kind": kind, "item": item}
-        update = kind == UPDATE
+        event, head = await self._store.post_place(CALLER, post, room)
+        threaded = event["kind"] in IN_THREAD
         sent = await self._matrix.send(
             room,
             post.txn_id,
             post.body,
-            notice=update,
-            thread=page if update else None,
+            notice=threaded,
+            thread=head if threaded else None,
             event=event,
         )
         return sent, room

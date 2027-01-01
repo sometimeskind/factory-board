@@ -68,6 +68,7 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
             store = Store(
                 pool,
                 matrix=settings.matrix is not None,
+                operations=settings.matrix is not None and settings.matrix.operations is not None,
                 operator=f"human:{settings.operator}",
             )
             auth, static = build_auth(settings, postgres_store(proxy_pool), store.run_for_token)

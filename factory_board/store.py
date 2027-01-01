@@ -833,7 +833,7 @@ class RoomPost:
     room_id: str | None
     txn_id: str
     body: str
-    # What it tells of: `page`, `repeat`, `folded`, `resolved` or `run`.
+    # What it tells of, such as `page`, `run` or `pause` (the outbox's CHECK lists them).
     kind: str
     # The keys whose room was made again for this post.
     remade: tuple[str, ...] = ()
@@ -1116,6 +1116,7 @@ class Store:
         *,
         new_id: Callable[[], str] = new_item_id,
         matrix: bool = False,
+        operations: bool = False,
         operator: str = "",
     ) -> None:
         self._pool = pool
@@ -1123,6 +1124,9 @@ class Store:
         # Whether Matrix is configured: only then is a post for an incident room queued
         # (migrations/0037_incident_room_posts.sql), here or by the database.
         self._matrix = matrix
+        # Whether the Operations room is configured too: only then does the database queue a post
+        # about a pause or a gate (migrations/0060_operations_stops.sql).
+        self._operations = operations
         # The operator's identity, `human:<name>`: who holds the item the database writes about
         # an incident's pause (migrations/0051_incident_pause_lift.sql) and the report of a
         # serious incident (migrations/0052_incident_report.sql). Without one they are held by
@@ -1132,8 +1136,8 @@ class Store:
     @asynccontextmanager
     async def _as(self, caller: Caller) -> AsyncGenerator[Connection]:
         """One transaction as the caller's tier, with board.actor set to their identity,
-        board.matrix to whether Matrix is configured and board.operator to the operator's
-        identity."""
+        board.matrix to whether Matrix is configured, board.operations to whether the Operations
+        room is, and board.operator to the operator's identity."""
         try:
             async with self._pool.connection() as conn, conn.transaction():
                 await conn.execute(
@@ -1142,8 +1146,14 @@ class Store:
                 await conn.execute(
                     "SELECT set_config('board.actor', %s, true), "
                     "set_config('board.matrix', %s, true), "
+                    "set_config('board.operations', %s, true), "
                     "set_config('board.operator', %s, true)",
-                    (caller.identity, "on" if self._matrix else "off", self._operator),
+                    (
+                        caller.identity,
+                        "on" if self._matrix else "off",
+                        "on" if self._operations else "off",
+                        self._operator,
+                    ),
                 )
                 yield conn
         except psycopg.Error as exc:
@@ -1938,46 +1948,55 @@ class Store:
         except psycopg.Error:
             log.exception("the %s post for %s could not be queued", kind, key)
 
-    async def take_post(self, caller: Caller, lease_seconds: int) -> RoomPost | None:
-        """The next post to try, leased, or None: none is due, or one is out already. The
-        Matrix sender only, as for the five below."""
+    async def take_post(
+        self, caller: Caller, lease_seconds: int, *, operations: bool = False
+    ) -> RoomPost | None:
+        """The next post to try, leased, or None: none is due, or one is out already. A post for
+        the Operations room is handed out only with `operations`. The Matrix sender only, as for
+        the five below."""
         async with self._as(caller) as conn:
             cur = await conn.execute(
                 "SELECT post, attempt, room_key, room_name, room_id, txn_id, body, "
                 "(SELECT o.kind FROM matrix_outbox AS o WHERE o.id = post), remade "
-                "FROM matrix_take(%s)",
-                (lease_seconds,),
+                "FROM matrix_take(%s, %s)",
+                (lease_seconds, operations),
             )
             row = await cur.fetchone()
         return None if row is None else RoomPost(*row[:-1], remade=tuple(row[-1]))
 
     async def post_place(
         self, caller: Caller, post: RoomPost, room_id: str
-    ) -> tuple[str, str | None, str | None]:
-        """What a taken post tells the Operations room (its event's kind); the item of the page
-        it belongs to, or None on a post from before migrations/0058_operations_room.sql; and
-        the event that page became in the room `room_id`, or None when it was never sent
+    ) -> tuple[dict[str, str], str | None]:
+        """What a taken post tells the Operations room, as its event: the `kind`, with the `item`
+        it is about and a pause's `cause` where it has them (no item on a post from before
+        migrations/0058_operations_room.sql). And the event that the head of its thread, its
+        page or a gate's post, became in the room `room_id`, or None when it was never sent
         there."""
         async with self._as(caller) as conn:
             cur = await conn.execute(
                 """
-                SELECT o.event_kind, o.page_item, (
+                SELECT o.event_kind, o.page_item, o.cause, COALESCE((
+                    SELECT head.event_id FROM matrix_outbox AS head
+                    WHERE head.id = o.head AND head.event_room = %(room)s
+                ), (
                     SELECT page.event_id FROM matrix_outbox AS page
                     WHERE page.page_item = o.page_item
                       AND page.kind = 'page'
                       AND page.id < o.id
-                      AND page.event_room = %s
+                      AND page.event_room = %(room)s
                     ORDER BY page.id
                     LIMIT 1
-                )
+                ))
                 FROM matrix_outbox AS o
-                WHERE o.id = %s
+                WHERE o.id = %(post)s
                 """,
-                (room_id, post.id),
+                {"room": room_id, "post": post.id},
             )
             row = await cur.fetchone()
         assert row is not None
-        return row[0], row[1], row[2]
+        kind, item, cause, head = row
+        event = {"kind": kind, "item": item, "cause": cause}
+        return {name: value for name, value in event.items() if value is not None}, head
 
     async def post_sent(
         self,
