@@ -109,6 +109,16 @@ pre {
   white-space: pre-wrap;
 }
 
+/* Streams: an issue's title, and under it what holds it up. */
+.stream summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.top, .why { display: flex; gap: 8px; align-items: baseline; }
+.top > :not(.line), .why .tag { flex: none; }
+.why { font-size: 15px; }
+.tag.you { background: var(--you-bg); border-color: var(--you-bg); color: var(--you); }
+.chunks { list-style: none; padding: 0; }
+.chunks li { padding: 8px 0; }
+.chunks .why { margin-top: 4px; }
+
 /* Decide, and a decision opened on You. */
 article { padding: 14px 0; border-bottom: 1px solid var(--line); }
 .options li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }

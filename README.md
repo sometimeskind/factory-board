@@ -11,8 +11,8 @@ It is built for one homelab's pipeline and is not a general to-do service.
 Live in the homelab's cluster (homelab `kubernetes/factory-board/`): the operator uses it
 through the claude.ai connector, the homelab's sessions and nightly write items for the
 operator, and the factory's tick reconciles, dispatches and closes runs through it. The
-overview page shows what needs the operator, the open decisions, the issues and the factory,
-read-only ([The overview page](#the-overview-page), homelab#3090).
+overview page shows what needs the operator, what holds up each parent issue, the open
+decisions, the issues and the factory, read-only ([The overview page](#the-overview-page), homelab#3090).
 
 ## Items
 
@@ -271,17 +271,18 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 ## The overview page
 
 Pages for the operator's phone or browser, beside the MCP on the same port
-(`factory_board/web.py`). Two are screens with a tab in the bar at the bottom of every page: You
-(what needs the operator) and Decide (every open decision, by work stream). Links on You lead
-to the rest: where every open issue stands, and what the factory is doing ([What each page
+(`factory_board/web.py`). Three are screens with a tab in the bar at the bottom of every page: You
+(what needs the operator), Streams (what holds up each parent issue) and Decide (every open
+decision, by work stream). Links on You lead to the rest: where every open issue stands, and what the factory is doing ([What each page
 shows](#what-each-page-shows)).
 
 ### The next version of the page
 
 `docs/mockups/phone-screens.html` shows the page as it is to become on a phone (homelab#3090,
-chunks 9 to 16): the screens You, Floor, Streams and Decide. You and Decide are built, to read
-only (homelab#4811); Streams, Floor and answering from the page are not. Open the file in a
-browser. Every item in it is invented.
+chunks 9 to 16): the screens You, Floor, Streams and Decide. You and Decide (homelab#4811) and
+Streams (homelab#4862) are built, to read only; Floor, answering from the page, and the closed
+and unfiled chunks of a stream with the count done are not. Open the file in a browser. Every
+item in it is invented.
 
 - **Take from it** which screens there are, what each shows and in what order, the wording, and
   how answering several decisions goes: choose, review, send, a result for each.
@@ -294,7 +295,8 @@ browser. Every item in it is invented.
 
 | Path | Does |
 |---|---|
-| `GET /board` | You. Signed out, it starts the sign-in, as the three below do |
+| `GET /board` | You. Signed out, it starts the sign-in, as the four below do |
+| `GET /board/streams` | Streams |
 | `GET /board/decide` | Decide |
 | `GET /board/issues` | The issues |
 | `GET /board/factory` | The factory |
@@ -314,7 +316,7 @@ read.
 **The sign-in** is an authorization-code flow against Pocket ID with the board's own client
 (`FACTORY_BOARD_OIDC_CLIENT_ID` and `_SECRET`), not through the MCP's login proxy:
 
-1. A signed-out request to one of the four pages, or any request to `/board/login`, is
+1. A signed-out request to one of the five pages, or any request to `/board/login`, is
    redirected to Pocket ID's authorization endpoint (from `FACTORY_BOARD_OIDC_CONFIG_URL`) with
    the scopes `openid profile groups`, a fresh `state` and `nonce`, and a PKCE challenge
    (`S256`). The three, with the PKCE verifier, are held in the pre-login cookie.
@@ -362,6 +364,7 @@ own database and nothing else: not Prometheus, not GitHub.
 |---|---|---|---|
 | You, the line on top | Whether the factory is running or paused, and each run that is going: its stage and its issue or PR (the stage alone for a run on neither). Why it is paused is on the factory's page | `pause_state`, `running_claims` | The time of the request |
 | You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, and a decision's options, the recommended one marked with its reason | `list_open` | The same |
+| Streams | A line for each open issue with an open sub-issue, and what holds it up ([below](#what-holds-a-stream-up)); a tap opens it (a `<details>`, no script) to its open sub-issues, each with its title, number and what holds it. The number on top counts the lines that the operator holds. Other, the last line, has the open issues of no parent | `issue_snapshot`; `list_open`, `running_claims` and `list_claimable` for what holds them | When each repo's snapshot was received; for the items, claims and queue, the time of the request |
 | Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, the recommended one marked with its reason | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
 | Factory, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The time of the request |
 | Issues | Every open issue in the reconciler's snapshot, oldest first, with its state and the state's reason, and a parent's open sub-issues under it | `issue_snapshot` ([The issue snapshot](#the-issue-snapshot)) | When each repo's snapshot was received |
@@ -373,7 +376,7 @@ own database and nothing else: not Prometheus, not GitHub.
 
 - **Not on any page**, since the board does not hold it: the gates' shares, a weekly forecast,
   and the model of a run that is going (a run's record names it, once the run is collected).
-- **Usage, throughput and cost** are on the factory's page only, never on You or Decide.
+- **Usage, throughput and cost** are on the factory's page only, never on the three screens.
 - **A run's points** are how far the weekly window rose while it went. Runs side by side count
   the same points twice, and a run over which the window was reset counts none.
 - **Times** are in UTC, each with how long ago or ahead it is.
@@ -407,6 +410,38 @@ has it:
 
 The streams are in the order of their first decision, and a stream's decisions in the order You
 would list them: what can be done now (urgent first, then the oldest), waiting, deferred.
+
+#### What holds a stream up
+
+A line of Streams is worked out from the parent's open sub-issues and the items about them, not
+from the parent's own `state` or a run on the parent itself. The operator's items about the
+parent count too. The line names the first of these that applies, and the issue it is on when
+that is not the parent:
+
+| Shown under | Holder | From |
+|---|---|---|
+| Decision | A `decision` item | `list_open`. An operator's item is about an issue when its subject or its `ticket` names it. One with `holds` false is no holder, and a deferred one is a date |
+| Session | A `session` item | The same |
+| By hand | A `terraform-apply`, `kubectl`, `music-tool` or `manual` item | The same |
+| Approval | A `pr-approve` or `pr-merge` item | The same |
+| Agents | A run on the issue, with its stage and minutes | `running_claims` |
+| Agents | An item on the issue that a run may be started on | `list_claimable` |
+| Agents | The snapshot's state `pipeline`, with its reason: the open item is on the issue's PR, or not ready for a run | `issue_snapshot` |
+| Date | A deferred item of the operator's, or the snapshot's state `waiting` with its reason | `list_open`, `issue_snapshot` |
+| No word | The snapshot's `reason` of a sub-issue | `issue_snapshot` |
+
+- **Of several items of one kind** the line names the one You would list first. An item that
+  waits on another one still counts, and is marked `[waiting]`.
+- **The order**: the lines the operator holds first, and of these the ones with an urgent item,
+  marked `[urgent]` also when the line names another item. Then the rest, in the table's order.
+- **A sub-issue that is itself a parent** has a line of its own, and shows under its parent what
+  that line says.
+- **`[incomplete]`** marks a parent with open sub-issues in repos the snapshot does not cover
+  (`outside_sub_issues`): they are counted when the line is opened, and not listed.
+- **Other** has every open issue that has no open sub-issue and whose parent, if it has one, is
+  not in the snapshot. It is always last, whoever holds its issues.
+- An item about no open issue of the snapshot is not on Streams. You has every item of the
+  operator's.
 
 ## Tools
 
@@ -845,7 +880,8 @@ board stores what the reconciler computes (homelab#4122, `migrations/0033_issue_
   `outside_sub_issues`, how many of its open sub-issues are in repos the snapshot does not
   cover (a whole number from 0 to 100, and 0 when left out; homelab#4795,
   `migrations/0057_snapshot_outside_sub_issues.sql`). Decide reads that count to tell a work
-  stream ([A decision's work stream](#a-decisions-work-stream)); no page shows it yet.
+  stream ([A decision's work stream](#a-decisions-work-stream)), and Streams marks such a parent
+  incomplete ([What holds a stream up](#what-holds-a-stream-up)).
 - Every field is typed and bounded: an unknown field, a state outside the list, a string past
   its bound, with a control or format character or with a space at either end, a count
   outside its range or not a whole number, an issue in a repo not named or listed twice, and
