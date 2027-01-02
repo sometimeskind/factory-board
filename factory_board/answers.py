@@ -6,7 +6,7 @@ It is one task beside the server, started only when the Operations room is confi
 (`operations_room` in rooms.py), and only the messages of the operator's account.
 
 - **A reply to a decision's post, or a message in its thread**, answers it when its text is one of
-  the forms of an option: `1`, or `1, but ...`, `1 but ...` and `1: ...`, where the rest is the note.
+  the forms of an option: `1`, or with the rest as the note `1, but ...`, `1 but ...` or `1: ...`.
 - **`answer <id> ...`**, anywhere in the room, takes the same forms and also a text alone.
 - **Everything else is conversation**: nothing is recorded and nothing is said.
 - **What became of an answer** is queued for the decision's thread: what was recorded, or why
