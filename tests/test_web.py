@@ -54,7 +54,15 @@ from test_incident_fold import HOLDER, held_page
 from factory_board import overview
 from factory_board.auth import build_auth
 from factory_board.config import ServerSettings
-from factory_board.overview import STREAM_COLOURS, Factory, Floor, Overview, Waiting
+from factory_board.overview import (
+    REPLAY,
+    STREAM_COLOURS,
+    Factory,
+    Floor,
+    Overview,
+    Replay,
+    Waiting,
+)
 from factory_board.server import Verbs
 from factory_board.store import (
     Caller,
@@ -81,6 +89,7 @@ from factory_board.web import (
     PAGES,
     PATHS,
     REVIEW,
+    SCRIPT,
     SESSION_COOKIE,
     SESSION_SECONDS,
     STREAMS,
@@ -343,7 +352,7 @@ def nothing(now: datetime) -> Overview:
         grants=(),
         issues=IssueSnapshot((), ()),
         factory=factory,
-        floor=Floor(line=(), beside=(), tray=(), marks=()),
+        floor=Floor(line=(), beside=(), tray=(), replay=Replay(now - REPLAY, now, ()), marks=()),
     )
 
 
@@ -411,13 +420,15 @@ def attributes(header: str) -> dict[str, str]:
     return found
 
 
-def assert_secured(response: httpx.Response) -> None:
-    """The whole policy: no script, no style but the board's own, nothing from another host."""
+def assert_secured(response: httpx.Response, scripts: str = "'none'") -> None:
+    """The whole policy: no script, no style but the board's own, nothing from another host.
+    Floor's own has `'self'` for `scripts`, the board's: still no inline one, which would need
+    `'unsafe-inline'`, a nonce or a hash."""
     policy = response.headers["content-security-policy"]
     directives = {part.split()[0]: part.split()[1:] for part in policy.split(";")}
     assert directives == {
         "default-src": ["'none'"],
-        "script-src": ["'none'"],
+        "script-src": [scripts],
         "style-src": ["'self'"],
         "base-uri": ["'none'"],
         "form-action": ["'self'"],
@@ -840,13 +851,32 @@ async def test_the_stylesheet_is_served_to_any_browser_on_the_private_route(
     assert "@import" not in response.text
 
 
-def test_the_package_holds_every_template_and_the_stylesheet() -> None:
+async def test_floor_s_script_is_served_to_any_browser_on_the_private_route(
+    settings: ServerSettings, pocket_id: PocketId
+) -> None:
+    async with served(settings, Clock()) as client:
+        response = await get(client, SCRIPT, PRIVATE)
+    assert response.status_code == 200
+    assert_secured(response)
+    # With nosniff the browser runs it by this type alone.
+    assert response.headers["content-type"].startswith("text/javascript")
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert set_cookies(response) == {}
+    assert pocket_id.discovery_reads == 0
+    # It loads nothing, and makes no HTML or code of a text that it reads from the page.
+    loads = ("://", "fetch", "XMLHttpRequest", "import")
+    makes = ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval", "Function(")
+    for word in (*loads, *makes):
+        assert word not in response.text, word
+
+
+def test_the_package_holds_every_template_the_stylesheet_and_the_script() -> None:
     """The tests run from the source tree; the image installs only what this table names."""
     root = Path(__file__).resolve().parent.parent
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     patterns = project["tool"]["setuptools"]["package-data"]["factory_board"]
     names = {file.name for file in (root / "factory_board" / "templates").iterdir()}
-    assert {"board.css", *PAGES.values()} <= names
+    assert {"board.css", "floor.js", *PAGES.values()} <= names
     for name in names:
         assert any(fnmatch(f"templates/{name}", pattern) for pattern in patterns), name
 
@@ -863,7 +893,7 @@ async def page_of(settings: ServerSettings, store: Store, path: str = PAGE) -> s
     async with served(settings, read=partial(overview.read, store)) as client:
         response = await get(client, path, PRIVATE, cookies)
     assert response.status_code == 200, response.text
-    assert_secured(response)
+    assert_secured(response, scripts="'self'" if path == FLOOR else "'none'")
     # Each form on it is a POST to a verb's path and carries this session's CSRF token. Two
     # pages have such forms, and Decide has one, which goes to its review.
     token = Signer(SESSION_KEY).csrf(cookies[SESSION_COOKIE])
@@ -874,8 +904,10 @@ async def page_of(settings: ServerSettings, store: Store, path: str = PAGE) -> s
         assert f'<input type="hidden" name="csrf" value="{token}">' in form.split("</form>")[0]
     assert not forms or path in (PAGE, FACTORY, DECIDE)
     assert path != DECIDE or len(forms) <= 1
-    # It holds no script, whatever the store holds.
-    assert "<script" not in response.text
+    # It holds no script, whatever the store holds, but Floor's one tag for the board's own.
+    tag = f'<script src="{SCRIPT}" defer></script>'
+    assert response.text.count(tag) == (path == FLOOR)
+    assert "<script" not in response.text.replace(tag, "")
     # The policy refuses a style in the page: it has the board's stylesheet, and no other.
     assert "<style" not in response.text
     assert ' style="' not in response.text
@@ -2191,6 +2223,105 @@ async def test_floor_shows_a_run_on_neither_an_issue_nor_a_pull_request(
     assert "href=" not in incident
 
 
+def replay_of(page: str) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """The data of Floor's replay as the page has it, escapes and all: its own, and each run's."""
+    section = page.split('id="replay"', 1)[1].split("</section>", 1)[0]
+    own, _, listed = section.partition("<ol hidden>")
+    data = [
+        {name: value for name, value in re.findall(r'data-(\w+)="([^"]*)"', part)}
+        for part in (own, *listed.split("<li ")[1:])
+    ]
+    return data[0], data[1:]
+
+
+def went(conn: psycopg.Connection, run: str, began: int, ended: int | None = None) -> None:
+    """Move time: the run began this many minutes ago with a cap of 30, and ended this many
+    minutes ago or is still going."""
+    conn.execute(
+        "UPDATE claims SET claimed_at = now() - make_interval(mins => %(began)s), "
+        "expires_at = now() - make_interval(mins => %(began)s) + interval '40 minutes', "
+        "ended_at = now() - make_interval(mins => %(ended)s::int) WHERE run = %(run)s",
+        {"began": began, "ended": ended, "run": run},
+    )
+
+
+async def test_floor_s_replay_holds_the_claims_of_the_last_hours(
+    settings: ServerSettings, store: Store, conn: psycopg.Connection
+) -> None:
+    # Issue 12 has closed, so only the Order list of its parent still names it.
+    order = (planned(1, "Oil the press", 12, closed=True),)
+    await store.report_issues(
+        RECONCILER,
+        [REPO],
+        [reported(10, "Widget press", order=order), reported(11, f"Cool {HOSTILE}", 10)],
+    )
+    # A run on issue 11 opened pull request 202, which a run reviews now.
+    await work_on(store, 11)
+    (claim,) = await store.running_claims(OPERATOR)
+    opened = {"outcome": "ready", "pr": {"repo": REPO, "number": 202}}
+    await store.close_item(RUN, claim.item_id, Resolution.DONE, opened)
+    went(conn, "20260101-work-01", 150, 100)
+    await running(store, "20260101-review-01", "tokyo", 202)
+    went(conn, "20260101-review-01", 12)
+    # One that was going when the window began, and one that had ended by then.
+    for run, seat, number, began, ended in (
+        ("20260101-review-02", "seoul", 203, 7 * 60, 5 * 60),
+        ("20260101-review-03", "hanoi", 204, 8 * 60, 6 * 60 + 5),
+    ):
+        item = await running(store, run, seat, number)
+        await store.release_claim(DISPATCHER, item.id, "stopped")
+        went(conn, run, began, ended)
+    done = await written(store, RECONCILER, replace(stage("assess", 12), urgent=True))
+    await store.claim_item(
+        DISPATCHER, done.id, "20260101-assess-01", 30, seat="cairo", seat_type="normal"
+    )
+    await store.release_claim(DISPATCHER, done.id, "stopped")
+    went(conn, "20260101-assess-01", 90, 80)
+
+    page = await page_of(settings, store, FLOOR)
+    window, runs = replay_of(page)
+    until = int(window["until"])
+    assert until - int(window["since"]) == 6 * 60 * 60
+
+    # In the order they began, each with the minutes before now that it began and ended.
+    def ago(run: dict[str, str]) -> tuple[int, int]:
+        return round((until - int(run["start"])) / 60), round((until - int(run["end"])) / 60)
+
+    assert [(run["stage"], *ago(run)) for run in runs] == [
+        ("review", 420, 300),
+        ("work", 150, 100),
+        ("assess", 90, 80),
+        ("review", 12, 0),
+    ]
+    assert {run["cap"] for run in runs} == {"30"}
+    other, work, assess, review = runs
+    # The runs on issue 11 and on its pull request have one crate, with the stream's mark.
+    crate = {"crate": f"{REPO}#11", "label": "repo#11", "letter": "A", "colour": "1"}
+    title = {"title": f"Cool {ESCAPED}", "urgent": "no"}
+    for run in (work, review):
+        assert run.items() >= (crate | title).items()
+    # So has the closed issue, whose title is not known any more.
+    closed = {"crate": f"{REPO}#12", "label": "repo#12", "title": "", "urgent": "yes"}
+    assert assess.items() >= (closed | {"letter": "A", "colour": "1"}).items()
+    # A pull request that no run opened is its own crate, and in no stream.
+    alone = {"crate": f"pr {REPO}#203", "label": "repo#203", "letter": "", "colour": ""}
+    assert other.items() >= alone.items()
+    assert "one crate for each issue" in page
+
+
+async def test_floor_s_replay_is_hidden_until_the_script_shows_it(
+    settings: ServerSettings, store: Store
+) -> None:
+    page = await page_of(settings, store, FLOOR)
+    assert 'id="replay"' not in page
+    assert "No run in the last 6 hours, so there is nothing to replay." in page
+    await running(store, "20260101-review-01", "tokyo", 202)
+    page = await page_of(settings, store, FLOOR)
+    (section,) = re.findall(r'<section [^>]*id="replay"[^>]*>', page)
+    assert section.endswith(" hidden>")
+    assert "nothing to replay" not in page
+
+
 async def test_a_stored_status_that_does_not_read_as_one_does_not_cost_the_page(
     settings: ServerSettings, store: Store
 ) -> None:
@@ -2226,7 +2357,7 @@ async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: S
     await store.report_issues(RECONCILER, [REPO], issues)
     await store.set_pause(OPERATOR, f"Stop {HOSTILE}")
 
-    # page_of finds no `<script` in any of them.
+    # page_of finds no `<script` in any of them but Floor's own.
     you = await page_of(settings, store)
     assert f"echo {ESCAPED}" in entry_of(you, command)
     assert f"Ask {ESCAPED}" in entry_of(you, prompt)
@@ -2332,11 +2463,13 @@ async def test_nothing_is_read_for_a_signed_out_browser_or_off_the_private_route
     assert readers == [Caller(Tier.OPERATOR, "human:olive")] * len(PAGES)
     kept = (REPO, "idget", "tokyo", "start-limit")
     assert all(any(text in page for page in pages) for text in kept)
-    # Each page and the login start the sign-in; the stylesheet is the same for everyone.
+    # Each page and the login start the sign-in; the stylesheet and the script are the same for
+    # everyone.
     statuses = [response.status_code for response in signed_out]
     assert dict(zip(PATHS, statuses, strict=True)) == {
         **dict.fromkeys((*PAGES, LOGIN), 302),
         STYLESHEET: 200,
+        SCRIPT: 200,
         CALLBACK: 400,
     }
     assert {response.status_code for response in off_route} == {404}

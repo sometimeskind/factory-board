@@ -109,7 +109,7 @@ and an optional `note`, or a `text` alone when no option fits, and closes the de
 | `factory_board/store.py` | The store: items, their edges and replies, read and written as the caller's tier |
 | `factory_board/listener.py` | The MCP's listener and how it stops ([Tools](#tools)) |
 | `factory_board/hook.py` | The Alertmanager hook, on a port of its own ([The Alertmanager hook](#the-alertmanager-hook)) |
-| `factory_board/web.py`, `factory_board/templates/` | The overview's pages, their stylesheet, the browser sign-in and the verbs' forms ([The overview page](#the-overview-page)) |
+| `factory_board/web.py`, `factory_board/templates/` | The overview's pages, their stylesheet, Floor's script, the browser sign-in and the verbs' forms ([The overview page](#the-overview-page)) |
 | `factory_board/overview.py` | What the pages show, read from the store ([What each page shows](#what-each-page-shows)) |
 | `factory_board/decide.py` | What Decide's form holds, and the answers it makes ([Answering on Decide](#answering-on-decide)) |
 | `factory_board/matrix.py` | A Matrix client that acts as the bot `@factory` ([Matrix](#matrix)) |
@@ -335,13 +335,13 @@ shows](#what-each-page-shows)).
 `docs/mockups/phone-screens.html` shows the page as it is to become on a phone (homelab#3090,
 chunks 9 to 16): the screens You, Floor, Streams and Decide. You and Decide (homelab#4811),
 Streams (homelab#4862, and its chunks with the count done, homelab#4908), the verbs on You and
-answering on Decide (homelab#4907) and Floor (homelab#4909) are built; Floor's replay of the last
-hours is not. Open the file in a browser. Every item in it is invented.
+answering on Decide (homelab#4907), and Floor with its replay (homelab#4909) are built. Open the
+file in a browser. Every item in it is invented.
 
 - **Take from it** which screens there are, what each shows and in what order, the wording, and
   how answering several decisions goes: choose, review, send, a result for each.
 - **Don't take its code.** It is one file that draws itself with an inline script and loads its
-  fonts from Google. The page renders on the server, and its `Content-Security-Policy` allows
+  fonts from Google. The pages render on the server, and their `Content-Security-Policy` allows
   neither.
 - Where it and homelab#3090 differ, the issue is right.
 
@@ -356,6 +356,7 @@ hours is not. Open the file in a browser. Every item in it is invented.
 | `GET /board/issues` | The issues |
 | `GET /board/factory` | The factory |
 | `GET /board/board.css` | The pages' stylesheet (`templates/board.css`). It holds no board data and needs no sign-in |
+| `GET /board/floor.js` | The script of [Floor's replay](#floors-replay) (`templates/floor.js`). It holds no board data and needs no sign-in |
 | `GET /board/login` | Starts the sign-in |
 | `GET /board/callback` | Where Pocket ID sends the browser back |
 | `POST /board/verbs/<verb>` | One path for each verb the pages have ([The verbs on the pages](#the-verbs-on-the-pages)). Signed out, it changes nothing and starts no sign-in |
@@ -367,7 +368,7 @@ hours is not. Open the file in a browser. Every item in it is invented.
 the image can ship before the cluster has the key. The MCP endpoint and its auth are the same
 either way.
 
-**Private route only.** On every page path, the stylesheet, the login and the callback
+**Private route only.** On every page path, the stylesheet, the script, the login and the callback
 included, a request whose route header (`FACTORY_BOARD_ROUTE_HEADER`) is not exactly one
 `private` gets 404, before anything else: before a redirect to Pocket ID and before a cookie is
 read.
@@ -406,11 +407,16 @@ Path=/board`.
 A session cookie that is tampered with, signed with another key, expired or absent counts as
 signed out: the page starts the sign-in again. There is no logout yet.
 
-**Every page response** carries a `Content-Security-Policy` that allows no script at all
+**Every page response** but Floor's carries a `Content-Security-Policy` that allows no script at all
 (`default-src 'none'; script-src 'none'`, no `unsafe-inline`), `Cache-Control: no-store` and
 `Referrer-Policy: no-referrer`. The one thing a page loads is the board's own stylesheet
 (`style-src 'self'`): a `<style>` element, a `style` attribute and anything from another host
 are refused, web fonts included.
+
+**Floor alone has a script**, for its replay. Its policy has `script-src 'self'` and is otherwise the
+same: a script the board serves itself runs, and an inline one or one from another host does not.
+What the script plays is in the page, so it makes no request of its own. Floor has no form, so no
+page that changes something runs a script.
 
 ### The verbs on the pages
 
@@ -497,7 +503,8 @@ own database and nothing else: not Prometheus, not GitHub.
 | You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, or where its steps are written with a link to the file, and a decision's options, each with the label of the fact it asks for, the recommended one marked with its reason; the gateway's run of its command, with how it ended and its output; and [the verbs](#the-verbs-on-the-pages) that apply to it | `list_open` | The same |
 | Floor, the stages | Every stage, as a machine: the item each of its runs works on, the run's minutes against the stage's cap (marked once the claim ran out), the title of the item's issue, and its queue, the items a run may be started on now. A stage with no run is idle. The line an issue goes down comes first (assess, plan, work, review, deploy-check), the other stages beside it | `running_claims`, `list_claimable`; the titles from `issue_snapshot` | The time of the request; for the titles, when each repo's snapshot was received |
 | Floor, the tray | The operator's items that can be done now, as many as You counts, the urgent ones first and then the oldest. A tap leads to the item on You. Those deferred or waiting on another item are counted under it | `list_open` | The time of the request |
-| Floor, the work streams | The streams of the items on the page, each with the letter and the colour its items have ([below](#a-work-streams-mark-on-floor)) | `issue_snapshot`, `issues_of_prs` | When each repo's snapshot was received |
+| Floor, the replay | The runs of the last 6 hours, played on the stages' machines ([below](#floors-replay)) | `claims_since`; the issues, streams and titles from `issues_of_prs` and `issue_snapshot` | The time of the request; for the streams and titles, when each repo's snapshot was received |
+| Floor, the work streams | The streams of the items on the page and of the replay's, each with the letter and the colour its items have ([below](#a-work-streams-mark-on-floor)) | `issue_snapshot`, `issues_of_prs` | When each repo's snapshot was received |
 | Streams | A line for each open issue with an open sub-issue or an Order list, and what holds it up ([below](#what-holds-a-stream-up)); with a list, also how many of its chunks are done and which comes next ([below](#how-far-a-stream-is)). A tap opens it (a `<details>`, no script) to its chunks and its other open sub-issues, each with its title or text, its number and what holds it. The number on top counts the lines that the operator holds. Other, the last line, has the open issues of no parent | `issue_snapshot`; `list_open`, `running_claims` and `list_claimable` for what holds them | When each repo's snapshot was received; for the items, claims and queue, the time of the request |
 | Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, each with the label of the fact it asks for, the recommended one marked with its reason, and the fields to [answer it](#answering-on-decide) | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
 | Factory, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The time of the request |
@@ -558,11 +565,34 @@ above:
 - the issue the item is about, or the `ticket` of an operator's item;
 - the issues a `deploy-check` lists.
 
+An issue that has closed is not in the snapshot. Its stream is then the parent whose Order list names
+it, if one does; its title is not known.
+
 The streams on the page are in the order of their repo and number, and take the letters and the
 seven colours in that order. So a stream may have another mark once the page holds other streams,
 and when there are more streams than colours two share one and differ by the letter. `merge` items
 are not on Floor: the merge script takes them, with no claim. Deferred items and ones that wait on
 another item are in no queue.
+
+#### Floor's replay
+
+The button above the line plays the last 6 hours (`overview.REPLAY`) in 36 seconds, and the slider
+goes to any minute of them. Meanwhile the machines show the runs of then in place of what they have
+now. At the end of the slider, Now, the page is as it was loaded.
+
+- **The data** is the claims that ran at any time in those hours, from the claims' history
+  (`claims_since`): each with its stage, its start and end, its cap, and its issue with title and mark.
+  A run that is going ends at the time of the page. It is in Floor's HTML, in escaped `data-`
+  attributes, so the page's own sign-in and route check cover it. Nothing is stored for it.
+- **A crate** stands for an issue, and all the runs on it and on its pull request move that one. A
+  run on no issue has a crate of its own subject.
+- **Where it lies**: in the machine while a run goes, and between two runs on the belt of the stage
+  that takes it next. It is not there before its first run of those hours and after its last.
+- **Not in it**: the queues of then and the operator's tray, since the claims don't hold them, and
+  `merge` items, which have no claim. The tray and the line on top stay as they are now.
+- With no run in those hours the page says so, and has no button. Without the script the button is
+  hidden, and the rest of Floor works. To a browser set to reduced motion the crates jump and don't
+  slide.
 
 #### What holds a stream up
 
