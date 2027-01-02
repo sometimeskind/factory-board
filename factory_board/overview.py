@@ -452,6 +452,11 @@ class Overview:
         return sum(len(stream.decisions) for stream in self.streams)
 
     @property
+    def answerable(self) -> int:
+        """How many of them can be answered now."""
+        return sum("answer" in item.verbs for stream in self.streams for item in stream.decisions)
+
+    @property
     def parents(self) -> tuple[StreamLine, ...]:
         """The lines of Streams but Other."""
         return tuple(line for line in self.lines if line.row.about is not None)
@@ -513,8 +518,9 @@ def _deferred_until(item: Item, now: datetime) -> datetime | None:
 
 
 def _verbs(item: Item, now: datetime) -> frozenset[str]:
-    """The verbs that apply to an open item, but `run`, which its fields decide. It says what a
-    page offers: whether a verb is allowed is the verb's own to decide (`server.Verbs`)."""
+    """The verbs that apply to an open item, but `run` and `answer`, which need fields that fit
+    its kind. It says what a page offers: whether a verb is allowed is the verb's own to decide
+    (`server.Verbs`)."""
     if item.kind == StageKind.APPROVER.value:
         # The gateway's alone: no tier changes one.
         return frozenset()
@@ -566,6 +572,8 @@ def _operator_entry(item: Item, now: datetime) -> OperatorEntry:
             recommended_reason=fields.get("recommended_reason"),
             fact_labels=tuple(labels.get(number) for number in range(1, len(options) + 1)),
         )
+        if held_by_a_person(item) and not item.waiting_on:
+            entry = replace(entry, verbs=verbs | {"answer"})
     if (
         item.kind == OperatorKind.KUBECTL.value
         and "done" in verbs

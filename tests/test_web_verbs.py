@@ -109,12 +109,26 @@ async def post(
     content_type: str = FORM_TYPE,
 ) -> httpx.Response:
     """A form sent to a verb's path, with exactly these cookies and headers."""
+    path = f"/board/verbs/{verb}"
+    return await post_to(client, path, form, cookies, headers=headers, content_type=content_type)
+
+
+async def post_to(
+    client: httpx.AsyncClient,
+    path: str,
+    form: dict[str, str] | list[tuple[str, str]] | str,
+    cookies: dict[str, str] | None = None,
+    *,
+    headers: list[tuple[str, str]] | None = None,
+    content_type: str = FORM_TYPE,
+) -> httpx.Response:
+    """A form sent to a path, with exactly these cookies and headers."""
     client.cookies.clear()
     sent = [*(PRIVATE.items() if headers is None else headers), ("Content-Type", content_type)]
     if cookies:
         sent.append(("Cookie", "; ".join(f"{name}={value}" for name, value in cookies.items())))
     body = form if isinstance(form, str) else urlencode(form)
-    return await client.post(f"/board/verbs/{verb}", content=body, headers=sent)
+    return await client.post(path, content=body, headers=sent)
 
 
 def forms_of(html: str) -> list[str]:
@@ -372,7 +386,7 @@ async def test_an_item_on_you_offers_the_verbs_that_apply_to_it(
             await written(store, SESSION, step(104, after=(plain.id,))),
             ["reply", "reject", "defer", "bump"],
         ),
-        # A decision is closed with an answer, which is no form of an item's.
+        # A decision is closed with an answer, which is Decide's form.
         (
             await written(store, SESSION, choice(105, "cool it", "leave it")),
             ["reply", "reject", "defer", "bump"],
@@ -654,7 +668,9 @@ async def test_the_verbs_are_404_with_the_session_key_unset(
     assert await everything(store) == before
 
 
-async def test_only_you_and_the_factory_have_forms(settings: ServerSettings, store: Store) -> None:
+async def test_only_you_and_the_factory_have_the_verbs_forms(
+    settings: ServerSettings, store: Store
+) -> None:
     await seeded(store)
     await written(store, SESSION, choice(104, "cool it", "leave it"))
     async with pages(settings, store) as client:
@@ -665,6 +681,7 @@ async def test_only_you_and_the_factory_have_forms(settings: ServerSettings, sto
     # Between them the two have every verb but resume, which a standing pause offers.
     assert {path for path, verbs in found.items() if verbs} == {PAGE, FACTORY}
     assert found[PAGE] | found[FACTORY] == set(VERBS) - {"resume"}
+    # Decide has a form of its own (test_web_decide.py).
     assert found[DECIDE] == set()
 
 

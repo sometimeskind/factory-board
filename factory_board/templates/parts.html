@@ -34,11 +34,16 @@
 {% endif %}
 {% endmacro %}
 
+{# The session's CSRF token, which every form carries. #}
+{% macro token() -%}
+<input type="hidden" name="csrf" value="{{ csrf }}">
+{%- endmacro %}
+
 {# The form of one verb. `name` and `value` say what it is called on; a call block holds the
    fields a person fills in. #}
 {% macro act(verb, button, name=none, value=none) %}
 <form method="post" action="{{ links.verbs }}/{{ verb }}">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+{{ token() }}
 {% if name %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endif %}
 {% if caller %}{{ caller() }}{% endif %}
 <button>{{ button }}</button>
@@ -92,6 +97,25 @@
 {{ act("bump", "Make it urgent", "item", id) }}
 {% endif %}
 </div>
+{% endif %}
+{% endmacro %}
+
+{# What Decide's form holds, carried on unseen: each decision's fields that are not blank. #}
+{% macro carried(typed) %}
+{% for one in typed %}
+{% for name, value in one.fields.items() %}
+<input type="hidden" name="{{ name }}" value="{{ value }}">
+{% endfor %}
+{% endfor %}
+{% endmacro %}
+
+{# What was written about a decision that is not sent, so that it can be copied. #}
+{% macro written(typed) %}
+{% if typed.words %}
+<p class="dim">What you wrote:</p>
+{% for words in typed.words %}
+<p class="said">{{ words }}</p>
+{% endfor %}
 {% endif %}
 {% endmacro %}
 

@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% from "parts.html" import carried, subject, token, written with context %}
+{% block title %}Review{% endblock %}
+
+{% block header %}
+<h1>{% if ready | length == 1 %}Send 1 answer?{% elif ready %}Send {{ ready | length }} answers?{% else %}No answer to send{% endif %}</h1>
+{% if ready %}
+<p>Nothing is sent yet. An answer closes its decision for good.</p>
+{% endif %}
+{% endblock %}
+
+{% block main %}
+{% if ready %}
+<section>
+<h2>To send</h2>
+{% for line in ready %}
+<article id="item-{{ line.typed.item }}">
+<h3>{{ line.entry.summary }}</h3>
+<p class="dim">{{ subject(line.entry.about) }}</p>
+{% if line.answer.option %}
+<p><strong>Option {{ line.answer.option }}:</strong> {{ line.entry.options[line.answer.option - 1] }}</p>
+{% if line.answer.fact %}
+<p class="said"><strong>{{ line.entry.fact_labels[line.answer.option - 1] }}:</strong> {{ line.answer.fact }}</p>
+{% endif %}
+{% if line.answer.note %}
+<p class="said"><strong>Note:</strong> {{ line.answer.note }}</p>
+{% endif %}
+{% else %}
+<p class="said"><strong>Your own answer:</strong> {{ line.answer.text }}</p>
+{% endif %}
+</article>
+{% endfor %}
+</section>
+{% endif %}
+{% if held %}
+<section>
+<h2>Not to send</h2>
+{% for line in held %}
+<article id="item-{{ line.typed.item }}">
+<h3>{% if line.entry and line.entry.fits %}{{ line.entry.summary }}{% else %}Decision {{ line.typed.item }}{% endif %}</h3>
+<p><strong>Not sent:</strong> {{ line.why }}.</p>
+{{ written(line.typed) }}
+</article>
+{% endfor %}
+</section>
+{% endif %}
+{% if left == 1 %}
+<p class="dim">1 decision stays open.</p>
+{% elif left > 1 %}
+<p class="dim">{{ left }} decisions stay open.</p>
+{% endif %}
+<div class="verbs">
+{% if ready %}
+<form method="post" action="{{ links.send }}">
+{{ token() }}
+{{ carried(ready | map(attribute="typed")) }}
+<button class="go">Send</button>
+</form>
+{% endif %}
+<form method="post" action="{{ links.decide }}">
+{{ token() }}
+{{ carried(typed) }}
+<button>Change</button>
+</form>
+</div>
+{% endblock %}

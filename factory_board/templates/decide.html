@@ -1,16 +1,20 @@
 {% extends "base.html" %}
-{% from "parts.html" import discuss, facts, options, snapshot_ages with context %}
+{% from "parts.html" import discuss, facts, options, snapshot_ages, token with context %}
 {% block title %}Decide{% endblock %}
 
 {% block header %}
 {% set count = overview.decisions %}
 <h1>{% if count == 1 %}1 decision{% elif count %}{{ count }} decisions{% else %}No open decision{% endif %}</h1>
-{% if count %}
-<p>By work stream, each with its options.</p>
+{% if overview.answerable %}
+<p>Answer the ones you want. Blank ones stay open.</p>
 {% endif %}
 {% endblock %}
 
 {% block main %}
+{% if overview.answerable %}
+<form method="post" action="{{ links.review }}">
+{{ token() }}
+{% endif %}
 {% for stream in overview.streams %}
 <section>
 {% if stream.about %}
@@ -21,9 +25,43 @@
 {% for item in stream.decisions %}
 <article id="item-{{ item.id }}">
 {% if item.fits %}
-<h3>{{ item.summary }}</h3>
+<h3 id="asks-{{ item.id }}">{{ item.summary }}</h3>
 {{ facts(item) }}
+{% if "answer" in item.verbs %}
+{% set typed = typed_on(item.id) %}
+<fieldset aria-labelledby="asks-{{ item.id }}">
+<ol class="options">
+{% for option in item.options %}
+{% set number = loop.index %}
+<li><label class="pick"><input type="radio" name="option.{{ item.id }}" value="{{ number }}"{% if typed.option == number | string %} checked{% endif %}><span>{{ option }}</span></label>
+{% if number == item.recommended %}
+<p class="recommended"><strong>Recommended:</strong> {{ item.recommended_reason }}</p>
+{% endif %}
+{% if item.fact_labels[loop.index0] %}
+<label class="asks"><strong>Asks for:</strong> {{ item.fact_labels[loop.index0] }}
+<textarea name="fact.{{ item.id }}.{{ number }}" rows="1" maxlength="4000">{{ typed.fact(number) }}</textarea></label>
+{% endif %}</li>
+{% endfor %}
+</ol>
+<label>A note to go with the option
+<textarea name="note.{{ item.id }}" rows="1" maxlength="4000">{{ typed.note }}</textarea></label>
+<div class="option">
+<label class="pick"><input type="radio" name="option.{{ item.id }}" value="none"{% if typed.option == "none" %} checked{% endif %}><span>None of these</span></label>
+<label>Your own answer
+<textarea name="text.{{ item.id }}" rows="1" maxlength="4000">{{ typed.text }}</textarea></label>
+</div>
+<div class="option">
+<label class="pick"><input type="radio" name="option.{{ item.id }}" value="open"{% if typed.option == "open" %} checked{% endif %}><span>Leave it open</span></label>
+</div>
+</fieldset>
+{% else %}
 {{ options(item) }}
+{% if item.waiting_on %}
+<p>It can't be answered while it waits on another item.</p>
+{% else %}
+<p>It can't be answered here: {{ item.process or "nobody" }} holds it.</p>
+{% endif %}
+{% endif %}
 {% else %}
 <h3>{{ item.about.label }}</h3>
 {{ facts(item) }}
@@ -34,6 +72,13 @@
 {% endfor %}
 </section>
 {% endfor %}
+{% if overview.answerable %}
+<div class="verbs">
+<p class="dim">Nothing is sent yet: the next page lists your answers first.</p>
+<button class="go">Review the answers</button>
+</div>
+</form>
+{% endif %}
 <p class="dim">Decisions read from the board's items: {{ when(overview.read_at) }}.</p>
 {% if overview.issues.repos %}
 <p class="dim">Work streams from the reconciler's last report on each repository:</p>

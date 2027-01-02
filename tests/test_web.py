@@ -78,6 +78,7 @@ from factory_board.web import (
     PAGE,
     PAGES,
     PATHS,
+    REVIEW,
     SESSION_COOKIE,
     SESSION_SECONDS,
     STREAMS,
@@ -861,13 +862,15 @@ async def page_of(settings: ServerSettings, store: Store, path: str = PAGE) -> s
     assert response.status_code == 200, response.text
     assert_secured(response)
     # Each form on it is a POST to a verb's path and carries this session's CSRF token. Two
-    # pages have forms.
+    # pages have such forms, and Decide has one, which goes to its review.
     token = Signer(SESSION_KEY).csrf(cookies[SESSION_COOKIE])
     forms = response.text.split("<form")[1:]
+    action = REVIEW if path == DECIDE else r"/board/verbs/[a-z]+"
     for form in forms:
-        assert re.match(r' method="post" action="/board/verbs/[a-z]+">', form)
+        assert re.match(rf' method="post" action="{action}">', form)
         assert f'<input type="hidden" name="csrf" value="{token}">' in form.split("</form>")[0]
-    assert not forms or path in (PAGE, FACTORY)
+    assert not forms or path in (PAGE, FACTORY, DECIDE)
+    assert path != DECIDE or len(forms) <= 1
     # It holds no script, whatever the store holds.
     assert "<script" not in response.text
     # The policy refuses a style in the page: it has the board's stylesheet, and no other.
@@ -951,6 +954,17 @@ def entry_of(page: str, item: Item) -> str:
 def text_of(html: str) -> str:
     """Its text, without the tags."""
     return re.sub(r"<[^>]+>", "", html)
+
+
+def options_in(entry: str) -> list[str]:
+    """The HTML of each option of a decision, with what stands under it."""
+    listed = entry.split('<ol class="options">', 1)[1].split("</ol>", 1)[0]
+    return [part.split("</li>", 1)[0] for part in listed.split("<li>")[1:]]
+
+
+def options_of(entry: str) -> list[str]:
+    """The text of each option of a decision, with what stands under it."""
+    return [" ".join(text_of(option).split()) for option in options_in(entry)]
 
 
 def headings_of(page: str) -> list[str]:
@@ -1208,7 +1222,7 @@ async def test_decide_lists_every_open_decision_under_its_stream_or_other(
     for item in (alone, child, belt, parent, later, orphan, on_pr, on_finding, unknown):
         entry_text = entry_of(page, item)
         assert "The press runs hot</h3>" in entry_text
-        assert entry_text.index("<li>cool it</li>") < entry_text.index("<li>leave it</li>")
+        assert options_of(entry_text) == ["cool it", "leave it"]
     assert "[urgent]" in entry_of(page, unknown)
     assert "[deferred]" in entry_of(page, later)
     # The streams are as old as the snapshot they come from.
@@ -1614,15 +1628,15 @@ async def test_a_decision_s_recommended_option_is_marked(
     page = await page_of(settings, store, path)
     entry = entry_of(page, item)
     # The mark and the reason are inside the second option, and on no other.
-    options = entry.split('<ol class="options">', 1)[1]
-    first, second, third = (part.split("</li>", 1)[0] for part in options.split("<li>")[1:])
+    first, second, third = options_of(entry)
     assert (first, third) == ("cool it", "sell it")
-    assert second.startswith("leave it")
-    assert f"<strong>Recommended:</strong> It cools by itself {ESCAPED}" in second
+    assert second == f"leave it Recommended: It cools by itself {ESCAPED}"
+    assert "<strong>Recommended:</strong>" in options_in(entry)[1]
     assert "Recommended" not in entry_of(page, plain)
-    # Nothing is preselected: no option is a control yet.
-    for control in ("<select", "<option", "radio", "checkbox", "checked", "selected"):
+    # Nothing is preselected, the recommended one included.
+    for control in ("<select", "<option", "checkbox", "checked", "selected"):
         assert control not in page
+    assert ("radio" in page) == (path == DECIDE)
 
 
 @pytest.mark.parametrize("path", [PAGE, DECIDE])
@@ -1640,13 +1654,16 @@ async def test_an_option_shows_the_label_of_the_fact_it_asks_for(
     plain = await written(store, SESSION, choice(102, "cool it", "leave it"))
 
     page = await page_of(settings, store, path)
-    options = entry_of(page, item).split('<ol class="options">', 1)[1]
-    first, second, third = (part.split("</li>", 1)[0] for part in options.split("<li>")[1:])
+    entry = entry_of(page, item)
+    first, second, third = options_of(entry)
     assert (first, third) == ("cool it", "sell it")
-    assert second.startswith("leave it")
-    assert f"<strong>Asks for:</strong> press room {ESCAPED}</p>" in second
-    assert "<strong>Recommended:</strong> It cools by itself</p>" in second
+    assert second.startswith("leave it ")
+    assert f"Asks for: press room {ESCAPED}" in second
+    assert "Recommended: It cools by itself" in second
     assert "Asks for" not in entry_of(page, plain)
+    # On Decide that option, and no other, has a field for it.
+    fields = [re.findall(r'<textarea name="([^"]+)"', option) for option in options_in(entry)]
+    assert fields == [[], [f"fact.{item.id}.2"] if path == DECIDE else [], []]
 
 
 # A `matrix.to` link: a fragment with a query in it, and a character HTML escapes.
@@ -1713,7 +1730,7 @@ async def test_without_the_lobby_s_link_a_decision_has_neither_link_nor_line(
     assert settings.lobby_url is None
     item = await written(store, SESSION, choice(101, "cool it", "leave it"))
     page = await page_of(settings, store, path)
-    assert "<li>leave it</li>" in entry_of(page, item)
+    assert options_of(entry_of(page, item)) == ["cool it", "leave it"]
     for text in ("discuss", "lobby", "<pre>", f"new {REPO} 101"):
         assert text not in page
 

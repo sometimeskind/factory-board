@@ -816,6 +816,15 @@ class Verbs:
             "note": WAKES,
         }
 
+    async def summary(self, identity: Identity, item_id: str) -> str:
+        """What an item asks for, open or closed, to name it by. Changes nothing."""
+        item = await self._store.get_item(identity.caller, item_id)
+        try:
+            shown = _rendered(item)
+        except ToolError:
+            shown = None
+        return _confirmation(item) if shown is None else shown[0].summary
+
     async def done(self, identity: Identity, item_id: str) -> dict[str, Any]:
         item = await self._own(identity, item_id, "done")
         if item.kind == "decision":
