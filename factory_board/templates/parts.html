@@ -93,6 +93,12 @@
 {% if "wake" in item.verbs %}
 {{ act("wake", "Wake it now", "item", id) }}
 {% endif %}
+{% if "next" in item.verbs %}
+{{ act("next", "Take it next in its stage", "item", id) }}
+{% endif %}
+{% if "unmark" in item.verbs %}
+{{ act("unmark", "Don't take it next any more", "item", id) }}
+{% endif %}
 {% if "bump" in item.verbs %}
 {{ act("bump", "Make it urgent", "item", id) }}
 {% endif %}

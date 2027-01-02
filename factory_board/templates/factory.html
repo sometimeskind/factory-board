@@ -80,9 +80,10 @@
 <section>
 <h2>The stages' queue</h2>
 {% if overview.queue %}
+<p class="dim">In the order they are taken: what is urgent, then stage by stage. In a stage, the ones you marked as next come first, the last marked before the others, and then the oldest.</p>
 <ol>
 {% for item in overview.queue %}
-<li id="item-{{ item.id }}"><strong>{{ item.stage }}</strong> {{ item.id }}{% if item.urgent %} <strong>[urgent]</strong>{% endif %}: {{ subject(item.about) }}{% if item.reasons %} ({{ item.reasons | join(", ") }}){% endif %}, written {{ when(item.created_at) }}{{ change(item, item.id) }}</li>
+<li id="item-{{ item.id }}"><strong>{{ item.stage }}</strong> {{ item.id }}{% if item.urgent %} <strong>[urgent]</strong>{% endif %}{% if item.next %} <strong>[next]</strong>{% endif %}: {{ subject(item.about) }}{% if item.reasons %} ({{ item.reasons | join(", ") }}){% endif %}, written {{ when(item.created_at) }}{{ change(item, item.id) }}</li>
 {% endfor %}
 </ol>
 {% else %}
@@ -95,7 +96,7 @@
 <h2>Not ready for a run</h2>
 <ul>
 {% for item in overview.resting %}
-<li id="resting-{{ item.id }}"><strong>{{ item.stage }}</strong> {{ item.id }}{% if item.urgent %} <strong>[urgent]</strong>{% endif %}{% if item.deferred_until %} <strong>[deferred]</strong> until {{ when(item.deferred_until) }}{% endif %}{% if item.waiting_on %} <strong>[waiting]</strong> on {{ item.waiting_on | join(", ") }}{% endif %}: {{ subject(item.about) }}{% if item.reasons %} ({{ item.reasons | join(", ") }}){% endif %}, written {{ when(item.created_at) }}{{ change(item, item.id) }}</li>
+<li id="resting-{{ item.id }}"><strong>{{ item.stage }}</strong> {{ item.id }}{% if item.urgent %} <strong>[urgent]</strong>{% endif %}{% if item.next %} <strong>[next]</strong>{% endif %}{% if item.deferred_until %} <strong>[deferred]</strong> until {{ when(item.deferred_until) }}{% endif %}{% if item.waiting_on %} <strong>[waiting]</strong> on {{ item.waiting_on | join(", ") }}{% endif %}: {{ subject(item.about) }}{% if item.reasons %} ({{ item.reasons | join(", ") }}){% endif %}, written {{ when(item.created_at) }}{{ change(item, item.id) }}</li>
 {% endfor %}
 </ul>
 </section>

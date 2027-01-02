@@ -27,8 +27,8 @@ On every page path, and before anything else:
 What the pages show is read by factory_board/overview.py, as the signed-in operator, and only
 for them. Showing a page changes nothing. What changes something is a verb's path, and the one
 that sends Decide's answers: a signed-in member's POST with the CSRF token of their session calls
-the same verb as the operator's tool (`server.Verbs`), as `human:<username>` at the operator's
-tier. Any other request to it changes nothing.
+the operator's verb (`server.Verbs`), the one its tool calls where there is a tool, as
+`human:<username>` at the operator's tier. Any other request to it changes nothing.
 
 Every page response carries `SECURITY_HEADERS`, among them a Content-Security-Policy that
 allows no script, and no style but the board's own stylesheet. Floor alone has a policy that
@@ -99,12 +99,14 @@ PATHS = (*PAGES, STYLESHEET, SCRIPT, LOGIN, CALLBACK)
 REVIEW = f"{DECIDE}/review"
 SEND = f"{DECIDE}/send"
 # The operator's verbs that the pages have, each on a path of its own. `answer` is not here: it is
-# SEND's, which takes several answers.
+# SEND's, which takes several answers. `next` and `unmark` are the pages' alone: no tool has them.
 VERBS = (
     "done",
     "reply",
     "defer",
     "reject",
+    "next",
+    "unmark",
     "bump",
     "wake",
     "run",
@@ -629,6 +631,10 @@ async def _call(
         case "reject":
             reason = _field(form, "reason", _TEXT, "1 to 4000 characters")
             return await verbs.reject(identity, item_id, reason)
+        case "next":
+            return await verbs.mark_next(identity, item_id)
+        case "unmark":
+            return await verbs.unmark_next(identity, item_id)
         case "bump":
             return await verbs.bump(identity, item_id)
         case "wake":

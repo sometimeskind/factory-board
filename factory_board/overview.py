@@ -35,6 +35,7 @@ from factory_board.kinds import (
 )
 from factory_board.server import held_by_a_person, view
 from factory_board.store import (
+    UNMARKED_ASSIGNEES,
     Caller,
     Claim,
     GatewayRun,
@@ -322,6 +323,8 @@ class QueueEntry:
     issue: tuple[str, int] | None
     created_at: datetime
     urgent: bool
+    # Whether the operator marked it as the next of its stage's queue.
+    next: bool
     deferred_until: datetime | None
     waiting_on: tuple[str, ...]
     verbs: frozenset[str]
@@ -472,6 +475,8 @@ class Crate:
     # None for an item of no work stream.
     mark: Mark | None
     urgent: bool
+    # As a queue's entry has it. False once a run holds the item: it is in no queue then.
+    next: bool
 
 
 @dataclass(frozen=True)
@@ -652,6 +657,15 @@ def _verbs(item: Item, now: datetime) -> frozenset[str]:
         return frozenset()
     found = {"reply", "reject"}
     deferred = _deferred_until(item, now) is not None
+    if item.claimed_by is None:
+        # A mark orders a queue, so it is offered on what is in one, and taken away wherever the
+        # page shows it.
+        if item.next_at is not None:
+            found.add("unmark")
+        elif not (
+            item.urgent or deferred or item.waiting_on or item.assignee in UNMARKED_ASSIGNEES
+        ):
+            found.add("next")
     if deferred:
         found.add("wake")
     if deferred or not item.urgent:
@@ -972,6 +986,7 @@ def _floor(
             title=next((issues[key].title for key in named(item) if key in issues), None),
             mark=None if stream is None else marks[stream],
             urgent=item.urgent,
+            next=item.next_at is not None and item.claimed_by is None,
         )
 
     def past_run(claim: PastClaim) -> PastRun:
@@ -1012,6 +1027,7 @@ def _queue_entry(item: Item, now: datetime) -> QueueEntry:
         issue=_issue(item),
         created_at=item.created_at,
         urgent=item.urgent,
+        next=item.next_at is not None,
         deferred_until=_deferred_until(item, now),
         waiting_on=item.waiting_on,
         verbs=_verbs(item, now),

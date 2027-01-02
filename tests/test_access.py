@@ -430,7 +430,7 @@ def test_the_update_grants_are_these_and_no_more(owner: psycopg.Connection) -> N
         ("board_agent", "INSERT", with_fact),
         ("board_agent", "UPDATE", "closed_at,resolution,result"),
         ("board_operator", "INSERT", inserted),
-        ("board_operator", "UPDATE", "closed_at,not_before,resolution,result,urgent"),
+        ("board_operator", "UPDATE", "closed_at,next_at,not_before,resolution,result,urgent"),
         ("board_process", "INSERT", with_fact),
         ("board_process", "UPDATE", "closed_at,resolution,result"),
     ]

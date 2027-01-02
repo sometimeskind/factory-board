@@ -76,6 +76,10 @@ MAX_TAKE_RUNS = 50
 # How many items one item may wait on.
 MAX_AFTER = 10
 
+# Whose items can't be marked as next (the CHECK of migrations/0065_queue_next.sql): they are in
+# no queue of a run's, or they come first as they are.
+UNMARKED_ASSIGNEES = frozenset({"operator", "merge", "incident", "approver"})
+
 # The one caller of the factory's history (homelab#3677): the tool gateway, which serves it
 # to assess runs under the identity their gateway token proves (homelab#3540).
 HISTORY_READER = "process:gateway"
@@ -161,6 +165,10 @@ class InvalidItem(StoreError):
 
 class NotDeferred(StoreError):
     """The item is not deferred to a time ahead, so there is nothing to wake."""
+
+
+class MarkRefused(StoreError):
+    """The item can't be marked as the next of its stage's queue, or has no mark to take away."""
 
 
 class ItemWaiting(StoreError):
@@ -348,6 +356,9 @@ class Item:
     # Who closed it, as the board saw the caller (migrations/0026). None while it is open,
     # and on an item closed before the board kept it.
     closed_by: str | None = None
+    # When the operator marked it as the next of its stage's queue (migrations/0065_queue_next.sql).
+    # None while it is not marked.
+    next_at: datetime | None = None
 
     @property
     def is_open(self) -> bool:
@@ -1033,6 +1044,7 @@ def _item(row: DictRow) -> Item:
         gateway_run=_gateway_run(row.get("gateway_run")),
         closes_on=row["closes_on"],
         closed_by=row.get("closed_by"),
+        next_at=row["next_at"],
     )
 
 
@@ -1666,6 +1678,43 @@ class Store:
             item = await self._update_open(conn, item_id, sql.SQL("not_before = now()"), {})
             return item, until
 
+    async def mark_next(self, caller: Caller, item_id: str) -> Item:
+        """Mark a stage's open item as the next of its queue: it comes before the stage's other
+        items, and before those marked earlier (`list_claimable`). Nothing else of it changes.
+        MarkRefused for an item that a mark would not move: an urgent one, an incident's, and
+        one that is in no stage's queue. The operator tier only (homelab#4980)."""
+        async with self._as(caller) as conn:
+            # The lock keeps a bump from landing between this read and the update.
+            cur = await conn.execute(
+                "SELECT assignee, urgent FROM items WHERE id = %s AND closed_at IS NULL FOR UPDATE",
+                (item_id,),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                raise await self._refusal(conn, item_id)
+            assignee, urgent = row
+            if assignee in UNMARKED_ASSIGNEES:
+                raise MarkRefused(f"a mark does not move item {item_id}: it is for {assignee}")
+            if urgent:
+                raise MarkRefused(f"item {item_id} is urgent, so it comes first already")
+            return await self._update_open(conn, item_id, sql.SQL("next_at = now()"), {})
+
+    async def unmark_next(self, caller: Caller, item_id: str) -> Item:
+        """Take the mark of `mark_next` away: the item is back in its place by its age.
+        MarkRefused when it has none. The operator tier only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT next_at IS NOT NULL FROM items "
+                "WHERE id = %s AND closed_at IS NULL FOR UPDATE",
+                (item_id,),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                raise await self._refusal(conn, item_id)
+            if not row[0]:
+                raise MarkRefused(f"item {item_id} is not marked as next")
+            return await self._update_open(conn, item_id, sql.SQL("next_at = NULL"), {})
+
     async def set_head_sha(self, caller: Caller, item_id: str, pr: Subject, head_sha: str) -> Item:
         """Move the head SHA of an open pr-approve or pr-merge item, whoever holds it.
 
@@ -1737,15 +1786,17 @@ class Store:
     # ---- claims ----
 
     async def list_claimable(self, caller: Caller) -> list[Claimable]:
-        """The items a run may be started on, in the order to take them: the rank, then the
-        oldest. The rule is the `claimable` view (migrations/0008_claims.sql)."""
+        """The items a run may be started on, in the order to take them: the rank, then the ones
+        the operator marked as next, the one marked last before the others, then the oldest.
+        The rule is the `claimable` view (migrations/0065_queue_next.sql)."""
         async with self._as(caller) as conn:
             cur = await conn.cursor(row_factory=dict_row).execute(
                 sql.SQL(
                     """
                 SELECT {}, claimable.rank AS claim_rank
                 FROM items JOIN claimable ON claimable.id = items.id
-                ORDER BY claimable.rank, items.created_at, items.id
+                ORDER BY claimable.rank, claimable.next_at DESC NULLS LAST,
+                         items.created_at, items.id
                 """
                 ).format(_ITEM)
             )

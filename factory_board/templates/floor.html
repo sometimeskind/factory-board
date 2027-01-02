@@ -6,7 +6,7 @@
 {# An item, in its work stream's colour and with its letter. `link` is where a tap leads. #}
 {% macro crate(item, link) -%}
 {% set tag = "a" if link else "span" -%}
-<{{ tag }} id="item-{{ item.id }}" class="crate{% if item.mark %} c{{ item.mark.colour }}{% endif %}{% if item.urgent %} hot{% endif %}"{% if link %} href="{{ link }}"{% endif %}>{% if item.mark %}<b>{{ item.mark.letter }}</b> {% endif %}{{ item.about.short or item.about.label }}{% if item.urgent %} [urgent]{% endif %}</{{ tag }}>
+<{{ tag }} id="item-{{ item.id }}" class="crate{% if item.mark %} c{{ item.mark.colour }}{% endif %}{% if item.urgent %} hot{% endif %}"{% if link %} href="{{ link }}"{% endif %}>{% if item.mark %}<b>{{ item.mark.letter }}</b> {% endif %}{{ item.about.short or item.about.label }}{% if item.urgent %} [urgent]{% endif %}{% if item.next %} [next]{% endif %}</{{ tag }}>
 {%- endmacro %}
 
 {# A stage as a machine, with its queue on the belt beside it. #}
