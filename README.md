@@ -2046,7 +2046,8 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
   postmortem and its pause). The count of decisions, the other posts about a stop and a refused
   answer to an ID that is no item's have no `item`. Only a `pause` has a `cause`: `tripwire` (the
   reconciler's), `incident` or `operator`. This is the contract of homelab#4820 (decision
-  `8ztaucx9`). A post queued before 0058 is an `incident-update` with no `item`. A message to a group's own room has no such field.
+  `8ztaucx9`). A post queued before 0058 is an `incident-update` with no `item`. A message to a
+  group's own room has no such field.
 - **The page's thread** hangs on the message the page became, which the outbox keeps once it is
   sent. A group that pages again after its item closed has a new page, and so a new thread. A folded
   firing goes in its incident's thread, and a resolve in the thread of the page the group's last

@@ -94,9 +94,9 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
                 sender = RoomSender(store, matrix, settings.matrix.operations)
                 background.append(asyncio.create_task(sender.run()))
                 # The operator's answers in the Operations room, apart from what is sent there.
-                reader = reader_for(settings, store, matrix, verbs)
-                if reader is not None:
-                    background.append(asyncio.create_task(reader.run()))
+                answers = reader_for(settings, store, matrix, verbs)
+                if answers is not None:
+                    background.append(asyncio.create_task(answers.run()))
             # Its own listener, so nothing the gateway routes to the MCP's port reaches it.
             hook = uvicorn.Server(
                 uvicorn.Config(

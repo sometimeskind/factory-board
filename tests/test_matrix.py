@@ -355,7 +355,7 @@ QUOTED = f"> <{BOT}> Decision\n> 1. cool it\n\n2"
         (wrote(msgtype="m.file"), None),
         (wrote(body=7), None),
         (wrote(**{"m.relates_to": "$decision"}), Message("$written", INVITEE, "1")),
-        (wrote() | {"content": {}}, None),
+        (wrote() | {"content": {"body": "1"}}, None),
         (wrote() | {"type": "m.reaction"}, None),
     ],
 )
@@ -376,10 +376,12 @@ async def test_the_next_message_of_a_sender(
 async def test_a_room_with_nothing_new_and_a_step_past_nothing(
     matrix: MatrixClient, synapse: Synapse
 ) -> None:
-    for nothing in ({"chunk": [], "start": "t1"}, {"chunk": [], "start": "t1", "end": "t1"}):
-        synapse.body = nothing
-        assert await matrix.read_on(ROOM, "t1", INVITEE) is None
-    synapse.body = {"chunk": [], "start": "t1", "end": "t2"}
+    nothing: dict[str, Any] = {"chunk": [], "start": "t1"}
+    synapse.body = nothing
+    assert await matrix.read_on(ROOM, "t1", INVITEE) is None
+    synapse.body = nothing | {"end": "t1"}
+    assert await matrix.read_on(ROOM, "t1", INVITEE) is None
+    synapse.body = nothing | {"end": "t2"}
     assert await matrix.read_on(ROOM, "t1", INVITEE) == Read("t2")
 
 
