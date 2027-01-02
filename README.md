@@ -12,7 +12,7 @@ Live in the homelab's cluster (homelab `kubernetes/factory-board/`): the operato
 through the claude.ai connector, the homelab's sessions and nightly write items for the
 operator, and the factory's tick reconciles, dispatches and closes runs through it. The
 overview page shows what needs the operator, what holds up each parent issue, the open
-decisions, the issues and the factory, and has every verb of the operator's but `answer`
+decisions, the issues and the factory, and has every verb of the operator's
 ([The overview page](#the-overview-page), homelab#3090).
 
 ## Items
@@ -111,6 +111,7 @@ and an optional `note`, or a `text` alone when no option fits, and closes the de
 | `factory_board/hook.py` | The Alertmanager hook, on a port of its own ([The Alertmanager hook](#the-alertmanager-hook)) |
 | `factory_board/web.py`, `factory_board/templates/` | The overview's pages, their stylesheet, the browser sign-in and the verbs' forms ([The overview page](#the-overview-page)) |
 | `factory_board/overview.py` | What the pages show, read from the store ([What each page shows](#what-each-page-shows)) |
+| `factory_board/decide.py` | What Decide's form holds, and the answers it makes ([Answering on Decide](#answering-on-decide)) |
 | `factory_board/matrix.py` | A Matrix client that acts as the bot `@factory` ([Matrix](#matrix)) |
 | `factory_board/rooms.py` | The sender of the Matrix outbox: incidents, decisions and the factory's stops ([Matrix](#matrix)) |
 | `factory_board/answers.py` | The reader of the Operations room: the operator's answers to decisions ([Matrix](#matrix)) |
@@ -326,16 +327,16 @@ The tier belongs to the token (`factory_board/auth.py`), and is checked on every
 Pages for the operator's phone or browser, beside the MCP on the same port
 (`factory_board/web.py`). Three are screens with a tab in the bar at the bottom of every page: You
 (what needs the operator), Streams (what holds up each parent issue) and Decide (every open
-decision, by work stream). Links on You lead to the rest: where every open issue stands, and what the factory is doing ([What each page
+decision, by work stream, answered in one form). Links on You lead to the rest: where every open issue stands, and what the factory is doing ([What each page
 shows](#what-each-page-shows)).
 
 ### The next version of the page
 
 `docs/mockups/phone-screens.html` shows the page as it is to become on a phone (homelab#3090,
 chunks 9 to 16): the screens You, Floor, Streams and Decide. You and Decide (homelab#4811),
-Streams (homelab#4862, and its chunks with the count done, homelab#4908) and the verbs on You
-(homelab#4907) are built; Floor and answering a decision from the page are not. Open the file in a
-browser. Every item in it is invented.
+Streams (homelab#4862, and its chunks with the count done, homelab#4908), the verbs on You and
+answering on Decide (homelab#4907) are built; Floor is not. Open the file in a browser. Every item
+in it is invented.
 
 - **Take from it** which screens there are, what each shows and in what order, the wording, and
   how answering several decisions goes: choose, review, send, a result for each.
@@ -357,6 +358,9 @@ browser. Every item in it is invented.
 | `GET /board/login` | Starts the sign-in |
 | `GET /board/callback` | Where Pocket ID sends the browser back |
 | `POST /board/verbs/<verb>` | One path for each verb the pages have ([The verbs on the pages](#the-verbs-on-the-pages)). Signed out, it changes nothing and starts no sign-in |
+| `POST /board/decide/review` | Lists the answers filled in on Decide, and changes nothing ([Answering on Decide](#answering-on-decide)). Signed out, as above, like the two below |
+| `POST /board/decide/send` | Sends those answers |
+| `POST /board/decide` | Decide with its form as it was filled in, to change it. Changes nothing |
 
 **Off until configured.** With `FACTORY_BOARD_SESSION_KEY` unset, every page path is 404, so
 the image can ship before the cluster has the key. The MCP endpoint and its auth are the same
@@ -409,13 +413,14 @@ are refused, web fonts included.
 
 ### The verbs on the pages
 
-The pages have ten of the operator's verbs (homelab#4907). `answer` is not one of them yet: a
-decision is answered through the connector. Each form calls the same code as the tool of that
-name (`server.Verbs`), as the signed-in member, `human:<username>`, at the operator's tier, so the
-rules, the refusals and what is stored are the tool's.
+The pages have every verb of the operator's that changes something (homelab#4907). Each form calls
+the same code as the tool of that name (`server.Verbs`), as the signed-in member,
+`human:<username>`, at the operator's tier, so the rules, the refusals and what is stored are the
+tool's.
 
 | Verb | On | Offered for |
 |---|---|---|
+| `answer` | Decide | A decision a person holds that waits on nothing ([below](#answering-on-decide)). On You it has a link there |
 | `done` | You | An item a person holds that waits on nothing, but a decision |
 | `reply`, `reject` | You, Factory | Every open item, a stage's included, but an `approver` item, which no tier changes |
 | `bump` | You, Factory | The same, unless it is urgent already and not deferred |
@@ -444,8 +449,8 @@ changes nothing:
    else 404.
 2. The session cookie is a signed-in member's: else 403. Only a sign-in from the operator group
    gets one.
-3. The body is a form (`application/x-www-form-urlencoded`) of at most 64 KiB and 10 fields, none
-   twice: else 415, 413 or 400.
+3. The body is a form (`application/x-www-form-urlencoded`) of at most 64 KiB and 10 fields, or 1 MiB
+   and 2000 fields for Decide's, none twice: else 415, 413 or 400.
 4. The form's `csrf` field is the session's CSRF token: else 403. The token is an HMAC-SHA256 of
    the session cookie's value under `FACTORY_BOARD_SESSION_KEY`, for a purpose of its own. So it
    goes with that one session and ends with it, nothing stores it, and a page of another site can
@@ -456,6 +461,28 @@ Only a POST is taken, and the session cookie is `SameSite=Lax`, so a browser doe
 another site's form either. The `Origin` header is not checked: under the pages' `Referrer-Policy`
 a browser sends it as `null`. When the database fails during a verb, the answer is a 503 that says
 the change may not be stored.
+
+#### Answering on Decide
+
+Decide is one form with every open decision in it, and its answers go in three steps: fill in,
+review, send. No step needs a script, and there is no "accept all".
+
+- **Each decision has** its options, the recommended one marked; a field for the fact an option asks
+  for, with its label; one note, which goes with the chosen option; "None of these" with a text; and
+  "Leave it open", which takes back a tap on an option. Nothing is chosen beforehand.
+- **What makes an answer** is an option, with its fact and the note, or a text alone. A decision left
+  blank stays open and is not mentioned. What was written and makes no answer is named on the review
+  as not to send, with why: a note or a fact with no option chosen, an option beside a text, a fact
+  for another option than the chosen one, an option without the fact it asks for.
+- **The review** lists each answer as it would be sent, and how many decisions stay open. It stores
+  nothing. "Change" goes back to the form as it was filled in, and "Send" takes only the answers that
+  the review listed to send.
+- **Each answer is sent by itself**, in the form's order, so one that is refused holds no other back.
+  The page after it names each: as sent, with the tool's confirmation and the items that closed with
+  it, or as not sent, with the tool's reason (a decision closed meanwhile, for one) and what was
+  written. It is a 200 when one or more was stored, and else a 409.
+- **When the database fails during an answer**, that one is named as not known, the ones after it are
+  not tried, and the page is a 503. The ones before it are stored.
 
 ### What each page shows
 
@@ -468,7 +495,7 @@ own database and nothing else: not Prometheus, not GitHub.
 | You, the line on top | Whether the factory is running or paused, and each run that is going: its stage and its issue or PR (the stage alone for a run on neither). Why it is paused is on the factory's page | `pause_state`, `running_claims` | The time of the request |
 | You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, or where its steps are written with a link to the file, and a decision's options, each with the label of the fact it asks for, the recommended one marked with its reason; the gateway's run of its command, with how it ended and its output; and [the verbs](#the-verbs-on-the-pages) that apply to it | `list_open` | The same |
 | Streams | A line for each open issue with an open sub-issue or an Order list, and what holds it up ([below](#what-holds-a-stream-up)); with a list, also how many of its chunks are done and which comes next ([below](#how-far-a-stream-is)). A tap opens it (a `<details>`, no script) to its chunks and its other open sub-issues, each with its title or text, its number and what holds it. The number on top counts the lines that the operator holds. Other, the last line, has the open issues of no parent | `issue_snapshot`; `list_open`, `running_claims` and `list_claimable` for what holds them | When each repo's snapshot was received; for the items, claims and queue, the time of the request |
-| Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, each with the label of the fact it asks for, the recommended one marked with its reason | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
+| Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, each with the label of the fact it asks for, the recommended one marked with its reason, and the fields to [answer it](#answering-on-decide) | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
 | Factory, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The time of the request |
 | Factory, not ready for a run | The stages' other open items that no run holds: deferred, waiting and `merge` ones. Left out while there is none | `list_open` | The time of the request |
 | Factory, the grants | What the tool gateway granted the runs: the grants that are live, or whose change can still be undone, each with its target, its reason and when it expires. Left out while there is none | `standing_grants` ([What the gateway granted](#what-the-gateway-granted)) | The time of the request |

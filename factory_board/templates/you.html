@@ -34,6 +34,9 @@
 {% if item.options %}
 <p>Options:</p>
 {{ options(item) }}
+{% if "answer" in item.verbs %}
+<p><a href="{{ links.decide }}#item-{{ item.id }}">Answer it on Decide</a></p>
+{% endif %}
 {% endif %}
 {% else %}
 <p>This item's fields do not fit its kind any more, so its command can't be shown.</p>
