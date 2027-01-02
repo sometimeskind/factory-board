@@ -1,4 +1,5 @@
-{# What several pages show the same way. Import it "with context": the macros use `when`. #}
+{# What several pages show the same way. Import it "with context": the macros use `when`, and
+   the forms the session's CSRF token. #}
 
 {% macro subject(about) -%}
 {% if about.url %}<a href="{{ about.url }}">{{ about.label }}</a>{% else %}{{ about.label }}{% endif %}
@@ -30,6 +31,67 @@
 {% if lobby_url and item.kind == "decision" and item.issue %}
 <p><a href="{{ lobby_url }}">discuss</a>: send this line in the lobby</p>
 <pre>new {{ item.issue[0] }} {{ item.issue[1] }}</pre>
+{% endif %}
+{% endmacro %}
+
+{# The form of one verb. `name` and `value` say what it is called on; a call block holds the
+   fields a person fills in. #}
+{% macro act(verb, button, name=none, value=none) %}
+<form method="post" action="{{ links.verbs }}/{{ verb }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+{% if name %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endif %}
+{% if caller %}{{ caller() }}{% endif %}
+<button>{{ button }}</button>
+</form>
+{% endmacro %}
+
+{# The form of a verb on an item that takes a text. #}
+{% macro say(verb, id, field, label, button) %}
+{% call act(verb, button, "item", id) %}
+<label>{{ label }}
+<textarea name="{{ field }}" rows="2" maxlength="4000" required></textarea></label>
+{% endcall %}
+{% endmacro %}
+
+{# The verbs that apply to an open item. A step by hand ends in one of three ways, each with
+   its own verb. `item.process` is there on an operator's item only: with none, a person holds
+   it, and a reply closes it. #}
+{% macro actions(item, id) %}
+{% if item.verbs %}
+<div class="verbs">
+{% if "run" in item.verbs and gateway %}
+<p>The gateway can run the command once. The item closes when it succeeds.</p>
+{{ act("run", "Run it", "item", id) }}
+{% endif %}
+{% if item.by_hand and "done" in item.verbs %}
+<p><strong>How did it end?</strong></p>
+{{ act("done", "It worked", "item", id) }}
+{{ say("reply", id, "text", "It didn't work: what you saw", "It didn't work") }}
+{{ say("reject", id, "reason", "Not doing it: why", "Not doing it") }}
+{% else %}
+{% if "done" in item.verbs %}
+{{ act("done", "Done", "item", id) }}
+{% endif %}
+{% if item.process is none %}
+{{ say("reply", id, "text", "Reply, which closes it", "Reply") }}
+{% else %}
+{{ say("reply", id, "text", "Reply; it stays open", "Reply") }}
+{% endif %}
+{{ say("reject", id, "reason", "Not doing it: why", "Not doing it") }}
+{% endif %}
+{% if "defer" in item.verbs %}
+{% call act("defer", "Defer", "item", id) %}
+<label>Hide it until, in UTC
+<input type="datetime-local" name="until" required></label>
+{% endcall %}
+{% endif %}
+{% if "wake" in item.verbs %}
+{{ act("wake", "Wake it now", "item", id) }}
+{% endif %}
+{% if "bump" in item.verbs %}
+{{ act("bump", "Make it urgent", "item", id) }}
+{% endif %}
+</div>
 {% endif %}
 {% endmacro %}
 

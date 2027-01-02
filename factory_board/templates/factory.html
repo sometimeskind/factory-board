@@ -1,5 +1,16 @@
 {% extends "base.html" %}
-{% from "parts.html" import subject with context %}
+{% from "parts.html" import act, actions, subject with context %}
+
+{# The verbs of a stage's item, behind a tap: it is one line of a list. #}
+{% macro change(item, id) %}
+{% if item.verbs %}
+<details>
+<summary>Change it</summary>
+{{ actions(item, id) }}
+</details>
+{% endif %}
+{% endmacro %}
+
 {% block title %}Factory{% endblock %}
 
 {% block header %}
@@ -32,6 +43,20 @@
 <p>No tick status yet: the tick has not reported a pass.</p>
 {% endif %}
 
+{# An incident's pause can be made the operator's own. Any other one stands as it is. #}
+{% set pause = factory.pause %}
+<div class="verbs">
+{% if pause %}
+{{ act("resume", "Resume the factory") }}
+{% endif %}
+{% if not pause or pause.incidents %}
+{% call act("pause", "Pause the factory") %}
+<label>{% if pause %}Make the pause yours: why{% else %}Why to pause it{% endif %}
+<input type="text" name="reason" maxlength="500" required></label>
+{% endcall %}
+{% endif %}
+</div>
+
 <section>
 <h2>Seats</h2>
 {% if factory.seats %}
@@ -43,6 +68,7 @@
 {% else %}
 <p>No progress reported yet.</p>
 {% endif %}
+{{ change(seat, seat.item_id) }}
 </li>
 {% endfor %}
 </ul>
@@ -56,13 +82,47 @@
 {% if overview.queue %}
 <ol>
 {% for item in overview.queue %}
-<li id="item-{{ item.id }}"><strong>{{ item.stage }}</strong> {{ item.id }}{% if item.urgent %} <strong>[urgent]</strong>{% endif %}: {{ subject(item.about) }}{% if item.reasons %} ({{ item.reasons | join(", ") }}){% endif %}, written {{ when(item.created_at) }}</li>
+<li id="item-{{ item.id }}"><strong>{{ item.stage }}</strong> {{ item.id }}{% if item.urgent %} <strong>[urgent]</strong>{% endif %}: {{ subject(item.about) }}{% if item.reasons %} ({{ item.reasons | join(", ") }}){% endif %}, written {{ when(item.created_at) }}{{ change(item, item.id) }}</li>
 {% endfor %}
 </ol>
 {% else %}
 <p>No item is ready for a run.</p>
 {% endif %}
 </section>
+
+{% if overview.resting %}
+<section>
+<h2>Not ready for a run</h2>
+<ul>
+{% for item in overview.resting %}
+<li id="resting-{{ item.id }}"><strong>{{ item.stage }}</strong> {{ item.id }}{% if item.urgent %} <strong>[urgent]</strong>{% endif %}{% if item.deferred_until %} <strong>[deferred]</strong> until {{ when(item.deferred_until) }}{% endif %}{% if item.waiting_on %} <strong>[waiting]</strong> on {{ item.waiting_on | join(", ") }}{% endif %}: {{ subject(item.about) }}{% if item.reasons %} ({{ item.reasons | join(", ") }}){% endif %}, written {{ when(item.created_at) }}{{ change(item, item.id) }}</li>
+{% endfor %}
+</ul>
+</section>
+{% endif %}
+
+{% if overview.grants %}
+<section>
+<h2>Grants</h2>
+<ul>
+{% for grant in overview.grants %}
+<li id="grant-{{ grant.id }}"><strong>{{ grant.capability }}</strong> on {{ grant.target }}, for {{ grant.run }}: {{ grant.state }}, expires {{ when(grant.expires_at) }}
+<p class="dim">{{ grant.id }}, granted by {{ grant.granted_by }}: {{ grant.justification }}</p>
+{% if grant.undo %}
+<p class="dim">{% if grant.outcome %}Its change was {{ grant.outcome }}. {% endif %}To undo it: {{ grant.undo }}</p>
+{% endif %}
+{% if grant.revoked_by %}
+<p class="dim">Revoked by {{ grant.revoked_by }} {{ when(grant.revoked_at) }}.</p>
+{% else %}
+<div class="verbs">
+{{ act("revoke", "Revoke it", "grant", grant.id) }}
+</div>
+{% endif %}
+</li>
+{% endfor %}
+</ul>
+</section>
+{% endif %}
 
 <section>
 <h2>Usage windows</h2>

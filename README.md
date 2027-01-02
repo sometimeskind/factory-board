@@ -12,7 +12,8 @@ Live in the homelab's cluster (homelab `kubernetes/factory-board/`): the operato
 through the claude.ai connector, the homelab's sessions and nightly write items for the
 operator, and the factory's tick reconciles, dispatches and closes runs through it. The
 overview page shows what needs the operator, what each stage works on, what holds up each parent
-issue, the open decisions, the issues and the factory, read-only ([The overview page](#the-overview-page), homelab#3090).
+issue, the open decisions, the issues and the factory, and has every verb of the operator's but
+`answer` ([The overview page](#the-overview-page), homelab#3090).
 
 ## Items
 
@@ -108,7 +109,7 @@ and an optional `note`, or a `text` alone when no option fits, and closes the de
 | `factory_board/store.py` | The store: items, their edges and replies, read and written as the caller's tier |
 | `factory_board/listener.py` | The MCP's listener and how it stops ([Tools](#tools)) |
 | `factory_board/hook.py` | The Alertmanager hook, on a port of its own ([The Alertmanager hook](#the-alertmanager-hook)) |
-| `factory_board/web.py`, `factory_board/templates/` | The overview's pages, their stylesheet and the browser sign-in ([The overview page](#the-overview-page)) |
+| `factory_board/web.py`, `factory_board/templates/` | The overview's pages, their stylesheet, the browser sign-in and the verbs' forms ([The overview page](#the-overview-page)) |
 | `factory_board/overview.py` | What the pages show, read from the store ([What each page shows](#what-each-page-shows)) |
 | `factory_board/matrix.py` | A Matrix client that acts as the bot `@factory` ([Matrix](#matrix)) |
 | `factory_board/rooms.py` | The sender of the Matrix outbox: incidents, decisions and the factory's stops ([Matrix](#matrix)) |
@@ -331,10 +332,9 @@ shows](#what-each-page-shows)).
 
 `docs/mockups/phone-screens.html` shows the page as it is to become on a phone (homelab#3090,
 chunks 9 to 16): the screens You, Floor, Streams and Decide. You and Decide (homelab#4811),
-Streams (homelab#4862) and Floor (homelab#4909) are built, to read only; Floor's replay of the last
-hours, answering from the page, and the closed and unfiled chunks of a stream with the count done
-are not. Open the file in a browser. Every
-item in it is invented.
+Streams (homelab#4862), the verbs on You (homelab#4907) and Floor (homelab#4909) are built; Floor's
+replay of the last hours, answering a decision from the page, and the closed and unfiled chunks of
+a stream with the count done are not. Open the file in a browser. Every item in it is invented.
 
 - **Take from it** which screens there are, what each shows and in what order, the wording, and
   how answering several decisions goes: choose, review, send, a result for each.
@@ -356,6 +356,7 @@ item in it is invented.
 | `GET /board/board.css` | The pages' stylesheet (`templates/board.css`). It holds no board data and needs no sign-in |
 | `GET /board/login` | Starts the sign-in |
 | `GET /board/callback` | Where Pocket ID sends the browser back |
+| `POST /board/verbs/<verb>` | One path for each verb the pages have ([The verbs on the pages](#the-verbs-on-the-pages)). Signed out, it changes nothing and starts no sign-in |
 
 **Off until configured.** With `FACTORY_BOARD_SESSION_KEY` unset, every page path is 404, so
 the image can ship before the cluster has the key. The MCP endpoint and its auth are the same
@@ -398,14 +399,63 @@ Path=/board`.
 | `board_session` | The username and the expiry | 8 hours from the sign-in |
 
 A session cookie that is tampered with, signed with another key, expired or absent counts as
-signed out: the page starts the sign-in again. There is no logout yet, and no CSRF token: the
-page has no verb.
+signed out: the page starts the sign-in again. There is no logout yet.
 
 **Every page response** carries a `Content-Security-Policy` that allows no script at all
 (`default-src 'none'; script-src 'none'`, no `unsafe-inline`), `Cache-Control: no-store` and
 `Referrer-Policy: no-referrer`. The one thing a page loads is the board's own stylesheet
 (`style-src 'self'`): a `<style>` element, a `style` attribute and anything from another host
 are refused, web fonts included.
+
+### The verbs on the pages
+
+The pages have ten of the operator's verbs (homelab#4907). `answer` is not one of them yet: a
+decision is answered through the connector. Each form calls the same code as the tool of that
+name (`server.Verbs`), as the signed-in member, `human:<username>`, at the operator's tier, so the
+rules, the refusals and what is stored are the tool's.
+
+| Verb | On | Offered for |
+|---|---|---|
+| `done` | You | An item a person holds that waits on nothing, but a decision |
+| `reply`, `reject` | You, Factory | Every open item, a stage's included, but an `approver` item, which no tier changes |
+| `bump` | You, Factory | The same, unless it is urgent already and not deferred |
+| `wake` | You, Factory | An item deferred to a time still ahead |
+| `defer` | You | An item a person holds. The time is typed in UTC |
+| `run` | You | A `kubectl` item that the gateway can run and was not asked to yet, on a board with the gateway's token |
+| `revoke` | Factory | A grant on the list that the operator has not revoked |
+| `pause` | Factory | The factory while it is not paused, and an incident's pause, which becomes the operator's |
+| `resume` | Factory | The factory while it is paused |
+
+- **A step by hand** (every kind but `decision`, `session`, `pr-approve` and `pr-merge`) is shown
+  as a step that ends in one of three ways: it worked (`done`), it didn't, with what was seen
+  (`reply`), and not doing it, with why (`reject`).
+- **The answer** is a page with what the tool answers: what came of it, and the confirmation, which
+  names the item's subject and its command or where its steps are written; and the items that
+  closed with it. Above its buttons the item shows the same subject and command, before the tap.
+- **A refusal** is a 409 with the tool's reason, such as an item that was closed meanwhile. Nothing
+  is changed.
+- **What a form offers is no rule.** A form on a page that is out of date is sent all the same, and
+  the verb decides.
+
+**How a request is protected.** These are checked in this order, and a request that fails one
+changes nothing:
+
+1. The pages are configured and the route header is exactly one `private`, as on every page path:
+   else 404.
+2. The session cookie is a signed-in member's: else 403. Only a sign-in from the operator group
+   gets one.
+3. The body is a form (`application/x-www-form-urlencoded`) of at most 64 KiB and 10 fields, none
+   twice: else 415, 413 or 400.
+4. The form's `csrf` field is the session's CSRF token: else 403. The token is an HMAC-SHA256 of
+   the session cookie's value under `FACTORY_BOARD_SESSION_KEY`, for a purpose of its own. So it
+   goes with that one session and ends with it, nothing stores it, and a page of another site can
+   neither read it nor work it out. Every form on the pages carries it.
+5. The verb's input has the same bounds as the tool's, and then the verb's own rules decide.
+
+Only a POST is taken, and the session cookie is `SameSite=Lax`, so a browser does not send it with
+another site's form either. The `Origin` header is not checked: under the pages' `Referrer-Policy`
+a browser sends it as `null`. When the database fails during a verb, the answer is a 503 that says
+the change may not be stored.
 
 ### What each page shows
 
@@ -416,13 +466,15 @@ own database and nothing else: not Prometheus, not GitHub.
 | Page and part | Shows | From | Its age |
 |---|---|---|---|
 | You, the line on top | Whether the factory is running or paused, and each run that is going: its stage and its issue or PR (the stage alone for a run on neither). Why it is paused is on the factory's page | `pause_state`, `running_claims` | The time of the request |
-| You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, or where its steps are written with a link to the file, and a decision's options, each with the label of the fact it asks for, the recommended one marked with its reason | `list_open` | The same |
+| You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, or where its steps are written with a link to the file, and a decision's options, each with the label of the fact it asks for, the recommended one marked with its reason; the gateway's run of its command, with how it ended and its output; and [the verbs](#the-verbs-on-the-pages) that apply to it | `list_open` | The same |
 | Floor, the stages | Every stage, as a machine: the item each of its runs works on, the run's minutes against the stage's cap (marked once the claim ran out), the title of the item's issue, and its queue, the items a run may be started on now. A stage with no run is idle. The line an issue goes down comes first (assess, plan, work, review, deploy-check), the other stages beside it | `running_claims`, `list_claimable`; the titles from `issue_snapshot` | The time of the request; for the titles, when each repo's snapshot was received |
 | Floor, the tray | The operator's items that can be done now, as many as You counts, the urgent ones first and then the oldest. A tap leads to the item on You. Those deferred or waiting on another item are counted under it | `list_open` | The time of the request |
 | Floor, the work streams | The streams of the items on the page, each with the letter and the colour its items have ([below](#a-work-streams-mark-on-floor)) | `issue_snapshot`, `issues_of_prs` | When each repo's snapshot was received |
 | Streams | A line for each open issue with an open sub-issue, and what holds it up ([below](#what-holds-a-stream-up)); a tap opens it (a `<details>`, no script) to its open sub-issues, each with its title, number and what holds it. The number on top counts the lines that the operator holds. Other, the last line, has the open issues of no parent | `issue_snapshot`; `list_open`, `running_claims` and `list_claimable` for what holds them | When each repo's snapshot was received; for the items, claims and queue, the time of the request |
 | Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, each with the label of the fact it asks for, the recommended one marked with its reason | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
 | Factory, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The time of the request |
+| Factory, not ready for a run | The stages' other open items that no run holds: deferred, waiting and `merge` ones. Left out while there is none | `list_open` | The time of the request |
+| Factory, the grants | What the tool gateway granted the runs: the grants that are live, or whose change can still be undone, each with its target, its reason and when it expires. Left out while there is none | `standing_grants` ([What the gateway granted](#what-the-gateway-granted)) | The time of the request |
 | Issues | Every open issue in the reconciler's snapshot, oldest first, with its state and the state's reason, and a parent's open sub-issues under it | `issue_snapshot` ([The issue snapshot](#the-issue-snapshot)) | When each repo's snapshot was received |
 | Factory, the pause and the seats | The pause with its reason, and an incident's with its incidents and the merges they blame. Each run that is going: its seat, stage, item, issue or PR, its minutes against the cap (marked once the claim ran out), and its turns, tool calls by tool name and last activity | `pause_state`, `running_claims`; the progress from `tick_status`, by the run's ID ([What the tick reports](#what-the-tick-reports)) | The time of the request; for the progress, the time of the tick's last pass (`at`) |
 | Factory, usage windows | The points of the 5-hour and the weekly window, and when each resets | `tick_status` | The tick's last pass |
@@ -436,8 +488,8 @@ own database and nothing else: not Prometheus, not GitHub.
 - **A run's points** are how far the weekly window rose while it went. Runs side by side count
   the same points twice, and a run over which the window was reset counts none.
 - **Times** are in UTC, each with how long ago or ahead it is.
-- **Read-only.** The pages have no form and ask for no change. A claim that ran out is
-  counted by the dispatcher's `list_claimable`, not by a page.
+- **Showing a page changes nothing.** Only a verb's form does. A claim that ran out is counted by
+  the dispatcher's `list_claimable`, not by a page.
 - **Escaping.** Jinja2 escapes every value. Text an agent wrote (a summary, a command, a
   step's heading, an option, a fact's label, a recommendation's reason, an issue's title) is
   shown as it is written, with no Markdown.
