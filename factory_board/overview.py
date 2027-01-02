@@ -43,6 +43,7 @@ from factory_board.store import (
     Pause,
     RunCount,
     SnapshotIssue,
+    SnapshotOrderLine,
     Store,
     TickSnapshot,
 )
@@ -254,11 +255,38 @@ class StreamRow:
 
 
 @dataclass(frozen=True)
+class Chunk:
+    """A line of a parent issue's Order list that is not struck."""
+
+    number: int
+    text: str
+    closed: bool
+    # Its sub-issue; None while none is filed.
+    about: About | None
+    # That sub-issue and what holds it up; None for a closed chunk, and for a sub-issue that the
+    # snapshot does not hold.
+    row: StreamRow | None
+
+
+@dataclass(frozen=True)
 class StreamLine:
-    """A line of Streams: a parent issue, or Other, and the open issues listed under it."""
+    """A line of Streams: a parent issue, or Other, and what is listed under it."""
 
     row: StreamRow
+    # The open issues under it, but those that one of `chunks` shows.
     issues: tuple[StreamRow, ...]
+    # The chunks of the parent's Order list, in its order. None is empty.
+    chunks: tuple[Chunk, ...] = ()
+
+    @property
+    def done(self) -> int:
+        """How many of its chunks are closed."""
+        return sum(chunk.closed for chunk in self.chunks)
+
+    @property
+    def next_chunk(self) -> Chunk | None:
+        """The first chunk in the list's order that is not closed."""
+        return next((chunk for chunk in self.chunks if not chunk.closed), None)
 
 
 @dataclass(frozen=True)
@@ -406,8 +434,8 @@ class Overview:
     groups: tuple[Group, ...]
     # Every open decision by its work stream, Other last. None is empty.
     streams: tuple[Stream, ...]
-    # Every parent issue with an open sub-issue, the operator's to move first, and Other last.
-    # None is empty.
+    # Every parent issue with an open sub-issue or an Order list, the operator's to move first,
+    # and Other last. None is empty.
     lines: tuple[StreamLine, ...]
     # The items a run may be started on now, in the order the dispatcher takes them.
     queue: tuple[QueueEntry, ...]
@@ -592,6 +620,17 @@ def _is_parent(issue: SnapshotIssue) -> bool:
     return bool(issue.sub_issues or issue.outside_sub_issues)
 
 
+def _chunks(issue: SnapshotIssue) -> tuple[SnapshotOrderLine, ...]:
+    """The lines of its Order list that count: a struck one is no part of the plan any more."""
+    return tuple(line for line in issue.order_list if not line.struck)
+
+
+def _has_line(issue: SnapshotIssue) -> bool:
+    """Whether it has a line of its own on Streams. One with chunks keeps it between two of
+    them, when the last sub-issue has closed and the next is not filed yet."""
+    return _is_parent(issue) or bool(_chunks(issue))
+
+
 def _stream_of(issue: SnapshotIssue | None) -> tuple[str, int] | None:
     """The work stream of an issue: its parent, or itself when it has open sub-issues, in its
     own repo or elsewhere. None for an issue with neither, or not in the snapshot."""
@@ -661,7 +700,9 @@ def _lines(
     queue: Sequence[QueueEntry],
 ) -> tuple[StreamLine, ...]:
     """Streams: a line for each parent issue, what holds it up worked out from its open
-    sub-issues and the operator's items about it, and Other for the issues of no parent."""
+    sub-issues and the operator's items about it, with the chunks of its Order list, and Other
+    for the issues of no parent."""
+    present = {(issue.repo, issue.number): issue for issue in _flat(snapshot.issues)}
     operator: dict[tuple[str, int], list[Hold]] = {}
     agents: dict[tuple[str, int], list[Hold]] = {}
     for place, entry in enumerate(entries):
@@ -702,14 +743,32 @@ def _lines(
         about = _issue_about(issue.repo, issue.number)
         return _row(about, issue.title, holds(issue), issue.outside_sub_issues)
 
-    lines = [
-        StreamLine(row(issue), tuple(row(sub_issue) for sub_issue in issue.sub_issues))
-        for issue in _flat(snapshot.issues)
-        if _is_parent(issue)
-    ]
+    def chunk(repo: str, line: SnapshotOrderLine) -> Chunk:
+        about = None if line.sub_issue is None else _issue_about(repo, line.sub_issue)
+        sub_issue = None
+        if line.sub_issue is not None and not line.closed:
+            sub_issue = present.get((repo, line.sub_issue))
+        return Chunk(
+            number=line.number,
+            text=line.text,
+            closed=line.closed,
+            about=about,
+            row=None if sub_issue is None else row(sub_issue),
+        )
+
+    def stream(issue: SnapshotIssue) -> StreamLine:
+        chunks = tuple(chunk(issue.repo, line) for line in _chunks(issue))
+        # An open sub-issue that no chunk shows is listed by itself, so none is ever left out.
+        shown = {found.row.about for found in chunks if found.row is not None}
+        rows = [row(sub_issue) for sub_issue in issue.sub_issues]
+        return StreamLine(
+            row(issue), tuple(found for found in rows if found.about not in shown), chunks
+        )
+
+    lines = [stream(issue) for issue in present.values() if _has_line(issue)]
     # Only the operator's holders make a line urgent, and they come before every other.
     lines.sort(key=lambda line: (not line.row.urgent, line.row.hold.holder))
-    others = [issue for issue in snapshot.issues if not _is_parent(issue)]
+    others = [issue for issue in snapshot.issues if not _has_line(issue)]
     if others:
         other = _row(None, "Other", [hold for issue in others for hold in holds(issue)])
         lines.append(StreamLine(other, tuple(row(issue) for issue in others)))

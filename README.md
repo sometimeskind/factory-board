@@ -113,6 +113,7 @@ and an optional `note`, or a `text` alone when no option fits, and closes the de
 | `factory_board/overview.py` | What the pages show, read from the store ([What each page shows](#what-each-page-shows)) |
 | `factory_board/matrix.py` | A Matrix client that acts as the bot `@factory` ([Matrix](#matrix)) |
 | `factory_board/rooms.py` | The sender of the Matrix outbox: incidents, decisions and the factory's stops ([Matrix](#matrix)) |
+| `factory_board/answers.py` | The reader of the Operations room: the operator's answers to decisions ([Matrix](#matrix)) |
 | `migrations/` | Numbered SQL migrations, shipped in the image ([rules](migrations/README.md)) |
 | `dev/roles.sql` | The five roles, for a throwaway database. Not a migration and not in the image |
 | `docs/mockups/` | Mock-ups of the page, with invented data. Not in the image ([The next version of the page](#the-next-version-of-the-page)) |
@@ -332,9 +333,9 @@ shows](#what-each-page-shows)).
 
 `docs/mockups/phone-screens.html` shows the page as it is to become on a phone (homelab#3090,
 chunks 9 to 16): the screens You, Floor, Streams and Decide. You and Decide (homelab#4811),
-Streams (homelab#4862) and the verbs on You (homelab#4907) are built; Floor, answering a decision
-from the page, and the closed and unfiled chunks of a stream with the count done are not. Open
-the file in a browser. Every item in it is invented.
+Streams (homelab#4862, and its chunks with the count done, homelab#4908) and the verbs on You
+(homelab#4907) are built; Floor and answering a decision from the page are not. Open the file in a
+browser. Every item in it is invented.
 
 - **Take from it** which screens there are, what each shows and in what order, the wording, and
   how answering several decisions goes: choose, review, send, a result for each.
@@ -466,7 +467,7 @@ own database and nothing else: not Prometheus, not GitHub.
 |---|---|---|---|
 | You, the line on top | Whether the factory is running or paused, and each run that is going: its stage and its issue or PR (the stage alone for a run on neither). Why it is paused is on the factory's page | `pause_state`, `running_claims` | The time of the request |
 | You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, or where its steps are written with a link to the file, and a decision's options, each with the label of the fact it asks for, the recommended one marked with its reason; the gateway's run of its command, with how it ended and its output; and [the verbs](#the-verbs-on-the-pages) that apply to it | `list_open` | The same |
-| Streams | A line for each open issue with an open sub-issue, and what holds it up ([below](#what-holds-a-stream-up)); a tap opens it (a `<details>`, no script) to its open sub-issues, each with its title, number and what holds it. The number on top counts the lines that the operator holds. Other, the last line, has the open issues of no parent | `issue_snapshot`; `list_open`, `running_claims` and `list_claimable` for what holds them | When each repo's snapshot was received; for the items, claims and queue, the time of the request |
+| Streams | A line for each open issue with an open sub-issue or an Order list, and what holds it up ([below](#what-holds-a-stream-up)); with a list, also how many of its chunks are done and which comes next ([below](#how-far-a-stream-is)). A tap opens it (a `<details>`, no script) to its chunks and its other open sub-issues, each with its title or text, its number and what holds it. The number on top counts the lines that the operator holds. Other, the last line, has the open issues of no parent | `issue_snapshot`; `list_open`, `running_claims` and `list_claimable` for what holds them | When each repo's snapshot was received; for the items, claims and queue, the time of the request |
 | Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, each with the label of the fact it asks for, the recommended one marked with its reason | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
 | Factory, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The time of the request |
 | Factory, not ready for a run | The stages' other open items that no run holds: deferred, waiting and `merge` ones. Left out while there is none | `list_open` | The time of the request |
@@ -487,8 +488,8 @@ own database and nothing else: not Prometheus, not GitHub.
 - **Showing a page changes nothing.** Only a verb's form does. A claim that ran out is counted by
   the dispatcher's `list_claimable`, not by a page.
 - **Escaping.** Jinja2 escapes every value. Text an agent wrote (a summary, a command, a
-  step's heading, an option, a fact's label, a recommendation's reason, an issue's title) is
-  shown as it is written, with no Markdown.
+  step's heading, an option, a fact's label, a recommendation's reason, an issue's title, a
+  chunk's text) is shown as it is written, with no Markdown.
 - **A decision's way to its working room** (homelab#4763). With `FACTORY_BOARD_LOBBY_URL` set, a
   decision that has a ticket shows, on You and on Decide, a "discuss" link to the lobby and the
   line to send there, `new <repo> <issue>`, as text to copy. The line makes the issue's working
@@ -542,10 +543,30 @@ that is not the parent:
   that line says.
 - **`[incomplete]`** marks a parent with open sub-issues in repos the snapshot does not cover
   (`outside_sub_issues`): they are counted when the line is opened, and not listed.
-- **Other** has every open issue that has no open sub-issue and whose parent, if it has one, is
-  not in the snapshot. It is always last, whoever holds its issues.
+- **A parent with an Order list and no open sub-issue** keeps its line, as between two chunks,
+  when one has closed and the next is not filed. With no sub-issue to work it out from, what
+  holds it up is then its own: the items about it, a run on it, or its state in the snapshot.
+- **Other** has every open issue that has neither an open sub-issue nor an Order list, and whose
+  parent, if it has one, is not in the snapshot. It is always last, whoever holds its issues.
 - An item about no open issue of the snapshot is not on Streams. You has every item of the
   operator's.
+
+#### How far a stream is
+
+For a parent whose Order list the snapshot has (`order_list`, homelab#4908), the line also says
+how many of its chunks are done out of how many, and the next one's number and text.
+
+- **A chunk** is a line of the list that is not struck. A struck line is neither counted nor
+  listed, and a list with only struck lines counts as none.
+- **Done** is a chunk that the list says is closed. **Next** is the first in the list's order that
+  is not, whether or not it is filed or held up.
+- **A tap lists the chunks** in the list's order, each with its number, its text and its
+  sub-issue's number: a closed one as done, one with no sub-issue as not filed yet, and an open one
+  with what holds its sub-issue up, as above. An open chunk whose sub-issue the snapshot does not
+  hold is marked so.
+- **An open sub-issue that no listed chunk shows** comes after them, with its title and what
+  holds it up: one on no line of the list, and one whose line is struck or says it is closed.
+- A parent without a list shows its open sub-issues only, with no count.
 
 ## Tools
 
@@ -981,17 +1002,23 @@ board stores what the reconciler computes (homelab#4122, `migrations/0033_issue_
   them, `pipeline` while a stage's item is open on it, or `waiting` while its next assess is
   deferred to a date, homelab#3538), the state's `reason` (a short
   phrase, at most 200 characters), its `labels` (at most 20, each once and of at most 50
-  characters), its `parent`'s number in the same repo, when it has one, and
+  characters), its `parent`'s number in the same repo, when it has one,
   `outside_sub_issues`, how many of its open sub-issues are in repos the snapshot does not
   cover (a whole number from 0 to 100, and 0 when left out; homelab#4795,
-  `migrations/0057_snapshot_outside_sub_issues.sql`). Decide reads that count to tell a work
-  stream ([A decision's work stream](#a-decisions-work-stream)), and Streams marks such a parent
-  incomplete ([What holds a stream up](#what-holds-a-stream-up)).
+  `migrations/0057_snapshot_outside_sub_issues.sql`), and `order_list` (below). Decide reads that
+  count to tell a work stream ([A decision's work stream](#a-decisions-work-stream)), and Streams
+  marks such a parent incomplete ([What holds a stream up](#what-holds-a-stream-up)).
+- **`order_list`** is the issue's Order list, the plan of a parent issue, for Streams
+  ([How far a stream is](#how-far-a-stream-is); homelab#4908,
+  `migrations/0062_snapshot_order_list.sql`). It may be left out, and is then empty. It has at most
+  100 lines, in the list's order, no two with one `number`. Each line has its `number`, its `text`
+  (at most 500 characters, one line), `sub_issue`, its sub-issue's number in the same repo (null or
+  left out while none is filed), and `struck` and `closed`, true or false and always given.
 - Every field is typed and bounded: an unknown field, a state outside the list, a string past
   its bound, with a control or format character or with a space at either end, a count
-  outside its range or not a whole number, an issue in a repo not named or listed twice, and
-  an issue that is its own parent are refused, and nothing is stored. The migrations' CHECKs
-  hold the same bounds.
+  outside its range or not a whole number, an issue in a repo not named or listed twice, an
+  Order list past its bounds or with one number twice, and an issue that is its own parent are
+  refused, and nothing is stored. The migrations' CHECKs hold the same bounds.
 - **The page's read** is the store's `issue_snapshot`: the repos with when each was received,
   and their issues oldest first, each with its open sub-issues under it (`sub_issues`, oldest
   first too). An issue whose parent is not in the snapshot, closed or in another repo, stands
@@ -1932,7 +1959,7 @@ wake assess.
 | `FACTORY_BOARD_MATRIX_URL` | Synapse's base URL, `http` or `https` ([Matrix](#matrix)) |
 | `FACTORY_BOARD_MATRIX_USER_ID` | The bot's Matrix ID, `@factory:<server>` |
 | `FACTORY_BOARD_MATRIX_TOKEN_FILE` | A file that holds the bot's application-service token, read for each request. While it is missing, empty or unreadable the board runs, logs an error at start-up and keeps the posts for later. The three Matrix settings are all set or none: a partial set, or a malformed URL or user ID, is refused at start-up. Unset, the board has no Matrix client |
-| `FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS`, `FACTORY_BOARD_MATRIX_OPERATIONS_MAKER` | The Operations room, which every incident, every decision and every stop of the factory is then posted to: its alias (`#<name>:<server>`) and the Matrix ID of the bot that must have made it ([Matrix](#matrix)). Both are set or neither, and only with the three above; anything else, or a malformed one, is refused at start-up. Unset, each alert group has a room of its own |
+| `FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS`, `FACTORY_BOARD_MATRIX_OPERATIONS_MAKER` | The Operations room, which every incident, every decision and every stop of the factory is then posted to, and where the operator answers a decision: its alias (`#<name>:<server>`) and the Matrix ID of the bot that must have made it ([Matrix](#matrix)). Both are set or neither, and only with the three above; anything else, or a malformed one, is refused at start-up. Unset, each alert group has a room of its own |
 
 `python -m factory_board migrate` applies the pending migrations and exits. A command asks
 only for the URL it needs, and fails by name when that one is missing.
@@ -1958,14 +1985,18 @@ and no device.
 - `joined_rooms()`, `key_of(room)` and `ensure_invited(room)`: which rooms the bot is in, the
   key a room it made carries, and an invite for the operator where they have none.
 - `whoami()`: the user ID Synapse takes the calls for.
+- `end_of(room)` and `read_on(room, position, sender)`: the place after a room's newest event, and
+  the first text message one account wrote after a place, with the place after that. Synapse is
+  asked for that account's messages only.
+- `told_in(room, event)`: the `id.prins.event` of a message the bot itself sent.
 
 The operator it invites is `@<FACTORY_BOARD_OPERATOR>:<the bot's server>`: Synapse takes a
 user's localpart from the Pocket ID username, so there is no setting for it. The calls sit
 behind the `Matrix` protocol, so a caller's tests can hand it a double. The caller owns the
-httpx client the calls go through. No call reads a message. A failure is a `MatrixError` with a
-short `code` (Synapse's error code, `http-<status>`, `timeout`,
-`unreachable`, `bad-answer`, or `no-token` while the token file holds none: no request is made
-then).
+httpx client the calls go through. Messages are read in the Operations room only, for
+the operator's answers (below). A failure is a `MatrixError` with a short `code` (Synapse's error
+code, `http-<status>`, `timeout`, `unreachable`, `bad-answer`, or `no-token` while the token file
+holds none: no request is made then).
 
 **The incident rooms' outbox** (homelab#4063; `migrations/0036_matrix_outbox.sql`,
 `factory_board/rooms.py`). What the board has to say in Matrix is a row in `matrix_outbox`,
@@ -2029,6 +2060,7 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
   | `incident-update` | A repeat, a folded firing, the resolve, a claim that was released or ran out, the report | The page's thread | `m.notice` |
   | `decision` | A decision the operator can act on, or the count of those open at the start | The main timeline | `m.text` |
   | `decision-closed` | The close of a decision that was posted | The decision's thread | `m.notice` |
+  | `answer-result` | What became of an answer the operator gave in the room | The decision's thread | `m.notice` |
   | `pause` | A pause, with its reason | The main timeline | `m.text` |
   | `resume` | The lift of a pause | The main timeline | `m.text` |
   | `gate` | A usage gate, or a start limit that has held for 15 minutes | The main timeline | `m.text` |
@@ -2037,10 +2069,11 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
 - **Each message says what it tells**, for the daemon that reads the room: its content has
   `id.prins.event`, `{"kind": …, "item": …, "cause": …}`, with the kind above and the ID of the
   decision or of the page's item (the incident's, for a firing folded into it, its report, its
-  postmortem and its pause). The count of decisions and the other posts about a stop have no
-  `item`. Only a `pause` has a `cause`: `tripwire` (the reconciler's), `incident` or `operator`.
-  This is the contract of homelab#4820 (decision `8ztaucx9`). A post queued before 0058 is an
-  `incident-update` with no `item`. A message to a group's own room has no such field.
+  postmortem and its pause). The count of decisions, the other posts about a stop and a refused
+  answer to an ID that is no item's have no `item`. Only a `pause` has a `cause`: `tripwire` (the
+  reconciler's), `incident` or `operator`. This is the contract of homelab#4820 (decision
+  `8ztaucx9`). A post queued before 0058 is an `incident-update` with no `item`. A message to a
+  group's own room has no such field.
 - **The page's thread** hangs on the message the page became, which the outbox keeps once it is
   sent. A group that pages again after its item closed has a new page, and so a new thread. A folded
   firing goes in its incident's thread, and a resolve in the thread of the page the group's last
@@ -2055,8 +2088,7 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
 **Decisions in the Operations room** (homelab#4901, chunk 3 of homelab#4820;
 `migrations/0060_operations_decisions.sql`). While the Operations room's settings are there, each
 pass of the sender, every five seconds, first queues what the room is owed about the decisions.
-Without them no decision is posted. The room takes no answer yet: a decision is answered with the
-`answer` tool.
+Without them no decision is posted.
 
 - **A decision is posted once it can be acted on**: it is open, a person holds it, it is not
   deferred to a time ahead, and nothing it waits on is open. The post has its ID, the issue, PR or
@@ -2073,6 +2105,42 @@ Without them no decision is posted. The room takes no answer yet: a decision is 
 - **They share one place in the outbox**, the key `room:operations`, so they go out in order and a
   page never waits for one. When they can't be queued the log has an error, and the pass goes on
   with the posts there are.
+
+**Answers from the Operations room** (homelab#4901; `factory_board/answers.py`,
+`migrations/0063_operations_answers.sql`). The operator answers a decision in the room, and the board
+records it with the `answer` verb, as the operator: the same rules and refusals as the tool, and no
+model in between. A task of its own reads the room every five seconds, and is started only with the
+room's settings. Without them no message is read.
+
+| Written | Where | Records |
+|---|---|---|
+| `1` | A reply to the decision's post, or in its thread | Option 1 |
+| `1, but …`, `1 but …` | The same | Option 1, with the rest as its note, from `but` on |
+| `1: …` | The same | Option 1, with what follows the colon as its note. A space follows the colon, so `10:30` is no answer |
+| `answer <id> …` | Anywhere in the room | Any of the forms above, for the decision with that ID |
+| `answer <id> <text>` | Anywhere in the room | The text alone, as the operator's own answer |
+
+- **Only the operator's account counts**, `@<FACTORY_BOARD_OPERATOR>:<the bot's server>`, and only in
+  this room, once it is right as for a post. Whoever can sign in to Matrix as the operator can
+  answer a decision.
+- **Any other text is conversation**: nothing is recorded, and the board says nothing. So is an
+  edit of a message, a notice, a file, and a number that is about no decision's post. No other verb
+  is taken.
+- **The board says what came of each answer**, as an `answer-result` in the decision's thread: the
+  option with its note, or the text, as it is recorded; or why nothing was, and the decision is then
+  still as it was. A decision with no post in the room is told of in the main timeline. The
+  `decision-closed` notice follows, as after an answer given elsewhere.
+- **Two refusals are the room's own.** An option that [asks for a fact](#items) can't be picked here,
+  since the room has no form for the fact. And `answer <id> …` with a text that starts with a number
+  but is no form of an option is refused, since a slip in the form would close the decision with
+  the wrong answer.
+- **A message is done with once.** `matrix_read` keeps how far the room is read, as Synapse's token
+  and with no message, and moves past a message in the transaction that queues its `answer-result`.
+  When the board stops between recording an answer and that, it comes to the message again, finds
+  the decision answered so by the operator, and confirms it. What was written before the board first
+  read the room is not read.
+- **While Synapse is out or the room is not right** nothing is read, the log has one line with the
+  reason (`verb=read-failed`), and the board tries again every 30 seconds. The answers are read then.
 
 **The factory's stops in the Operations room** (homelab#4902, chunk 4 of homelab#4820;
 `migrations/0061_operations_stops.sql`). Triggers queue them, each in the transaction of what it

@@ -18,7 +18,8 @@
 {% for line in overview.lines %}
 <details class="stream">
 <summary><span class="top"><span class="line">{{ line.row.title }}</span>{% if line.row.outside %} <strong>[incomplete]</strong>{% endif %} <span class="dim">{% if line.row.about %}{{ line.row.about.short }}{% else %}{{ line.issues | length }} open{% endif %}</span></span>
-{{ why(line.row) }}</summary>
+{{ why(line.row) }}{% if line.chunks %}
+<span class="progress dim">{{ line.done }} of {{ line.chunks | length }} chunk{{ "" if line.chunks | length == 1 else "s" }} done{% if line.next_chunk %}. Next is {{ line.next_chunk.number }}: {{ line.next_chunk.text }}{% endif %}</span>{% endif %}</summary>
 <div class="body">
 {% if line.row.about %}
 <p class="dim"><a href="{{ line.row.about.url }}">{{ line.row.about.label }}</a></p>
@@ -26,8 +27,12 @@
 {% if line.row.outside %}
 <p>Incomplete: open sub-issues in repositories the snapshot does not cover, not listed here: {{ line.row.outside }}.</p>
 {% endif %}
-{% if line.issues %}
+{% if line.chunks or line.issues %}
 <ul class="chunks">
+{% for chunk in line.chunks %}
+<li>{{ chunk.number }}. {{ chunk.text }}{% if chunk.about %} <a href="{{ chunk.about.url }}">{{ chunk.about.short }}</a>{% endif %}{% if chunk.row and chunk.row.outside %} <strong>[incomplete]</strong>{% endif %}
+{% if chunk.row %}{{ why(chunk.row) }}{% else %}<span class="why dim">{% if chunk.closed %}Done{% elif chunk.about %}Open, and not in the snapshot{% else %}Not filed yet{% endif %}</span>{% endif %}</li>
+{% endfor %}
 {% for row in line.issues %}
 <li>{{ row.title }} <a href="{{ row.about.url }}">{{ row.about.short }}</a>{% if row.outside %} <strong>[incomplete]</strong>{% endif %}
 {{ why(row) }}</li>
