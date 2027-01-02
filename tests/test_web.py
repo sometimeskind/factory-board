@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatch
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlencode
 
 import httpx
@@ -54,6 +54,7 @@ from factory_board import overview
 from factory_board.auth import build_auth
 from factory_board.config import ServerSettings
 from factory_board.overview import Factory, Overview, Waiting
+from factory_board.server import Verbs
 from factory_board.store import (
     Caller,
     IssueSnapshot,
@@ -334,6 +335,8 @@ def nothing(now: datetime) -> Overview:
         streams=(),
         lines=(),
         queue=(),
+        resting=(),
+        grants=(),
         issues=IssueSnapshot((), ()),
         factory=factory,
     )
@@ -343,6 +346,10 @@ async def read_nothing(caller: Caller, now: datetime) -> Overview:
     return nothing(now)
 
 
+# Verbs with no store behind them: one that is called fails.
+NO_VERBS = Verbs(cast(Store, None), gateway=False)
+
+
 @asynccontextmanager
 async def served(
     settings: ServerSettings,
@@ -350,6 +357,7 @@ async def served(
     *,
     proxy: bool = False,
     read: Reader = read_nothing,
+    verbs: Verbs = NO_VERBS,
 ) -> AsyncGenerator[httpx.AsyncClient]:
     """The pages on a FastMCP app, over ASGI; with `proxy`, beside the real login proxy."""
     if proxy:
@@ -357,7 +365,7 @@ async def served(
         mcp = FastMCP("test", auth=auth)
     else:
         mcp = FastMCP("test")
-    add_pages(mcp, settings, read, clock)
+    add_pages(mcp, settings, read, verbs, clock)
     asgi = mcp.http_app()
     async with (
         asgi.router.lifespan_context(asgi),
@@ -804,7 +812,8 @@ ESCAPED = "&lt;script&gt;alert(1)&lt;/script&gt;"
 
 @pytest.mark.parametrize("path", PAGES)
 def test_a_page_escapes_the_username(path: str) -> None:
-    page = render_page(path, '<script>alert("x")</script>', nothing(datetime.now(UTC)))
+    username = '<script>alert("x")</script>'
+    page = render_page(path, username, nothing(datetime.now(UTC)), csrf="token", gateway=True)
     assert "<script>" not in page
     assert "&lt;script&gt;" in page
 
@@ -845,12 +854,20 @@ def signed_in() -> dict[str, str]:
 
 async def page_of(settings: ServerSettings, store: Store, path: str = PAGE) -> str:
     """The page at `path` as a signed-in member gets it from this store."""
+    cookies = signed_in()
     async with served(settings, read=partial(overview.read, store)) as client:
-        response = await get(client, path, PRIVATE, signed_in())
+        response = await get(client, path, PRIVATE, cookies)
     assert response.status_code == 200, response.text
     assert_secured(response)
-    # It reads only, and holds no script, whatever the store holds.
-    assert "<form" not in response.text
+    # Each form on it is a POST to a verb's path and carries this session's CSRF token. Two
+    # pages have forms.
+    token = Signer(SESSION_KEY).csrf(cookies[SESSION_COOKIE])
+    forms = response.text.split("<form")[1:]
+    for form in forms:
+        assert re.match(r' method="post" action="/board/verbs/[a-z]+">', form)
+        assert f'<input type="hidden" name="csrf" value="{token}">' in form.split("</form>")[0]
+    assert not forms or path in (PAGE, FACTORY)
+    # It holds no script, whatever the store holds.
     assert "<script" not in response.text
     # The policy refuses a style in the page: it has the board's stylesheet, and no other.
     assert "<style" not in response.text
@@ -1459,7 +1476,6 @@ async def test_a_decision_s_recommended_option_is_marked(
     item = await written(store, SESSION, advised)
     plain = await written(store, SESSION, choice(102, "cool it", "leave it"))
 
-    # page_of finds no `<script` and no `<form` in it.
     page = await page_of(settings, store, path)
     entry = entry_of(page, item)
     # The mark and the reason are inside the second option, and on no other.
@@ -1469,8 +1485,8 @@ async def test_a_decision_s_recommended_option_is_marked(
     assert second.startswith("leave it")
     assert f"<strong>Recommended:</strong> It cools by itself {ESCAPED}" in second
     assert "Recommended" not in entry_of(page, plain)
-    # Nothing is preselected: the page has no control, so none is checked or selected.
-    for control in ("<input", "<select", "<option", "<button", "<textarea", "checked", "selected"):
+    # Nothing is preselected: no option is a control yet.
+    for control in ("<select", "<option", "radio", "checkbox", "checked", "selected"):
         assert control not in page
 
 
@@ -1488,7 +1504,6 @@ async def test_an_option_shows_the_label_of_the_fact_it_asks_for(
     item = await written(store, SESSION, replace(decision, fields={**decision.fields, **asking}))
     plain = await written(store, SESSION, choice(102, "cool it", "leave it"))
 
-    # page_of finds no `<script` and no `<form` in it.
     page = await page_of(settings, store, path)
     options = entry_of(page, item).split('<ol class="options">', 1)[1]
     first, second, third = (part.split("</li>", 1)[0] for part in options.split("<li>")[1:])
@@ -1520,7 +1535,6 @@ async def test_a_decision_with_a_ticket_links_to_the_lobby_with_the_line_to_send
     # Its fields don't fit a decision any more, but it is still about its issue.
     unread = replace(choice(104, *options), fields={"options": list(options)})
     misfit = await written(store, SESSION, unread)
-    # page_of finds no `<script` and no `<form` in it.
     page = await page_of(settings, store, path)
     for item, line in (
         (first, f"new {REPO} 101"),

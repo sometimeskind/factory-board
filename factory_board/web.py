@@ -12,6 +12,7 @@ The page paths, all under `PREFIX`:
 - `/board/login`: starts the sign-in.
 - `/board/callback`: where Pocket ID sends the browser back. The operator adds
   `<FACTORY_BOARD_BASE_URL>/board/callback` to the client's callback URLs.
+- `/board/verbs/<verb>`: one path for each of `VERBS`, which takes a POST only.
 
 On every page path, and before anything else:
 
@@ -20,7 +21,10 @@ On every page path, and before anything else:
   the private route only, and nothing off it is ever sent on to Pocket ID.
 
 What the pages show is read by factory_board/overview.py, as the signed-in operator, and only
-for them. The pages only read: they have no form.
+for them. Showing a page changes nothing. What changes something is a verb's path: a signed-in
+member's POST with the CSRF token of their session calls the same verb as the operator's tool
+(`server.Verbs`), as `human:<username>` at the operator's tier. Any other request to it changes
+nothing.
 
 Every page response carries `SECURITY_HEADERS`, among them a Content-Security-Policy that
 allows no script, and no style but the board's own stylesheet. The MCP endpoint and its auth
@@ -37,23 +41,28 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.resources import files
 from typing import Any, cast
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qsl, quote, urlencode
 
 import httpx
 import jwt
 import psycopg
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from jinja2 import Environment, PackageLoader, select_autoescape
+from pydantic import TypeAdapter, ValidationError
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
+from factory_board.auth import Identity
 from factory_board.config import ServerSettings
+from factory_board.kinds import GrantId
 from factory_board.overview import Overview, relative, stamp
+from factory_board.server import ItemId, PauseReason, Text, Verbs
 from factory_board.store import Caller, StoreError, Tier
 
 log = logging.getLogger(__name__)
@@ -77,6 +86,28 @@ PAGES = {
     FACTORY: "factory.html",
 }
 PATHS = (*PAGES, STYLESHEET, LOGIN, CALLBACK)
+# The operator's verbs that the pages have, each on a path of its own.
+VERBS = (
+    "done",
+    "reply",
+    "defer",
+    "reject",
+    "bump",
+    "wake",
+    "run",
+    "revoke",
+    "pause",
+    "resume",
+)
+VERBS_PREFIX = f"{PREFIX}/verbs"
+
+# What a verb's form is sent as, and how much of it is read: a text of 4000 characters takes
+# 48,000 bytes at most once it is percent-encoded.
+FORM_TYPE = "application/x-www-form-urlencoded"
+FORM_BYTES = 64 * 1024
+FORM_FIELDS = 10
+# The field that carries the CSRF token.
+CSRF_FIELD = "csrf"
 
 # The session: the username and its expiry, signed with the session key.
 SESSION_COOKIE = "board_session"
@@ -87,6 +118,8 @@ LOGIN_SECONDS = 10 * 60
 # Each cookie's MAC covers what it is for, so one is never taken for the other.
 _SESSION = "session"
 _LOGIN = "login"
+# And a CSRF token's MAC covers the session cookie's value, for a purpose of its own.
+_CSRF = "csrf"
 
 SCOPES = "openid profile groups"
 # Asymmetric only: never `none`, never an HMAC algorithm keyed with something public. Each with
@@ -128,7 +161,13 @@ _LINKS = {
     "issues": ISSUES,
     "factory": FACTORY,
     "stylesheet": STYLESHEET,
+    "verbs": VERBS_PREFIX,
 }
+# What a verb takes, held to the same bounds as its tool's input.
+_ITEM: TypeAdapter[str] = TypeAdapter(ItemId)
+_GRANT: TypeAdapter[str] = TypeAdapter(GrantId)
+_TEXT: TypeAdapter[str] = TypeAdapter(Text)
+_PAUSE_REASON: TypeAdapter[str] = TypeAdapter(PauseReason)
 _CSS = (files("factory_board") / "templates" / "board.css").read_text(encoding="utf-8")
 
 
@@ -136,9 +175,18 @@ _CSS = (files("factory_board") / "templates" / "board.css").read_text(encoding="
 type Reader = Callable[[Caller, datetime], Awaitable[Overview]]
 
 
-def render_page(path: str, username: str, overview: Overview, lobby_url: str | None = None) -> str:
+def render_page(
+    path: str,
+    username: str,
+    overview: Overview,
+    lobby_url: str | None = None,
+    *,
+    csrf: str,
+    gateway: bool,
+) -> str:
     """The page at `path` for a signed-in member. The template escapes every value. Without
-    `lobby_url` no decision has a link to the lobby."""
+    `lobby_url` no decision has a link to the lobby. `csrf` is the session's token, which each
+    form carries, and without `gateway` no item offers a run."""
 
     def when(at: datetime) -> str:
         return stamp(at, overview.read_at)
@@ -152,8 +200,19 @@ def render_page(path: str, username: str, overview: Overview, lobby_url: str | N
         username=username,
         overview=overview,
         lobby_url=lobby_url,
+        csrf=csrf,
+        gateway=gateway,
         when=when,
         ago=ago,
+    )
+
+
+def render_result(
+    username: str, verb: str, outcome: Mapping[str, Any] | None, refused: str | None = None
+) -> str:
+    """What came of a verb: what it answered, as its tool does, or why it was refused."""
+    return _TEMPLATES.get_template("result.html").render(
+        path=None, links=_LINKS, username=username, verb=verb, outcome=outcome, refused=refused
     )
 
 
@@ -170,7 +229,8 @@ def _same(a: str, b: str) -> bool:
 
 
 class Signer:
-    """Signs a cookie's value with the session key (HMAC-SHA256), and opens it again."""
+    """Signs a cookie's value with the session key (HMAC-SHA256), and opens it again. And makes
+    a session's CSRF token with the same key."""
 
     def __init__(self, key: str) -> None:
         self._key = key.encode()
@@ -183,6 +243,11 @@ class Signer:
         """`data` must hold `exp`, the Unix time it stops counting."""
         payload = _b64(json.dumps(data, separators=(",", ":"), sort_keys=True).encode())
         return f"{payload}.{self._mac(purpose, payload)}"
+
+    def csrf(self, session: str) -> str:
+        """The CSRF token of the session with this cookie value. No other session has it, and
+        nobody without the key can work it out."""
+        return self._mac(_CSRF, session)
 
     def open(self, purpose: str, value: str | None, now: float) -> dict[str, Any] | None:
         """What the value holds, or None when it is absent, tampered with, signed for another
@@ -390,14 +455,109 @@ def _challenge(verifier: str) -> str:
     return _b64(hashlib.sha256(verifier.encode()).digest())
 
 
+class FormError(Exception):
+    """A request that is no form of the pages': the status to answer with, and why."""
+
+    def __init__(self, status: int, reason: str) -> None:
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
+
+
+async def _form(request: Request) -> dict[str, str]:
+    """The fields of a verb's form, each there once."""
+    content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if content_type != FORM_TYPE:
+        raise FormError(415, f"A verb takes a form sent as {FORM_TYPE}")
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > FORM_BYTES:
+            raise FormError(413, "The form is too long")
+    try:
+        fields = parse_qsl(
+            body.decode("ascii"),
+            keep_blank_values=True,
+            errors="strict",
+            max_num_fields=FORM_FIELDS,
+        )
+    except ValueError as exc:
+        raise FormError(400, "The form can't be read") from exc
+    form = dict(fields)
+    if len(form) != len(fields):
+        raise FormError(400, "The form has a field twice")
+    return form
+
+
+def _field(form: Mapping[str, str], name: str, bounds: TypeAdapter[str], wanted: str) -> str:
+    """A field of the form within its bounds, without the blanks around it and with the line
+    ends a browser sends as CRLF put back."""
+    value = form.get(name, "").replace("\r\n", "\n").strip()
+    try:
+        if "\0" in value:
+            # Postgres stores no text with one.
+            raise ValueError
+        return bounds.validate_python(value)
+    except (ValidationError, ValueError):
+        raise ToolError(f"{name} has to be {wanted}") from None
+
+
+def _until(form: Mapping[str, str]) -> datetime:
+    """The time of a defer. The page's field has no offset, and is labelled as UTC."""
+    try:
+        until = datetime.fromisoformat(form.get("until", "").strip())
+    except ValueError:
+        raise ToolError("until has to be a date and a time") from None
+    return until if until.tzinfo is not None else until.replace(tzinfo=UTC)
+
+
+async def _call(
+    verbs: Verbs, verb: str, identity: Identity, form: Mapping[str, str]
+) -> dict[str, Any]:
+    """Call one of `VERBS` with what its form holds. A refusal is a ToolError or a StoreError."""
+    if verb == "resume":
+        return await verbs.resume(identity)
+    if verb == "pause":
+        reason = _field(form, "reason", _PAUSE_REASON, "1 to 500 characters")
+        return await verbs.pause(identity, reason)
+    if verb == "revoke":
+        return await verbs.revoke(identity, _field(form, "grant", _GRANT, "a grant's ID"))
+    item_id = _field(form, "item", _ITEM, "an item's ID")
+    match verb:
+        case "done":
+            return await verbs.done(identity, item_id)
+        case "reply":
+            text = _field(form, "text", _TEXT, "1 to 4000 characters")
+            return await verbs.reply(identity, item_id, text)
+        case "defer":
+            return await verbs.defer(identity, item_id, _until(form))
+        case "reject":
+            reason = _field(form, "reason", _TEXT, "1 to 4000 characters")
+            return await verbs.reject(identity, item_id, reason)
+        case "bump":
+            return await verbs.bump(identity, item_id)
+        case "wake":
+            return await verbs.wake(identity, item_id)
+        case "run":
+            return await verbs.run(identity, item_id)
+        case _:
+            raise ValueError(f"the pages have no verb {verb}")
+
+
 class Pages:
-    """The page paths' handlers. `read` reads what the pages show. `clock` is the time the
-    cookies are signed and checked at, and a page is read at."""
+    """The page paths' handlers. `read` reads what the pages show, and `verbs` are what they
+    change something with. `clock` is the time the cookies are signed and checked at, and a page
+    is read at."""
 
     def __init__(
-        self, settings: ServerSettings, read: Reader, clock: Callable[[], float] = time.time
+        self,
+        settings: ServerSettings,
+        read: Reader,
+        verbs: Verbs,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self._read = read
+        self._verbs = verbs
         self._route_header = settings.route_header
         self._operator_group = settings.operator_group
         self._client_id = settings.oidc_client_id
@@ -450,6 +610,16 @@ class Pages:
         _set_cookie(response, LOGIN_COOKIE, signer.sign(_LOGIN, login), LOGIN_SECONDS)
         return _secured(response)
 
+    def _member(self, signer: Signer, request: Request) -> tuple[str, str] | None:
+        """The signed-in member's username and their session's CSRF token, or None for a
+        signed-out browser."""
+        cookie = request.cookies.get(SESSION_COOKIE)
+        session = signer.open(_SESSION, cookie, self._clock())
+        username = None if session is None else session.get("username")
+        if cookie is None or not isinstance(username, str) or not USERNAME.fullmatch(username):
+            return None
+        return username, signer.csrf(cookie)
+
     def page(self, path: str) -> Callable[[Request], Awaitable[Response]]:
         """The handler of the page at `path`."""
 
@@ -457,10 +627,10 @@ class Pages:
             signer = self._open(request)
             if signer is None:
                 return _not_found()
-            session = signer.open(_SESSION, request.cookies.get(SESSION_COOKIE), self._clock())
-            username = None if session is None else session.get("username")
-            if not isinstance(username, str) or not USERNAME.fullmatch(username):
+            member = self._member(signer, request)
+            if member is None:
                 return await self._start(signer)
+            username, csrf = member
             # Only now is anything read: never for a signed-out browser or off the private
             # route.
             caller = Caller(Tier.OPERATOR, f"human:{username}")
@@ -470,10 +640,63 @@ class Pages:
             except (StoreError, psycopg.Error):
                 log.exception("the page %s could not be read", path)
                 return _plain(503, "The board's data can't be read; try again later")
-            page = render_page(path, username, overview, self._lobby_url)
+            page = render_page(
+                path,
+                username,
+                overview,
+                self._lobby_url,
+                csrf=csrf,
+                gateway=self._verbs.gateway,
+            )
             return _secured(HTMLResponse(page))
 
         return show
+
+    def verb(self, verb: str) -> Callable[[Request], Awaitable[Response]]:
+        """The handler of one of `VERBS`. The verb is called once the request is on the private
+        route, from a signed-in member, and a form that carries their session's CSRF token."""
+
+        async def act(request: Request) -> Response:
+            signer = self._open(request)
+            if signer is None:
+                return _not_found()
+            member = self._member(signer, request)
+            if member is None:
+                # Not sent on to the sign-in: the form would be lost without a word.
+                return _plain(
+                    403,
+                    f"You are signed out, so nothing was changed. Sign in at {LOGIN}, and then "
+                    "send it again from a fresh page.",
+                )
+            username, csrf = member
+            try:
+                form = await _form(request)
+            except FormError as exc:
+                return _plain(exc.status, f"{exc.reason}. Nothing was changed.")
+            if not _same(form.get(CSRF_FIELD, ""), csrf):
+                log.warning("a page's %s was refused: no CSRF token of its session", verb)
+                return _plain(
+                    403,
+                    "This form is not one of your session's, so nothing was changed. Load the "
+                    "page again, and then send it from there.",
+                )
+            # As the operator's tool takes its caller: the member typed it.
+            identity = Identity(Caller(Tier.OPERATOR, f"human:{username}"), operator_typed=True)
+            try:
+                outcome = await _call(self._verbs, verb, identity, form)
+            except (ToolError, StoreError) as exc:
+                refusal = render_result(username, verb, None, str(exc))
+                return _secured(HTMLResponse(refusal, status_code=409))
+            except psycopg.Error:
+                log.exception("the page's %s failed", verb)
+                return _plain(
+                    503,
+                    "The board's database did not answer, so this may not be stored. Look at the "
+                    "page again before you send it again.",
+                )
+            return _secured(HTMLResponse(render_result(username, verb, outcome)))
+
+        return act
 
     async def stylesheet(self, request: Request) -> Response:
         """The pages' stylesheet, the same for everyone on the private route."""
@@ -540,12 +763,15 @@ def add_pages(
     mcp: FastMCP,
     settings: ServerSettings,
     read: Reader,
+    verbs: Verbs,
     clock: Callable[[], float] = time.time,
 ) -> Pages:
     """Serve the page paths beside the MCP. Off (404) until the session key is set."""
-    pages = Pages(settings, read, clock)
+    pages = Pages(settings, read, verbs, clock)
     for path in PAGES:
         mcp.custom_route(path, methods=["GET"])(pages.page(path))
+    for verb in VERBS:
+        mcp.custom_route(f"{VERBS_PREFIX}/{verb}", methods=["POST"])(pages.verb(verb))
     mcp.custom_route(STYLESHEET, methods=["GET"])(pages.stylesheet)
     mcp.custom_route(LOGIN, methods=["GET"])(pages.login)
     mcp.custom_route(CALLBACK, methods=["GET"])(pages.callback)
