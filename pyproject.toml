@@ -27,9 +27,9 @@ factory-board = "factory_board.__main__:main"
 where = ["."]
 include = ["factory_board*"]
 
-# The overview pages' templates and stylesheet ship in the image's non-editable install.
+# The overview pages' templates, stylesheet and script ship in the image's non-editable install.
 [tool.setuptools.package-data]
-factory_board = ["templates/*.html", "templates/*.css"]
+factory_board = ["templates/*.html", "templates/*.css", "templates/*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

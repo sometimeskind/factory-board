@@ -453,6 +453,17 @@ class Claim:
 
 
 @dataclass(frozen=True)
+class PastClaim:
+    """A claim with its item, for what the factory did over the last hours. `ended_at` is None
+    while it runs."""
+
+    item: Item
+    claimed_at: datetime
+    expires_at: datetime
+    ended_at: datetime | None
+
+
+@dataclass(frozen=True)
 class Claimed:
     """The outcome of a claim. `token` is the run's token, returned here and stored nowhere;
     it is None when the item was a stale `work` item, which the claim closed instead.
@@ -1793,6 +1804,32 @@ class Store:
                 ).format(_CLAIM)
             )
             return [_claim(row) for row in await cur.fetchall()]
+
+    async def claims_since(self, caller: Caller, since: datetime) -> list[PastClaim]:
+        """The claims that ran at any time from `since` on, each with its item, in the order
+        they were made."""
+        async with self._as(caller) as conn:
+            cur = await conn.cursor(row_factory=dict_row).execute(
+                sql.SQL(
+                    """
+                SELECT {}, c.claimed_at AS run_claimed_at, c.expires_at AS run_expires_at,
+                       c.ended_at AS run_ended_at
+                FROM claims AS c JOIN items ON items.id = c.item_id
+                WHERE c.ended_at IS NULL OR c.ended_at > %s
+                ORDER BY c.claimed_at, c.run
+                """
+                ).format(_ITEM),
+                (since,),
+            )
+            return [
+                PastClaim(
+                    item=_item(row),
+                    claimed_at=row["run_claimed_at"],
+                    expires_at=row["run_expires_at"],
+                    ended_at=row["run_ended_at"],
+                )
+                for row in await cur.fetchall()
+            ]
 
     async def claim_item(
         self,

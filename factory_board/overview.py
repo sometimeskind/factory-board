@@ -41,6 +41,7 @@ from factory_board.store import (
     Grant,
     IssueSnapshot,
     Item,
+    PastClaim,
     Pause,
     RunCount,
     SnapshotIssue,
@@ -147,6 +148,8 @@ _LINE = (
 _BESIDE = tuple(kind for kind in StageKind if kind not in (*_LINE, StageKind.MERGE))
 # How many stream colours the stylesheet has (`.c1` and on).
 STREAM_COLOURS = 7
+# How far back Floor's replay goes, in whole hours.
+REPLAY = timedelta(hours=6)
 
 
 @dataclass(frozen=True)
@@ -491,13 +494,47 @@ class Station:
 
 
 @dataclass(frozen=True)
+class PastRun:
+    """A run in Floor's replay, by its claim."""
+
+    stage: str
+    # What its crate is, the same one for every run on an issue: the issue the item is for, or
+    # what the item is about when it is for none.
+    about: About
+    # As a crate on the page has these.
+    title: str | None
+    mark: Mark | None
+    urgent: bool
+    started: datetime
+    # The time of the page for a run that is going.
+    ended: datetime
+    cap_minutes: int
+
+
+@dataclass(frozen=True)
+class Replay:
+    """The runs of the last hours, which Floor's script (`templates/floor.js`) plays."""
+
+    since: datetime
+    until: datetime
+    # In the order they started. One that was going at `since` is among them.
+    runs: tuple[PastRun, ...]
+
+    @property
+    def hours(self) -> int:
+        return int((self.until - self.since).total_seconds() // 3600)
+
+
+@dataclass(frozen=True)
 class Floor:
-    """What each stage works on and has queued, and what waits on the operator."""
+    """What each stage works on and has queued, what waits on the operator, and the runs of the
+    last hours."""
 
     line: tuple[Station, ...]
     beside: tuple[Station, ...]
     # The operator's items that can be done now, in You's order but for the kinds.
     tray: tuple[Crate, ...]
+    replay: Replay
     # The work streams of all these items, by their letters.
     marks: tuple[Mark, ...]
 
@@ -878,16 +915,31 @@ def _letter(place: int) -> str:
     return chr(ord("A") + letter) + (str(turn + 1) if turn else "")
 
 
+def _cap_minutes(claimed_at: datetime, expires_at: datetime) -> int:
+    """The cap of a claim's run."""
+    return round((expires_at - claimed_at - _PAST_THE_CAP).total_seconds() / 60)
+
+
 def _floor(
     snapshot: IssueSnapshot,
     running: Sequence[tuple[Seat, Item]],
     queue: Sequence[Item],
     tray: Sequence[Item],
+    past: Sequence[PastClaim],
     opened_for: Mapping[tuple[str, int], tuple[str, int]],
+    now: datetime,
 ) -> Floor:
-    """Floor, with the items of one work stream marked alike. `opened_for` has the issue that
-    a pull request was opened for."""
+    """Floor, with the items of one work stream marked alike. `past` are the claims of the
+    replay, and `opened_for` has the issue that a pull request was opened for."""
     issues = {(issue.repo, issue.number): issue for issue in _flat(snapshot.issues)}
+    # The snapshot has open issues only. One that has closed since, as most of the replay's have,
+    # is still told from the Order list of its parent.
+    planned = {
+        (issue.repo, line.sub_issue): (issue.repo, issue.number)
+        for issue in issues.values()
+        for line in _chunks(issue)
+        if line.sub_issue is not None
+    }
 
     def named(item: Item) -> tuple[tuple[str, int], ...]:
         """The issues it is for, the one its pull request was opened for first."""
@@ -896,10 +948,12 @@ def _floor(
         return _issues(item) if opened is None else (opened, *_issues(item))
 
     def stream_of(item: Item) -> tuple[str, int] | None:
-        streams = (_stream_of(issues.get(key)) for key in named(item))
+        streams = (
+            _stream_of(issues[key]) if key in issues else planned.get(key) for key in named(item)
+        )
         return next((stream for stream in streams if stream is not None), None)
 
-    items = [*(item for _, item in running), *queue, *tray]
+    items = [*(item for _, item in running), *queue, *tray, *(claim.item for claim in past)]
     marks: dict[tuple[str, int], Mark] = {}
     for key in sorted({stream for stream in map(stream_of, items) if stream is not None}):
         issue = issues.get(key)
@@ -920,6 +974,20 @@ def _floor(
             urgent=item.urgent,
         )
 
+    def past_run(claim: PastClaim) -> PastRun:
+        shown = crate(claim.item)
+        issue = next(iter(named(claim.item)), None)
+        return PastRun(
+            stage=claim.item.kind,
+            about=shown.about if issue is None else _issue_about(*issue),
+            title=shown.title,
+            mark=shown.mark,
+            urgent=shown.urgent,
+            started=claim.claimed_at,
+            ended=now if claim.ended_at is None else claim.ended_at,
+            cap_minutes=_cap_minutes(claim.claimed_at, claim.expires_at),
+        )
+
     def station(stage: str) -> Station:
         return Station(
             stage=stage,
@@ -931,6 +999,7 @@ def _floor(
         line=tuple(station(kind.value) for kind in _LINE),
         beside=tuple(station(kind.value) for kind in _BESIDE),
         tray=tuple(crate(item) for item in tray),
+        replay=Replay(now - REPLAY, now, tuple(past_run(claim) for claim in past)),
         marks=tuple(marks.values()),
     )
 
@@ -992,7 +1061,6 @@ def _progress(seat: SeatStatus, pass_at: datetime) -> Progress:
 
 
 def _seat(claim: Claim, item: Item, progress: Progress | None, now: datetime) -> Seat:
-    cap = claim.expires_at - claim.claimed_at - _PAST_THE_CAP
     return Seat(
         seat=claim.seat,
         stage=claim.stage,
@@ -1002,7 +1070,7 @@ def _seat(claim: Claim, item: Item, progress: Progress | None, now: datetime) ->
         verbs=_verbs(item, now),
         urgent=claim.urgent,
         minutes=max(0, int((now - claim.claimed_at).total_seconds() // 60)),
-        cap_minutes=round(cap.total_seconds() / 60),
+        cap_minutes=_cap_minutes(claim.claimed_at, claim.expires_at),
         ran_out=claim.expires_at <= now,
         progress=progress,
     )
@@ -1115,7 +1183,9 @@ async def read(store: Store, caller: Caller, now: datetime) -> Overview:
     going = [item for _, item in running]
     doable = {entry.id for entry in entries if entry.doable}
     tray = [item for item in items if item.id in doable]
-    prs = {pr for pr in map(_pr, [*going, *queued, *tray]) if pr is not None}
+    past = await store.claims_since(caller, now - REPLAY)
+    worked_on = [claim.item for claim in past]
+    prs = {pr for pr in map(_pr, [*going, *queued, *tray, *worked_on]) if pr is not None}
     opened_for = await store.issues_of_prs(caller, sorted(prs))
     return Overview(
         read_at=now,
@@ -1128,7 +1198,13 @@ async def read(store: Store, caller: Caller, now: datetime) -> Overview:
         issues=issues,
         factory=factory,
         floor=_floor(
-            issues, list(zip(factory.seats, going, strict=True)), queued, tray, opened_for
+            issues,
+            list(zip(factory.seats, going, strict=True)),
+            queued,
+            tray,
+            past,
+            opened_for,
+            now,
         ),
     )
 

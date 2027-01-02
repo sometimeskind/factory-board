@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "parts.html" import snapshot_ages with context %}
 {% block title %}Floor{% endblock %}
+{% block script %}<script src="{{ links.script }}" defer></script>{% endblock %}
 
 {# An item, in its work stream's colour and with its letter. `link` is where a tap leads. #}
 {% macro crate(item, link) -%}
@@ -44,6 +45,21 @@
 {% endif %}
 </section>
 
+{% set replay = floor.replay %}
+{% if replay.runs %}
+{# The script shows it, and plays the list on the machines below. Times are Unix times. #}
+<section class="replay" id="replay" aria-label="Replay of the last {{ replay.hours }} hours" data-since="{{ replay.since.timestamp() | int }}" data-until="{{ replay.until.timestamp() | int }}" hidden>
+<button type="button">Replay {{ replay.hours }} h</button>
+<input type="range" min="{{ replay.since.timestamp() | int }}" max="{{ replay.until.timestamp() | int }}" value="{{ replay.until.timestamp() | int }}" step="60" autocomplete="off" aria-label="Time">
+<output aria-live="off">Now</output>
+<ol hidden>
+{% for run in replay.runs %}
+<li data-stage="{{ run.stage }}" data-crate="{{ run.about.label }}" data-label="{{ run.about.short or run.about.label }}" data-letter="{{ run.mark.letter if run.mark }}" data-colour="{{ run.mark.colour if run.mark }}" data-urgent="{{ 'yes' if run.urgent else 'no' }}" data-title="{{ run.title or '' }}" data-start="{{ run.started.timestamp() | int }}" data-end="{{ run.ended.timestamp() | int }}" data-cap="{{ run.cap_minutes }}"></li>
+{% endfor %}
+</ol>
+</section>
+{% endif %}
+
 <section>
 <h2>The line</h2>
 <ol class="floor track">
@@ -73,6 +89,11 @@
 </section>
 
 <p class="dim">Read from the board's items and claims: {{ when(overview.read_at) }}. A queue holds what a run may be started on now.</p>
+{% if floor.replay.runs %}
+<p class="dim">The replay has the runs since {{ when(floor.replay.since) }}, one crate for each issue. Between two runs it lies at the stage that takes it next. The queues and your tray of then are not in it.</p>
+{% else %}
+<p class="dim">No run in the last {{ floor.replay.hours }} hours, so there is nothing to replay.</p>
+{% endif %}
 {% if overview.issues.repos %}
 <p class="dim">Work streams and titles from the reconciler's last report on each repository:</p>
 {{ snapshot_ages(overview.issues.repos) }}

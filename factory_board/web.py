@@ -8,7 +8,8 @@ The page paths, all under `PREFIX`:
 
 - `/board` (You), `/board/floor`, `/board/streams`, `/board/decide`, `/board/issues` and
   `/board/factory`: the pages. Signed out, each starts the sign-in.
-- `/board/board.css`: the pages' stylesheet. It holds no board data and needs no sign-in.
+- `/board/board.css` and `/board/floor.js`: the pages' stylesheet, and the script of Floor's
+  replay. They hold no board data and need no sign-in.
 - `/board/login`: starts the sign-in.
 - `/board/callback`: where Pocket ID sends the browser back. The operator adds
   `<FACTORY_BOARD_BASE_URL>/board/callback` to the client's callback URLs.
@@ -30,8 +31,9 @@ the same verb as the operator's tool (`server.Verbs`), as `human:<username>` at 
 tier. Any other request to it changes nothing.
 
 Every page response carries `SECURITY_HEADERS`, among them a Content-Security-Policy that
-allows no script, and no style but the board's own stylesheet. The MCP endpoint and its auth
-(factory_board/auth.py) know nothing of this module.
+allows no script, and no style but the board's own stylesheet. Floor alone has a policy that
+allows a script too: one the board serves itself, and never an inline one. The MCP endpoint and
+its auth (factory_board/auth.py) know nothing of this module.
 """
 
 from __future__ import annotations
@@ -80,6 +82,7 @@ DECIDE = f"{PREFIX}/decide"
 ISSUES = f"{PREFIX}/issues"
 FACTORY = f"{PREFIX}/factory"
 STYLESHEET = f"{PREFIX}/board.css"
+SCRIPT = f"{PREFIX}/floor.js"
 LOGIN = f"{PREFIX}/login"
 CALLBACK = f"{PREFIX}/callback"
 # Each page's template. These show board data, so they need the session.
@@ -91,7 +94,7 @@ PAGES = {
     ISSUES: "issues.html",
     FACTORY: "factory.html",
 }
-PATHS = (*PAGES, STYLESHEET, LOGIN, CALLBACK)
+PATHS = (*PAGES, STYLESHEET, SCRIPT, LOGIN, CALLBACK)
 # What Decide's form is posted to: the list of the answers, and from there the sending.
 REVIEW = f"{DECIDE}/review"
 SEND = f"{DECIDE}/send"
@@ -146,11 +149,19 @@ ALGORITHMS = frozenset(KEY_TYPES)
 LEEWAY_SECONDS = 30
 HTTP_TIMEOUT_SECONDS = 10.0
 
-# No script, no inline style, nothing from elsewhere: a page is its HTML and STYLESHEET.
-CONTENT_SECURITY_POLICY = (
-    "default-src 'none'; script-src 'none'; style-src 'self'; base-uri 'none'; "
-    "form-action 'self'; frame-ancestors 'none'"
-)
+
+def _policy(scripts: str) -> str:
+    """No inline style and nothing from elsewhere, with this source of scripts."""
+    return (
+        f"default-src 'none'; script-src {scripts}; style-src 'self'; base-uri 'none'; "
+        "form-action 'self'; frame-ancestors 'none'"
+    )
+
+
+# No script at all: a page is its HTML and STYLESHEET.
+CONTENT_SECURITY_POLICY = _policy("'none'")
+# Floor has SCRIPT besides. It has no form, so the pages that change something run no script.
+FLOOR_POLICY = _policy("'self'")
 SECURITY_HEADERS = {
     "Content-Security-Policy": CONTENT_SECURITY_POLICY,
     "Cache-Control": "no-store",
@@ -175,6 +186,7 @@ _LINKS = {
     "issues": ISSUES,
     "factory": FACTORY,
     "stylesheet": STYLESHEET,
+    "script": SCRIPT,
     "verbs": VERBS_PREFIX,
     "review": REVIEW,
     "send": SEND,
@@ -185,6 +197,7 @@ _GRANT: TypeAdapter[str] = TypeAdapter(GrantId)
 _TEXT: TypeAdapter[str] = TypeAdapter(Text)
 _PAUSE_REASON: TypeAdapter[str] = TypeAdapter(PauseReason)
 _CSS = (files("factory_board") / "templates" / "board.css").read_text(encoding="utf-8")
+_JS = (files("factory_board") / "templates" / "floor.js").read_text(encoding="utf-8")
 
 
 # Reads the pages' data as the caller, at the time given (factory_board/overview.py).
@@ -492,9 +505,10 @@ class PocketId:
         return claims
 
 
-def _secured(response: Response) -> Response:
+def _secured(response: Response, policy: str = CONTENT_SECURITY_POLICY) -> Response:
     for name, value in SECURITY_HEADERS.items():
         response.headers[name] = value
+    response.headers["Content-Security-Policy"] = policy
     return response
 
 
@@ -728,7 +742,8 @@ class Pages:
             gateway=self._verbs.gateway,
             typed=typed,
         )
-        return _secured(HTMLResponse(page))
+        policy = FLOOR_POLICY if path == FLOOR else CONTENT_SECURITY_POLICY
+        return _secured(HTMLResponse(page), policy)
 
     def page(self, path: str) -> Callable[[Request], Awaitable[Response]]:
         """The handler of the page at `path`."""
@@ -885,6 +900,13 @@ class Pages:
             return _not_found()
         return _secured(Response(_CSS, media_type="text/css"))
 
+    async def script(self, request: Request) -> Response:
+        """Floor's script, the same for everyone on the private route: what it plays is in the
+        page."""
+        if self._open(request) is None:
+            return _not_found()
+        return _secured(Response(_JS, media_type="text/javascript"))
+
     async def login(self, request: Request) -> Response:
         signer = self._open(request)
         if signer is None:
@@ -957,6 +979,7 @@ def add_pages(
     mcp.custom_route(REVIEW, methods=["POST"])(pages.review)
     mcp.custom_route(SEND, methods=["POST"])(pages.send)
     mcp.custom_route(STYLESHEET, methods=["GET"])(pages.stylesheet)
+    mcp.custom_route(SCRIPT, methods=["GET"])(pages.script)
     mcp.custom_route(LOGIN, methods=["GET"])(pages.login)
     mcp.custom_route(CALLBACK, methods=["GET"])(pages.callback)
     return pages

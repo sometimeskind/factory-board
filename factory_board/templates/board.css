@@ -45,6 +45,8 @@ li { margin-top: 6px; }
 nav {
   position: fixed;
   inset: auto 0 0;
+  /* Over the replay's controls on Floor. */
+  z-index: 2;
   display: flex;
   justify-content: center;
   background: var(--card);
@@ -226,3 +228,34 @@ fieldset > label { margin-top: 12px; }
 .job p { margin-top: 2px; }
 progress { display: block; width: 100%; height: 8px; accent-color: var(--you); }
 .marks { list-style: none; padding: 0; }
+
+/* Floor's replay (floor.js). Its controls stay in sight while the page scrolls. While it plays,
+   `main` is .replaying: what the stages have now is hidden, and the crates and captions of then
+   (.past, .then) show. */
+.replay {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  margin: 12px -16px 0;
+  padding: 8px 16px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.replay[hidden] { display: none; }
+.replay button { width: auto; min-width: 112px; }
+.replay input[type="range"] { margin: 0; padding: 0; border: 0; background: none; accent-color: var(--link); }
+.replay output { min-width: 76px; font-size: 14px; font-weight: 600; text-align: right; }
+.then { display: none; }
+.replaying .then {
+  display: block;
+  margin: 8px 0 0 44px;
+  overflow: hidden;
+  font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.replaying .station :is(.crate:not(.past), .job, h3 .dim) { display: none; }
