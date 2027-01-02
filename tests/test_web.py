@@ -2273,7 +2273,7 @@ async def test_floor_s_replay_holds_the_claims_of_the_last_hours(
         went(conn, run, began, ended)
     done = await written(store, RECONCILER, replace(stage("assess", 12), urgent=True))
     await store.claim_item(
-        DISPATCHER, done.id, "20260101-assess-01", 30, seat="cairo", seat_type="normal"
+        DISPATCHER, done.id, "20260101-assess-01", 30, "hash-1", seat="cairo", seat_type="normal"
     )
     await store.release_claim(DISPATCHER, done.id, "stopped")
     went(conn, "20260101-assess-01", 90, 80)
