@@ -1206,7 +1206,7 @@ async def test_a_decision_that_can_t_be_answered_in_the_room_takes_no_proposal(
     await store.close_item(OPERATOR, closed, Resolution.ANSWERED, OPTION)
     step = (await store.create_item(SESSION, manual(103))).item.id
     waiting = await ask(store, 104, after=(step,))
-    theirs = await ask(store, by=NIGHTLY, held_by=NIGHTLY.identity, key="finding:widget-press-hot")
+    theirs = await ask(store, 106, by=NIGHTLY, held_by=NIGHTLY.identity)
     # Queued and not sent yet, so there is no thread either.
     queued = await ask(store, 105)
     await store.queue_decisions(CALLER)
