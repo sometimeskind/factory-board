@@ -1475,6 +1475,28 @@ class Store:
             )
             return [_item(row) for row in await cur.fetchall()]
 
+    async def issues_of_prs(
+        self, caller: Caller, prs: Sequence[tuple[str, int]]
+    ) -> dict[tuple[str, int], tuple[str, int]]:
+        """The issue each of these PRs was opened for, each by its repo and number: that of
+        the issue's `work` item whose run closed on the PR, the last one when there are
+        several. A PR that no such run closed on is left out."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                """
+                SELECT DISTINCT ON (pr.repo, pr.number)
+                       pr.repo, pr.number, i.subject_repo, i.subject_ref::bigint
+                FROM unnest(%s::text[], %s::bigint[]) AS pr (repo, number)
+                JOIN items AS i
+                    ON i.result #>> '{pr,repo}' = pr.repo
+                   AND i.result #>> '{pr,number}' = pr.number::text
+                WHERE i.kind = 'work' AND i.subject_type = 'issue' AND i.closed_at IS NOT NULL
+                ORDER BY pr.repo, pr.number, i.closed_at DESC, i.id DESC
+                """,
+                ([repo for repo, _ in prs], [number for _, number in prs]),
+            )
+            return {(row[0], row[1]): (row[2], row[3]) for row in await cur.fetchall()}
+
     async def close_item(
         self,
         caller: Caller,

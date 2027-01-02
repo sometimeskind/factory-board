@@ -855,6 +855,37 @@ async def test_the_stats_count_each_issue_s_last_assess_close_by_done_when_state
     assert series() == {key: count for key, count in expected.items() if key[1] != "102"}
 
 
+async def test_a_pr_is_the_issue_s_whose_last_work_run_closed_on_it(
+    store: Store, conn: psycopg.Connection
+) -> None:
+    async def worked(subject: Subject, number: int, days_ago: int, kind: str = "work") -> None:
+        new = NewItem(assignee=kind, kind=kind, subject=subject)
+        item = (await store.create_item(RECONCILER, new)).item
+        conn.execute(
+            "UPDATE items SET closed_at = now() - make_interval(days => %s), resolution = 'done', "
+            "result = %s WHERE id = %s",
+            (days_ago, Jsonb({"pr": {"repo": REPO, "number": number}}), item.id),
+        )
+
+    await worked(issue(102), 202, 1)
+    await worked(issue(101), 202, 2)
+    # The issue may be in another repo than its pull request.
+    await worked(issue(7, "example/other"), 203, 1)
+    # A continuation's item is about the pull request itself, and only a work run opens one.
+    await worked(pr(204), 204, 1)
+    await worked(issue(103), 205, 1, kind="assess")
+    await store.create_item(RECONCILER, stage("work", 104))
+
+    asked = [(REPO, number) for number in (202, 203, 204, 205, 206)]
+    assert await store.issues_of_prs(OPERATOR, asked) == {
+        (REPO, 202): (REPO, 102),
+        (REPO, 203): ("example/other", 7),
+    }
+    # The same number in another repo is another pull request.
+    assert await store.issues_of_prs(OPERATOR, [("example/other", 202)]) == {}
+    assert await store.issues_of_prs(OPERATOR, []) == {}
+
+
 # Deferring and bumping are the operator's
 
 

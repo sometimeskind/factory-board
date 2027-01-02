@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% from "parts.html" import snapshot_ages with context %}
+{% block title %}Floor{% endblock %}
+
+{# An item, in its work stream's colour and with its letter. `link` is where a tap leads. #}
+{% macro crate(item, link) -%}
+{% set tag = "a" if link else "span" -%}
+<{{ tag }} id="item-{{ item.id }}" class="crate{% if item.mark %} c{{ item.mark.colour }}{% endif %}{% if item.urgent %} hot{% endif %}"{% if link %} href="{{ link }}"{% endif %}>{% if item.mark %}<b>{{ item.mark.letter }}</b> {% endif %}{{ item.about.short or item.about.label }}{% if item.urgent %} [urgent]{% endif %}</{{ tag }}>
+{%- endmacro %}
+
+{# A stage as a machine, with its queue on the belt beside it. #}
+{% macro station(stage) %}
+<li class="station{% if stage.jobs %} on{% endif %}" id="stage-{{ stage.stage }}">
+<h3>{{ stage.stage }} <span class="dim">{% if not stage.jobs %}idle{% endif %}{% if stage.queue %}{% if not stage.jobs %}, {% endif %}{{ stage.queue | length }} queued{% endif %}</span></h3>
+<div class="row">
+<div class="machine">{% for job in stage.jobs %}{{ crate(job.crate, job.crate.about.url) }}{% endfor %}</div>
+<div class="belt">{% for item in stage.queue %}{{ crate(item, item.about.url) }}{% endfor %}</div>
+</div>
+{% for job in stage.jobs %}
+<div class="job">
+<progress max="{{ job.seat.cap_minutes }}" value="{{ [job.seat.minutes, job.seat.cap_minutes] | min }}" aria-label="Time used of the stage's cap"></progress>
+<p>{{ job.seat.minutes }} of {{ job.seat.cap_minutes }} min{% if job.seat.ran_out %} <strong>[ran out]</strong>{% endif %}{% if job.crate.title %}: {{ job.crate.title }}{% endif %}</p>
+</div>
+{% endfor %}
+</li>
+{% endmacro %}
+
+{% block header %}
+{% set going = overview.factory.seats | length %}
+<h1>Factory floor</h1>
+<p>{% if overview.factory.pause %}<strong>Paused</strong>{% else %}Running{% endif %}: {{ going or "no" }} run{{ "" if going == 1 else "s" }} going, {{ overview.queue | length }} queued.</p>
+{% endblock %}
+
+{% block main %}
+{% set floor = overview.floor %}
+{% set later = overview.factory.waiting.open - overview.factory.waiting.now %}
+<section class="tray">
+<h2>Waiting on you: {{ floor.tray | length }}</h2>
+{% if floor.tray %}
+<div class="crates">{% for item in floor.tray %}{{ crate(item, links.you ~ "#item-" ~ item.id) }}{% endfor %}</div>
+{% endif %}
+{% if later %}
+<p class="dim">{{ later }} more: deferred, or waiting on another item.</p>
+{% endif %}
+</section>
+
+<section>
+<h2>The line</h2>
+<ol class="floor track">
+{% for stage in floor.line %}{{ station(stage) }}{% endfor %}
+</ol>
+</section>
+
+<section>
+<h2>Beside the line</h2>
+<ol class="floor">
+{% for stage in floor.beside %}{{ station(stage) }}{% endfor %}
+</ol>
+</section>
+
+<section>
+<h2>Work streams here</h2>
+{% if floor.marks %}
+<ul class="marks">
+{% for mark in floor.marks %}
+<li><span class="crate c{{ mark.colour }}"><b>{{ mark.letter }}</b></span> {% if mark.title %}{{ mark.title }} {% endif %}<a href="{{ mark.about.url }}">{{ mark.about.short }}</a></li>
+{% endfor %}
+</ul>
+<p class="dim">An item without a letter is in no work stream.</p>
+{% else %}
+<p>No item here is in a work stream.</p>
+{% endif %}
+</section>
+
+<p class="dim">Read from the board's items and claims: {{ when(overview.read_at) }}. A queue holds what a run may be started on now.</p>
+{% if overview.issues.repos %}
+<p class="dim">Work streams and titles from the reconciler's last report on each repository:</p>
+{{ snapshot_ages(overview.issues.repos) }}
+{% else %}
+<p class="dim">No issue snapshot yet: the reconciler has not reported one, so no work stream is known.</p>
+{% endif %}
+{% endblock %}
