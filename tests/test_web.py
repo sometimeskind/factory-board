@@ -63,6 +63,7 @@ from factory_board.store import (
     NewRunRecord,
     NewSnapshotIssue,
     Resolution,
+    SnapshotOrderLine,
     Store,
     Subject,
     Tier,
@@ -1231,10 +1232,23 @@ def reported(
     state: str = "queue",
     reason: str = "ready",
     outside: int = 0,
+    order: tuple[SnapshotOrderLine, ...] = (),
 ) -> NewSnapshotIssue:
     """An open issue of the snapshot. They are all as old, so the lowest number comes first."""
     opened = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
-    return NewSnapshotIssue(REPO, number, title, opened, state, reason, (), parent, outside)
+    return NewSnapshotIssue(REPO, number, title, opened, state, reason, (), parent, outside, order)
+
+
+def planned(
+    number: int,
+    text: str,
+    sub_issue: int | None = None,
+    *,
+    struck: bool = False,
+    closed: bool = False,
+) -> SnapshotOrderLine:
+    """A line of a parent's Order list."""
+    return SnapshotOrderLine(number, text, sub_issue, struck, closed)
 
 
 def words_of(html: str) -> str:
@@ -1388,6 +1402,127 @@ async def test_streams_lists_sub_issues_under_their_parent_and_the_rest_under_ot
     assert "widgets of 99" not in page
     # The issues are as old as the snapshot they come from.
     assert f"<li>{REPO}: " in page
+
+
+async def test_streams_shows_how_many_chunks_are_done_which_is_next_and_lists_them(
+    settings: ServerSettings, store: Store
+) -> None:
+    # homelab#4908.
+    order = (
+        planned(1, "Cool the press", 11, closed=True),
+        planned(2, "Sell the press", struck=True),
+        planned(3, "Oil the press", 12),
+        planned(4, "Paint the press"),
+    )
+    await store.report_issues(
+        RECONCILER,
+        [REPO],
+        [
+            reported(10, "Widget press", order=order),
+            reported(12, "Find some oil", 10),
+            # On no line of the list.
+            reported(13, "Sweep under the press", 10),
+            # A parent without a list.
+            reported(20, "Widget belt"),
+            reported(21, "Cut the belt", 20),
+        ],
+    )
+    await written(store, SESSION, choice(12, "cool it", "leave it"))
+
+    page = await page_of(settings, store, STREAMS)
+    hot = "Decision The press runs hot"
+    progress = "1 of 3 chunks done. Next is 3: Oil the press"
+    assert lines_of(page) == [
+        (
+            f"Widget press repo#10 {hot} repo#12 just now {progress}",
+            [
+                "1. Cool the press repo#11 Done",
+                f"3. Oil the press repo#12 {hot} just now",
+                "4. Paint the press Not filed yet",
+                "Sweep under the press repo#13 ready",
+            ],
+        ),
+        ("Widget belt repo#20 ready repo#21", ["Cut the belt repo#21 ready"]),
+    ]
+    assert "Sell the press" not in page
+    for number in (11, 12):
+        assert f'<a href="https://github.com/{REPO}/issues/{number}">repo#{number}</a>' in page
+
+
+async def test_a_parent_with_chunks_keeps_its_line_while_it_has_no_open_sub_issue(
+    settings: ServerSettings, store: Store
+) -> None:
+    await store.report_issues(
+        RECONCILER,
+        [REPO],
+        [
+            # The next chunk is the first in the list's order, not the lowest number.
+            reported(
+                10,
+                "Widget press",
+                order=(
+                    planned(1, "Cool the press", 11, closed=True),
+                    planned(3, "Paint the press"),
+                    planned(2, "Oil the press"),
+                ),
+            ),
+            reported(20, "Widget belt", order=(planned(1, "Cut the belt", 21, closed=True),)),
+            # Nothing is left of its plan.
+            reported(30, "Widget motor", order=(planned(1, "Turn the motor", struck=True),)),
+        ],
+    )
+    page = await page_of(settings, store, STREAMS)
+    assert "<h1>0 of 2 streams wait on you</h1>" in page
+    assert lines_of(page) == [
+        (
+            "Widget press repo#10 ready 1 of 3 chunks done. Next is 3: Paint the press",
+            [
+                "1. Cool the press repo#11 Done",
+                "3. Paint the press Not filed yet",
+                "2. Oil the press Not filed yet",
+            ],
+        ),
+        ("Widget belt repo#20 ready 1 of 1 chunk done", ["1. Cut the belt repo#21 Done"]),
+        ("Other 1 open ready repo#30", ["Widget motor repo#30 ready"]),
+    ]
+
+
+async def test_streams_leaves_out_no_open_sub_issue_when_the_list_does_not_fit_the_snapshot(
+    settings: ServerSettings, store: Store
+) -> None:
+    order = (
+        planned(1, "Cool the press", 11, struck=True),
+        planned(2, "Oil the press", 12),
+        planned(3, "Paint the press", 13),
+        planned(4, "Turn the press", 14),
+        planned(5, "Lift the press", 15, closed=True),
+    )
+    await store.report_issues(
+        RECONCILER,
+        [REPO],
+        [
+            reported(10, "Widget press", order=order),
+            # Its line is struck, and it is still open.
+            reported(11, "Cool it", 10),
+            # It is not linked to the parent.
+            reported(12, "Oil it", state="parked", reason="parked by a label"),
+            reported(14, "Turn it", 10, outside=1),
+            # Its line says that it is closed.
+            reported(15, "Lift it", 10),
+        ],
+    )
+    line, issues = lines_of(await page_of(settings, store, STREAMS))[0]
+    progress = "1 of 4 chunks done. Next is 2: Oil the press"
+    assert line == f"Widget press repo#10 ready repo#11 {progress}"
+    outside = "Open sub-issues only in repositories the snapshot does not cover"
+    assert issues == [
+        "2. Oil the press repo#12 parked by a label",
+        "3. Paint the press repo#13 Open, and not in the snapshot",
+        f"4. Turn the press repo#14 [incomplete] {outside}",
+        "5. Lift the press repo#15 Done",
+        "Cool it repo#11 ready",
+        "Lift it repo#15 ready",
+    ]
 
 
 async def test_streams_has_the_operator_s_lines_first_and_the_urgent_ones_before_them(
@@ -1885,8 +2020,11 @@ async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: S
     elsewhere = {"machine": "other", "place": f"shed {HOSTILE}", "summary": f"Oil {HOSTILE}"}
     steps = await written(store, SESSION, by_the_book(106, f"Oil it {HOSTILE}", **elsewhere))
     now = datetime.now(UTC)
+    order = (planned(1, f"Sell {HOSTILE}"),)
     issues = [
-        NewSnapshotIssue(REPO, 10, f"Press {HOSTILE}", now, "queue", f"for {HOSTILE}"),
+        NewSnapshotIssue(
+            REPO, 10, f"Press {HOSTILE}", now, "queue", f"for {HOSTILE}", order_list=order
+        ),
         # So the issue above is the stream of the decision on this one.
         NewSnapshotIssue(REPO, 103, "Cool it", now, "queue", "ready", (), 10),
         # And this one is a stream's, and the last one no stream's.
@@ -1909,7 +2047,8 @@ async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: S
     assert f"Pick {ESCAPED}" in entry_of(decide, question)
     assert f"<h2>Press {ESCAPED} " in decide
     streams = await page_of(settings, store, STREAMS)
-    for text in ("Press", "Oil", "Pick", "till"):
+    # A chunk's text is on the line as the next one, and in the list.
+    for text in ("Press", "Oil", "Pick", "till", "Next is 1: Sell", "<li>1. Sell"):
         assert f"{text} {ESCAPED}" in streams
     issues_page = await page_of(settings, store, ISSUES)
     assert f"Press {ESCAPED}" in issues_page
