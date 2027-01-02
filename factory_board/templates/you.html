@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "parts.html" import discuss, facts, options with context %}
+{% from "parts.html" import actions, discuss, facts, options with context %}
 {% block title %}You{% endblock %}
 
 {% block header %}
@@ -38,7 +38,14 @@
 {% else %}
 <p>This item's fields do not fit its kind any more, so its command can't be shown.</p>
 {% endif %}
+{% if item.run %}
+<p>The gateway's run of it: <strong>{{ item.run.state }}</strong>, asked for {{ when(item.run.requested_at) }}{% if item.run.finished_at %}, ended {{ when(item.run.finished_at) }} with exit status {{ item.run.exit_status }}{% endif %}.</p>
+{% if item.run.output %}
+<pre>{{ item.run.output | join("\n") }}</pre>
+{% endif %}
+{% endif %}
 {{ discuss(item) }}
+{{ actions(item, item.id) }}
 </div>
 </details>
 {% endfor %}

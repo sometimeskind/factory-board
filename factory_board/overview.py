@@ -22,18 +22,22 @@ from pydantic import ValidationError
 from factory_board.kinds import (
     GITHUB_URL,
     IssueState,
+    KubectlVerb,
+    Machine,
     OperatorKind,
     SeatStatus,
+    StageKind,
     Steps,
     SubjectType,
     Ticket,
     TickStatus,
 )
-from factory_board.server import view
+from factory_board.server import held_by_a_person, view
 from factory_board.store import (
     Caller,
     Claim,
-    Claimable,
+    GatewayRun,
+    Grant,
     IssueSnapshot,
     Item,
     Pause,
@@ -74,6 +78,9 @@ _KIND_HEADINGS = {
     OperatorKind.PR_APPROVE.value: "Approvals",
     OperatorKind.PR_MERGE.value: "Approvals",
 }
+
+# What the gateway runs of a `kubectl` item (`request_run`, migrations/0021).
+_GATEWAY_RUNS = (KubectlVerb.ROLLOUT_RESTART, KubectlVerb.CREATE_JOB, KubectlVerb.ANNOTATE)
 
 
 class Holder(IntEnum):
@@ -156,6 +163,12 @@ class OperatorEntry:
     deferred_until: datetime | None
     # The open items it waits on.
     waiting_on: tuple[str, ...]
+    # Who holds it, when that is a process: it closes the item itself, and reads the replies.
+    process: str | None
+    # The verbs that apply to it now, by name.
+    verbs: frozenset[str]
+    # The gateway's run of its command, once the operator asked for one.
+    run: GatewayRun | None
     # False when the stored fields do not fit the item's kind any more: what follows is
     # then empty.
     fits: bool
@@ -174,6 +187,11 @@ class OperatorEntry:
     recommended_reason: str | None = None
     # For each option, in their order, the label of the fact it asks for; None for no fact.
     fact_labels: tuple[str | None, ...] = ()
+
+    @property
+    def by_hand(self) -> bool:
+        """Whether it is a step by hand, which ends in one of three ways."""
+        return self.kind not in _KIND_HEADINGS
 
 
 @dataclass(frozen=True)
@@ -245,15 +263,18 @@ class StreamLine:
 
 @dataclass(frozen=True)
 class QueueEntry:
-    """An item of a stage that a run may be started on now."""
+    """An open item of a stage that no run holds."""
 
     id: str
     stage: str
     about: About
-    # As an operator's entry has it.
+    # As an operator's entry has these.
     issue: tuple[str, int] | None
     created_at: datetime
     urgent: bool
+    deferred_until: datetime | None
+    waiting_on: tuple[str, ...]
+    verbs: frozenset[str]
     reasons: tuple[str, ...]
 
 
@@ -276,8 +297,9 @@ class Seat:
     stage: str
     item_id: str
     about: About
-    # As an operator's entry has it.
+    # As an operator's entry has it, and the verbs that apply to the item.
     issue: tuple[str, int] | None
+    verbs: frozenset[str]
     urgent: bool
     minutes: int
     cap_minutes: int
@@ -387,8 +409,12 @@ class Overview:
     # Every parent issue with an open sub-issue, the operator's to move first, and Other last.
     # None is empty.
     lines: tuple[StreamLine, ...]
-    # In the order the dispatcher takes them.
+    # The items a run may be started on now, in the order the dispatcher takes them.
     queue: tuple[QueueEntry, ...]
+    # The stages' other open items that no run holds: deferred, waiting, or a merge.
+    resting: tuple[QueueEntry, ...]
+    # The grants that are live or whose change can still be undone, the first to expire first.
+    grants: tuple[Grant, ...]
     issues: IssueSnapshot
     factory: Factory
 
@@ -454,8 +480,32 @@ def _issue_about(repo: str, number: int) -> About:
     return About(f"{repo}#{number}", f"{GITHUB_URL}/{repo}/issues/{number}", _short(repo, number))
 
 
+def _deferred_until(item: Item, now: datetime) -> datetime | None:
+    return item.not_before if item.not_before is not None and item.not_before > now else None
+
+
+def _verbs(item: Item, now: datetime) -> frozenset[str]:
+    """The verbs that apply to an open item, but `run`, which its fields decide. It says what a
+    page offers: whether a verb is allowed is the verb's own to decide (`server.Verbs`)."""
+    if item.kind == StageKind.APPROVER.value:
+        # The gateway's alone: no tier changes one.
+        return frozenset()
+    found = {"reply", "reject"}
+    deferred = _deferred_until(item, now) is not None
+    if deferred:
+        found.add("wake")
+    if deferred or not item.urgent:
+        found.add("bump")
+    if item.assignee == "operator" and held_by_a_person(item):
+        found.add("defer")
+        # A decision is closed with an answer.
+        if not item.waiting_on and item.kind != OperatorKind.DECISION.value:
+            found.add("done")
+    return frozenset(found)
+
+
 def _operator_entry(item: Item, now: datetime) -> OperatorEntry:
-    deferred = item.not_before is not None and item.not_before > now
+    verbs = _verbs(item, now)
     entry = OperatorEntry(
         id=item.id,
         kind=item.kind,
@@ -465,8 +515,11 @@ def _operator_entry(item: Item, now: datetime) -> OperatorEntry:
         holds=item.holds,
         created_at=item.created_at,
         urgent=item.urgent,
-        deferred_until=item.not_before if deferred else None,
+        deferred_until=_deferred_until(item, now),
         waiting_on=item.waiting_on,
+        process=None if held_by_a_person(item) else item.claimed_by,
+        verbs=verbs,
+        run=item.gateway_run,
         fits=False,
     )
     try:
@@ -485,6 +538,15 @@ def _operator_entry(item: Item, now: datetime) -> OperatorEntry:
             recommended_reason=fields.get("recommended_reason"),
             fact_labels=tuple(labels.get(number) for number in range(1, len(options) + 1)),
         )
+    if (
+        item.kind == OperatorKind.KUBECTL.value
+        and "done" in verbs
+        and item.gateway_run is None
+        # A break-glass item is the workstation's.
+        and item.machine == Machine.PHONE_VM.value
+        and shown["fields"]["action"]["verb"] in _GATEWAY_RUNS
+    ):
+        entry = replace(entry, verbs=verbs | {"run"})
     return replace(
         entry,
         fits=True,
@@ -654,8 +716,7 @@ def _lines(
     return tuple(lines)
 
 
-def _queue_entry(claimable: Claimable) -> QueueEntry:
-    item = claimable.item
+def _queue_entry(item: Item, now: datetime) -> QueueEntry:
     return QueueEntry(
         id=item.id,
         stage=item.kind,
@@ -663,6 +724,9 @@ def _queue_entry(claimable: Claimable) -> QueueEntry:
         issue=_issue(item),
         created_at=item.created_at,
         urgent=item.urgent,
+        deferred_until=_deferred_until(item, now),
+        waiting_on=item.waiting_on,
+        verbs=_verbs(item, now),
         reasons=item.reasons,
     )
 
@@ -716,6 +780,7 @@ def _seat(claim: Claim, item: Item, progress: Progress | None, now: datetime) ->
         item_id=claim.item_id,
         about=_about(item),
         issue=_issue(item),
+        verbs=_verbs(item, now),
         urgent=claim.urgent,
         minutes=max(0, int((now - claim.claimed_at).total_seconds() // 60)),
         cap_minutes=round(cap.total_seconds() / 60),
@@ -812,19 +877,27 @@ async def _factory(
 
 async def read(store: Store, caller: Caller, now: datetime) -> Overview:
     """The pages' data at `now`, as the caller's tier reads it."""
-    items = await store.list_open(caller, assignee="operator", include_deferred=True)
-    entries = [_operator_entry(item, now) for item in items]
+    items = await store.list_open(caller, include_deferred=True)
+    entries = [_operator_entry(item, now) for item in items if item.assignee == "operator"]
     # The store lists the waiting items last; the deferred ones go after them.
     entries.sort(key=lambda entry: entry.deferred_until is not None)
-    queue = [_queue_entry(claimable) for claimable in await store.list_claimable(caller)]
+    queue = [_queue_entry(entry.item, now) for entry in await store.list_claimable(caller)]
     issues = await store.issue_snapshot(caller)
     factory = await _factory(store, caller, now, entries, queue)
+    elsewhere = {entry.id for entry in queue} | {seat.item_id for seat in factory.seats}
+    resting = [
+        _queue_entry(item, now)
+        for item in items
+        if item.assignee != "operator" and item.id not in elsewhere
+    ]
     return Overview(
         read_at=now,
         groups=_groups(entries),
         streams=_streams(entries, issues),
         lines=_lines(issues, entries, factory.seats, queue),
         queue=tuple(queue),
+        resting=tuple(resting),
+        grants=tuple(await store.standing_grants(caller)),
         issues=issues,
         factory=factory,
     )
