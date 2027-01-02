@@ -407,14 +407,14 @@ Path=/board`.
 A session cookie that is tampered with, signed with another key, expired or absent counts as
 signed out: the page starts the sign-in again. There is no logout yet.
 
-**Every page response** but Floor's carries a `Content-Security-Policy` that allows no script at all
+**Every page response** carries a `Content-Security-Policy` that allows no script at all, but on Floor
 (`default-src 'none'; script-src 'none'`, no `unsafe-inline`), `Cache-Control: no-store` and
 `Referrer-Policy: no-referrer`. The one thing a page loads is the board's own stylesheet
 (`style-src 'self'`): a `<style>` element, a `style` attribute and anything from another host
 are refused, web fonts included.
 
-**Floor alone has a script**, for its replay. Its policy has `script-src 'self'` and is otherwise the
-same: a script the board serves itself runs, and an inline one or one from another host does not.
+**Floor alone has a script**, for its replay. Its policy has `script-src 'self'`, and its headers are
+otherwise the same: a script the board serves itself runs, and an inline one or one from another host does not.
 What the script plays is in the page, so it makes no request of its own. Floor has no form, so no
 page that changes something runs a script.
 
