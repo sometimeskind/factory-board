@@ -336,18 +336,31 @@ THREAD = {
     "is_falling_back": True,
     "m.in_reply_to": {"event_id": "$another"},
 }
+# A reply to one message of the thread, as a client with threads sends it.
+IN_THREAD = THREAD | {"is_falling_back": False}
+UNFLAGGED = {name: value for name, value in THREAD.items() if name != "is_falling_back"}
 QUOTED = f"> <{BOT}> Decision\n> 1. cool it\n\n2"
+
+
+def about_decision(text: str, replied_to: str | None) -> Message:
+    """The message read from a text to do with the decision."""
+    return Message("$written", INVITEE, text, "$decision", replied_to)
 
 
 @pytest.mark.parametrize(
     ("event", "message"),
     [
         (wrote(), Message("$written", INVITEE, "1")),
-        (wrote(**{"m.relates_to": REPLY}), Message("$written", INVITEE, "1", "$decision")),
-        # The thread's root, and not the message a client without threads shows it under.
-        (wrote(**{"m.relates_to": THREAD}), Message("$written", INVITEE, "1", "$decision")),
+        (wrote(**{"m.relates_to": REPLY}), about_decision("1", "$decision")),
+        # The thread's root, and not the message a client without threads shows it under, which
+        # nobody chose to reply to.
+        (wrote(**{"m.relates_to": THREAD}), about_decision("1", None)),
+        (wrote(**{"m.relates_to": THREAD | {"is_falling_back": "no"}}), about_decision("1", None)),
+        # A reply in the thread is to the message it names. Left out, the flag is false.
+        (wrote(**{"m.relates_to": IN_THREAD}), about_decision("1", "$another")),
+        (wrote(**{"m.relates_to": UNFLAGGED}), about_decision("1", "$another")),
         # The quoted message some clients put before a reply is no part of its text.
-        (wrote(QUOTED, **{"m.relates_to": REPLY}), Message("$written", INVITEE, "2", "$decision")),
+        (wrote(QUOTED, **{"m.relates_to": REPLY}), about_decision("2", "$decision")),
         (wrote(QUOTED), Message("$written", INVITEE, QUOTED)),
         # An edit, a notice, a file, and things no client should write.
         (wrote(**{"m.relates_to": {"rel_type": "m.replace", "event_id": "$decision"}}), None),

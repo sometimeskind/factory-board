@@ -36,6 +36,8 @@ to that one room instead, and no room is made, invited to or looked for by its k
   once a run starts.
 - **So is what became of an answer** (homelab#4901, migrations/0063_operations_answers.sql), a
   notice in its decision's thread. The reader (factory_board/answers.py) queues it.
+- **And an answer a session proposes** (homelab#4969, migrations/0064_operations_proposals.sql), a
+  notice in its decision's thread. The session's tool `propose_answer` queues it.
 
 Nothing here reads a message.
 """
@@ -67,8 +69,10 @@ INVITE_SECONDS = 20.0
 MAX_WAIT_SECONDS = 1800.0
 
 # The kinds of event that go in a thread, as a notice: a page's (migrations/0058), a decision's
-# (migrations/0060 and 0063) and a gate's (migrations/0061).
-IN_THREAD = frozenset({"incident-update", "decision-closed", "answer-result", "gate-open"})
+# (migrations/0060, 0063 and 0064) and a gate's (migrations/0061).
+IN_THREAD = frozenset(
+    {"incident-update", "decision-closed", "answer-result", "answer-proposal", "gate-open"}
+)
 # Why a post waits for the Operations room, as the metric's `reason`: its alias names no room,
 # the board is not in that room, or another account than the configured bot made it.
 NO_ROOM = "operations-room-missing"

@@ -79,10 +79,18 @@ class FakeMatrix:
         (room,) = self.incidents()
         return room
 
-    def write(self, room: str, sender: str, text: str, about: str | None = None) -> None:
-        """Somebody writes in a room: in the thread of `about`, or as a reply to it."""
+    def write(
+        self,
+        room: str,
+        sender: str,
+        text: str,
+        about: str | None = None,
+        replied_to: str | None = None,
+    ) -> None:
+        """Somebody writes in a room: in the thread of `about`, and there as a reply to
+        `replied_to` when it is given. A reply outside a thread names one message as both."""
         written = self.rooms[room].written
-        written.append(Message(f"$written{len(written)}", sender, text, about))
+        written.append(Message(f"$written{len(written)}", sender, text, about, replied_to))
 
     async def whoami(self) -> str:
         self._call("whoami")

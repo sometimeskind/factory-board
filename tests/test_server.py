@@ -104,7 +104,7 @@ TOOLS = {
         "revoke",
     }
     | READS,
-    "session": {"create_item", "list_items", "update_pr_head"} | READS,
+    "session": {"create_item", "list_items", "update_pr_head", "propose_answer"} | READS,
     "nightly": {"create_keyed_item", "list_own_items", "close_own_item"},
     "reconciler": {
         "list_items",
@@ -172,6 +172,7 @@ CALLS: dict[str, dict[str, Any]] = {
     "wake": {"item_id": "abcdefgh"},
     "create_item": {"item": MANUAL},
     "update_pr_head": {"item_id": "abcdefgh", "repo": REPO, "number": 202, "head_sha": SHA_B},
+    "propose_answer": {"item_id": "abcdefgh", "option": 1},
     "create_keyed_item": {"key": KEY, "item": KEYED},
     "list_own_items": {},
     "close_own_item": {"item_id": "abcdefgh"},

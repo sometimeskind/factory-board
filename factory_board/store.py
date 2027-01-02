@@ -866,6 +866,18 @@ class RoomPost:
 
 
 @dataclass(frozen=True)
+class TakenYes:
+    """What a `yes` to a proposed answer is worth (migrations/0064_operations_proposals.sql says
+    what each `state` means), with what was posted: an option, with its note, or a text. Neither
+    when the board does not know the post."""
+
+    state: str
+    option: int | None
+    note: str | None
+    text: str | None
+
+
+@dataclass(frozen=True)
 class OutboxStats:
     """The Matrix outbox in counts: the unsent posts by why their last try failed (empty for
     none), and the ones given up by the same."""
@@ -2134,6 +2146,41 @@ class Store:
             "SELECT matrix_read_to(%s, %s, %s, %s, %s)",
             (room_id, was, now_at, item_id, said),
         )
+
+    async def propose_answer(
+        self,
+        caller: Caller,
+        item_id: str,
+        option: int | None = None,
+        text: str | None = None,
+        note: str | None = None,
+    ) -> str:
+        """Queue the post that proposes an answer to an open decision, in its thread in the
+        Operations room, and return the post's text. The item stays as it is. A session only, and
+        refused when there is no such room or thread, or when the text is too long for one post
+        (migrations/0064_operations_proposals.sql). That the answer fits the decision is the
+        layer above's to check."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT propose_answer(%s, %s::integer, %s, %s)", (item_id, option, text, note)
+            )
+            row = await cur.fetchone()
+        assert row is not None
+        return row[0]
+
+    async def take_yes(
+        self, caller: Caller, room_id: str, proposal: str, item_id: str, yes: str
+    ) -> TakenYes:
+        """What the message `yes` is worth, a reply to the message `proposal`, which proposes an
+        answer to the decision. Records nothing on the item. The Matrix reader only."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT state, option, note, answer FROM matrix_take_yes(%s, %s, %s, %s)",
+                (room_id, proposal, item_id, yes),
+            )
+            row = await cur.fetchone()
+        assert row is not None
+        return TakenYes(*row)
 
     async def room_made(self, caller: Caller, key: str, room_id: str) -> None:
         """Record the room Synapse made for a key that has none."""

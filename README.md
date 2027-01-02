@@ -114,7 +114,7 @@ and an optional `note`, or a `text` alone when no option fits, and closes the de
 | `factory_board/decide.py` | What Decide's form holds, and the answers it makes ([Answering on Decide](#answering-on-decide)) |
 | `factory_board/matrix.py` | A Matrix client that acts as the bot `@factory` ([Matrix](#matrix)) |
 | `factory_board/rooms.py` | The sender of the Matrix outbox: incidents, decisions and the factory's stops ([Matrix](#matrix)) |
-| `factory_board/answers.py` | The reader of the Operations room: the operator's answers to decisions ([Matrix](#matrix)) |
+| `factory_board/answers.py` | The reader of the Operations room: the operator's answers to decisions, and their `yes` to a proposed one ([Matrix](#matrix)) |
 | `migrations/` | Numbered SQL migrations, shipped in the image ([rules](migrations/README.md)) |
 | `dev/roles.sql` | The five roles, for a throwaway database. Not a migration and not in the image |
 | `docs/mockups/` | Mock-ups of the page, with invented data. Not in the image ([The next version of the page](#the-next-version-of-the-page)) |
@@ -660,7 +660,7 @@ held a stream open.
 | Tier | Tools |
 |---|---|
 | Operator | `list_items`, `get_item`, `done`, `answer`, `reply`, `defer`, `reject`, `bump`, `wake`, `run`, `pause`, `resume`, `list_grants`, `revoke` ([What the gateway granted](#what-the-gateway-granted)) |
-| Session | `create_item`, `list_items`, `get_item`, `update_pr_head` |
+| Session | `create_item`, `list_items`, `get_item`, `update_pr_head`, `propose_answer` ([Matrix](#matrix), Proposed answers) |
 | Nightly | `create_keyed_item`, `list_own_items`, `close_own_item` |
 | Reconciler | `write_stage_item`, `write_operator_item`, `close_for_fact`, `record_lead`, `report_issues`, `heartbeat`, `pause`, `lift_incident_pause`, `list_items`, `get_item`, `list_pipeline_items`, `list_assessments` |
 | Dispatcher | `list_claimable`, `claim`, `release`, `report_status`, `report_run`, `result_schemas`, `get_item`, `list_pipeline_items`, `list_assessments` |
@@ -735,6 +735,10 @@ the operator's is not orphaned.
   the state the reconciler computed ([The issue snapshot](#the-issue-snapshot)).
 - `heartbeat` records that a pass finished, at the database's time (`record_heartbeat`,
   for `process:reconciler` alone). The metrics export it.
+- `propose_answer` drafts the answer to one open decision: `option`, with a `note` or none, or
+  `text`. It answers nothing and changes nothing on the item: the board posts the draft in the
+  decision's thread in the Operations room, and only the operator's `yes` to that post records
+  it ([Matrix](#matrix), Proposed answers). A run and a process can't call it.
 
 ### The fact an item closes on
 
@@ -2065,7 +2069,9 @@ and no device.
 - `whoami()`: the user ID Synapse takes the calls for.
 - `end_of(room)` and `read_on(room, position, sender)`: the place after a room's newest event, and
   the first text message one account wrote after a place, with the place after that. Synapse is
-  asked for that account's messages only.
+  asked for that account's messages only. A message says what it was written to: the root of its
+  thread (`about`), and the message it is a real reply to (`replied_to`), which is none when its
+  client only filled one in for clients without threads (`is_falling_back`).
 - `told_in(room, event)`: the `id.prins.event` of a message the bot itself sent.
 
 The operator it invites is `@<FACTORY_BOARD_OPERATOR>:<the bot's server>`: Synapse takes a
@@ -2139,6 +2145,7 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
   | `decision` | A decision the operator can act on, or the count of those open at the start | The main timeline | `m.text` |
   | `decision-closed` | The close of a decision that was posted | The decision's thread | `m.notice` |
   | `answer-result` | What became of an answer the operator gave in the room | The decision's thread | `m.notice` |
+  | `answer-proposal` | An answer that a session proposes | The decision's thread | `m.notice` |
   | `pause` | A pause, with its reason | The main timeline | `m.text` |
   | `resume` | The lift of a pause | The main timeline | `m.text` |
   | `gate` | A usage gate, or a start limit that has held for 15 minutes | The main timeline | `m.text` |
@@ -2197,6 +2204,7 @@ room's settings. Without them no message is read.
 | `1: …` | The same | Option 1, with what follows the colon as its note. A space follows the colon, so `10:30` is no answer |
 | `answer <id> …` | Anywhere in the room | Any of the forms above, for the decision with that ID |
 | `answer <id> <text>` | Anywhere in the room | The text alone, as the operator's own answer |
+| `yes` | A reply to a proposal's post | The [proposed answer](#matrix), as it was posted (below) |
 
 - **Only the operator's account counts**, `@<FACTORY_BOARD_OPERATOR>:<the bot's server>`, and only in
   this room, once it is right as for a post. Whoever can sign in to Matrix as the operator can
@@ -2219,6 +2227,40 @@ room's settings. Without them no message is read.
   read the room is not read.
 - **While Synapse is out or the room is not right** nothing is read, the log has one line with the
   reason (`verb=read-failed`), and the board tries again every 30 seconds. The answers are read then.
+
+**Proposed answers in the Operations room** (homelab#4969, chunk 8 of homelab#4820;
+`migrations/0064_operations_proposals.sql`). After discussing a decision, a session may draft its
+answer with the tool `propose_answer`. It still can't answer, defer, reject or close one: the board
+posts the draft, and only the operator gives the answer.
+
+- **The tool** takes the decision's ID and an `option`, an `option` with a `note`, or a `text`. It is
+  on the session tier only, and the database refuses a run, which shares the tier's role. It answers
+  with the text it posts.
+- **The post** is an `answer-proposal` in the decision's thread, a notice that says it is a proposal
+  and holds the whole draft: the option's number and text with the note, or the text. It is posted
+  once, under the decisions' key in the outbox. The item is as it was.
+- **What can't be recorded as posted is refused** by the tool, with the reason, and nothing is
+  posted: a decision that is closed, that waits on an open item or that the operator doesn't hold;
+  one with no post in the room, so no thread (one from before the room, or whose post is still on its
+  way); an option that [asks for a fact](#items); a text that starts with a number, as with
+  `answer <id> …`; and a text or a note of more than 4,000 characters, or a post of more than 12,000.
+  A draft is never cut. Without the Operations room's settings the tool refuses every proposal.
+- **The only yes is the text `yes`**, in any case, from the operator's account, sent as a reply to the
+  proposal's own post. In a thread that is a message the operator chose to reply to: one only typed in
+  the thread is no reply, whatever its client names for clients without threads. A reaction, a `yes`
+  anywhere else and any other text record nothing, and the board says nothing.
+- **The board records what it posted**: `matrix_proposals` keeps the option and note, or the text,
+  beside the post, and a `yes` records that with the `answer` verb, as the operator. The `answer-result`
+  in the thread repeats it.
+- **A newer proposal replaces the older one** for the same decision, once it is queued. One that was
+  given up, and so never seen, replaces none. A `yes` to a replaced proposal is refused in the thread
+  with the reason, and so is one once the decision is closed, whatever closed it.
+- **A `yes` is acted on once.** `matrix_proposals` keeps which message it was, so the same one seen
+  again after a restart is confirmed and a second one is refused. While the board has sent a proposal
+  and does not know yet which message it became, a `yes` that may be to it waits, and so does what
+  was written after it. One to a proposal's post that the board never got to know of is refused.
+- **The risk** is that the agent reads what others wrote, so a proposal can be steered. The operator
+  sees the whole text before it counts.
 
 **The factory's stops in the Operations room** (homelab#4902, chunk 4 of homelab#4820;
 `migrations/0061_operations_stops.sql`). Triggers queue them, each in the transaction of what it

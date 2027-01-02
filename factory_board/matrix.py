@@ -75,12 +75,15 @@ class MatrixError(Exception):
 @dataclass(frozen=True)
 class Message:
     """A text message somebody wrote in a room. `about` is the event it was written to: the root
-    of the thread it is in, else the message it replies to, else None."""
+    of the thread it is in, else the message it replies to, else None. `replied_to` is the message
+    the writer chose to reply to, in a thread or not. It is None for a message that only is in a
+    thread, though its client names one there for clients without threads (`is_falling_back`)."""
 
     id: str
     sender: str
     text: str
     about: str | None = None
+    replied_to: str | None = None
 
 
 @dataclass(frozen=True)
@@ -189,8 +192,17 @@ def _message(event: dict[str, object]) -> Message | None:
     quoted = _REPLY_FALLBACK.match(text) if isinstance(replied, str) else None
     if quoted is not None:
         text = text[quoted.end() :]
-    about = relation.get("event_id") if kind == "m.thread" else replied
-    return Message(written, sender, text, about if isinstance(about, str) else None)
+    threaded = kind == "m.thread"
+    about = relation.get("event_id") if threaded else replied
+    # Left out, it is false. Anything but false is taken for a fallback: no reply is made up.
+    fallback = threaded and relation.get("is_falling_back", False) is not False
+    return Message(
+        written,
+        sender,
+        text,
+        about if isinstance(about, str) else None,
+        replied if isinstance(replied, str) and not fallback else None,
+    )
 
 
 class MatrixClient:
