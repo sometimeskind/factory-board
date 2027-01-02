@@ -8,13 +8,18 @@ It is one task beside the server, started only when the Operations room is confi
 - **A reply to a decision's post, or a message in its thread**, answers it when its text is one of
   the forms of an option: `1`, or with the rest as the note `1, but ...`, `1 but ...` or `1: ...`.
 - **`answer <id> ...`**, anywhere in the room, takes the same forms and also a text alone.
+- **`yes`, as a reply to the post of a proposed answer** (homelab#4969), records what that post
+  holds: the board reads it from its own row beside the post, and not from the room. A `yes` that
+  only is in the decision's thread, or replies to any other message, is conversation.
 - **Everything else is conversation**: nothing is recorded and nothing is said.
 - **What became of an answer** is queued for the decision's thread: what was recorded, or why
   nothing was.
 - **A message is done with once.** The database keeps how far the room is read. It moves past a
   message in the transaction that queues what the room is told of it
   (migrations/0063_operations_answers.sql). A reader that stopped between the answer and that
-  comes to the message again, finds the decision answered so, and says that.
+  comes to the message again, finds the decision answered so, and says that. For a `yes` the
+  database also keeps which message it was (migrations/0064_operations_proposals.sql), so that a
+  second `yes` is told that the decision is closed.
 """
 
 from __future__ import annotations
@@ -36,7 +41,7 @@ from factory_board.rooms import (
     POLL_SECONDS,
     operations_room,
 )
-from factory_board.server import MAX_TEXT, FactMissing, Verbs
+from factory_board.server import MAX_TEXT, FactMissing, Verbs, starts_as_an_option
 from factory_board.store import (
     ID_ALPHABET,
     ID_LENGTH,
@@ -62,6 +67,13 @@ _COMMAND = re.compile(
     rf"answer\s+(?P<item>[{ID_ALPHABET}]{{{ID_LENGTH}}})\s+(?P<rest>\S.*)",
     re.IGNORECASE | re.DOTALL,
 )
+# What records a proposed answer, in any case: a phone writes the first letter as a capital.
+_YES = "yes"
+
+
+class StillSending(Exception):
+    """A `yes` may be to a proposal whose post the sender is not done with: it is read again on
+    the next pass, and so is what comes after it."""
 
 
 @dataclass(frozen=True)
@@ -160,25 +172,56 @@ class RoomReader:
             read = await self._matrix.read_on(room, position, self._account)
             if read is None:
                 return
-            answer = None if read.message is None else await self._answer_in(room, read.message)
-            if answer is None:
-                moved = await self._store.read_to(CALLER, room, position, read.position)
-            else:
-                said = await self._record(answer)
-                moved = await self._store.read_to(
-                    CALLER, room, position, read.position, answer.item, said
-                )
+            try:
+                done = None if read.message is None else await self._act_on(room, read.message)
+            except StillSending:
+                return
+            item, said = (None, None) if done is None else done
+            moved = await self._store.read_to(CALLER, room, position, read.position, item, said)
             if not moved:
                 # Another process is done with the message: a rollout's old or new one.
                 return
             position = read.position
 
-    async def _answer_in(self, room: str, message: Message) -> Answer | None:
-        """The answer a message gives, or None for conversation. The server was asked for the
-        operator's messages only, and it is checked here all the same."""
+    async def _act_on(self, room: str, message: Message) -> tuple[str, str] | None:
+        """Do what a message asks: the decision it is about and what became of it, or None for
+        conversation. The server was asked for the operator's messages only, and it is checked
+        here all the same."""
         # The database takes no NUL, so a text with one could never be recorded.
         if message.sender != self._account or "\0" in message.text:
             return None
+        if message.text.strip().lower() == _YES:
+            return await self._say_yes(room, message)
+        answer = await self._answer_in(room, message)
+        return None if answer is None else (answer.item, await self._record(answer))
+
+    async def _say_yes(self, room: str, message: Message) -> tuple[str, str] | None:
+        """Record the proposed answer a `yes` replies to, as it was posted."""
+        if message.replied_to is None:
+            return None
+        told = await self._matrix.told_in(room, message.replied_to)
+        if told is None or told.get("kind") != "answer-proposal" or "item" not in told:
+            return None
+        item = told["item"]
+        taken = await self._store.take_yes(CALLER, room, message.replied_to, item, message.id)
+        if taken.state == "sending":
+            raise StillSending
+        if taken.state == "closed":
+            return item, _refused(f"item {item} is closed")
+        if taken.state == "replaced":
+            return item, _refused(
+                f"a newer proposal for decision {item} has replaced that one. Reply to the newest, "
+                "or answer the decision yourself"
+            )
+        if taken.state != "taken":
+            return item, _refused(
+                "the board has no record of that post as a proposal. Reply to a later one, or "
+                "answer the decision yourself"
+            )
+        return item, await self._record(Answer(item, taken.option, taken.note, taken.text))
+
+    async def _answer_in(self, room: str, message: Message) -> Answer | None:
+        """The answer a message of the operator's gives in words, or None for conversation."""
         command = command_in(message.text)
         if command is not None or message.about is None:
             return command
@@ -193,7 +236,7 @@ class RoomReader:
 
     async def _record(self, answer: Answer) -> str:
         """Answer the decision, and say what became of it."""
-        if answer.text is not None and answer.text[0] in "0123456789":
+        if answer.text is not None and starts_as_an_option(answer.text):
             # It may be an option in a form the board does not know, and a close is final.
             return _refused(
                 "a text that starts with a number may be meant as an option. Give the number "

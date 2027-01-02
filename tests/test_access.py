@@ -681,7 +681,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
     # folds' in test_incident_fold.py; the Matrix outbox's in test_rooms.py
     # and test_incident_rooms.py; the approver items' in test_approver_kind.py; the pause's and
     # ask_incident_work in test_pause.py; the lift of an incident's and
-    # alert_noted in test_pause_lift.py.
+    # alert_noted in test_pause_lift.py; propose_answer in test_operations_room.py.
     assert definers == [
         ("add_timeline_entry",),
         ("alert_fold_firing",),
@@ -723,10 +723,12 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("matrix_room_made",),
         ("matrix_sent",),
         ("matrix_take",),
+        ("matrix_take_yes",),
         ("merge_assess_trigger",),
         ("open_approver",),
         ("pause_for_incident",),
         ("pause_post",),
+        ("propose_answer",),
         ("record_alert_lead",),
         ("record_gateway_grant",),
         ("record_gateway_refusal",),

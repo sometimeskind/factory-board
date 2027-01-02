@@ -511,6 +511,8 @@ async def test_only_the_sender_works_the_outbox(store: Store, caller: Caller) ->
     with pytest.raises(NotPermitted):
         await store.read_to(caller, "!operations", None, "t1")
     with pytest.raises(NotPermitted):
+        await store.take_yes(caller, "!operations", "$proposal", "abcdefgh", "$yes")
+    with pytest.raises(NotPermitted):
         await store.room_made(caller, "space:incidents", "!mine")
 
 
@@ -527,6 +529,9 @@ def test_no_tier_writes_a_post_or_reads_one_s_text(
         "DELETE FROM matrix_outbox",
         "UPDATE matrix_rooms SET room_id = '!mine'",
         "UPDATE matrix_read SET position = 'mine'",
+        "SELECT post FROM matrix_proposals",
+        "INSERT INTO matrix_proposals (post, answer) VALUES (1, 'mine')",
+        "UPDATE matrix_proposals SET answer = 'mine'",
     ]
     for statement in statements:
         with pytest.raises(errors.InsufficientPrivilege), as_tier(app_url, caller) as tier:
@@ -542,10 +547,11 @@ def test_a_process_that_is_no_sender_sees_no_room(owner: psycopg.Connection, app
 def test_the_outbox_s_tables_are_forced_under_row_security(owner: psycopg.Connection) -> None:
     assert owner.execute(
         "SELECT relname, relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) "
-        "FROM pg_class WHERE relname IN ('matrix_outbox', 'matrix_read', 'matrix_rooms') "
-        "ORDER BY relname"
+        "FROM pg_class WHERE relname IN "
+        "('matrix_outbox', 'matrix_proposals', 'matrix_read', 'matrix_rooms') ORDER BY relname"
     ).fetchall() == [
         ("matrix_outbox", True, True, "board_owner"),
+        ("matrix_proposals", True, True, "board_owner"),
         ("matrix_read", True, True, "board_owner"),
         ("matrix_rooms", True, True, "board_owner"),
     ]

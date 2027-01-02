@@ -155,17 +155,18 @@ text), defer (hide until a date), reject
 ("not doing this", with a reason), bump (make it urgent, and due now when deferred), wake
 (make an item deferred ahead due now, and leave it as urgent as it was) and run (the tool
 gateway runs a kubectl item's command on the cluster, once). A session creates items for the
-operator and reads them. The nightly creates keyed items, reads the replies on its own and
-closes its own. The reconciler writes the items that follow from what GitHub shows, for the
-pipeline's stages and for the operator, and closes them when the fact goes away. An item a
-session writes may name the fact on GitHub that shows its step done (closes_on): the
-reconciler closes it as done when it sees that fact, and in no other way. The board
-itself writes an issue's assess item when the operator's last open item that holds the issue
-closes, and when the last open deploy-check that names the issue closes: urgent when a
-deploy-check found the change unhealthy. An unhealthy deploy-check whose PR references no
-issue wakes an urgent assess item on the PR instead, whose fields name `pr` and no `issue`. A
-paging alert writes an assess item per alert group, urgent when its severity is critical,
-from Alertmanager's webhook, whose fields name `alert` (the group's key and its alertname,
+operator and reads them. It may also draft the answer to a decision (propose_answer), which the
+board posts in the Operations room and records only on the operator's own yes to that post. The
+nightly creates keyed items, reads the replies on its own and closes its own. The reconciler
+writes the items that follow from what GitHub shows, for the pipeline's stages and for the
+operator, and closes them when the fact goes away. An item a session writes may name the fact on
+GitHub that shows its step done (closes_on): the reconciler closes it as done when it sees that
+fact, and in no other way. The board itself writes an issue's assess item when the operator's last
+open item that holds the issue closes, and when the last open deploy-check that names the issue
+closes: urgent when a deploy-check found the change unhealthy. An unhealthy deploy-check whose PR
+references no issue wakes an urgent assess item on the PR instead, whose fields name `pr` and no
+`issue`. A paging alert writes an assess item per alert group, urgent when its severity is
+critical, from Alertmanager's webhook, whose fields name `alert` (the group's key and its alertname,
 namespace and severity) and no issue or PR; it closes when the group resolves before a run
 claims it. When the board is set to, the hook writes an incident item instead, with the
 same fields under the same key: the incident stage owns the page, and its runs work it one
@@ -775,11 +776,55 @@ class FactMissing(ToolError):
         self.label = label
 
 
+def starts_as_an_option(text: str) -> bool:
+    """Whether a text alone may be meant as an option, in a form the board does not know. The
+    Operations room takes no such text as an answer (factory_board/answers.py): a close is
+    final."""
+    return text.startswith(tuple("0123456789"))
+
+
+def _one_answer(option: int | None, text: str | None, **added: str | None) -> None:
+    """Refuse what is not one answer: an option, which a note and a fact go with, or a text."""
+    for name, given in added.items():
+        if given is not None and option is None:
+            raise ToolError(f"a {name} goes with an option: give the option too, or a text alone")
+    if (option is None) == (text is None):
+        raise ToolError("give an option or a text, and not both")
+
+
+def _answer_to(
+    item: Item, option: int | None, text: str | None, note: str | None, fact: str | None
+) -> tuple[dict[str, Any], str]:
+    """The result that answers the decision `item` so, and how it reads, or the refusal."""
+    shown = _rendered(item)
+    if shown is None or not isinstance(shown[0], Decision):
+        raise ToolError(f"item {item.id} is a {item.kind}, not a decision")
+    decision = shown[0]
+    if option is None:
+        return {"answer": text}, text or ""
+    if not 1 <= option <= len(decision.options):
+        raise ToolError(f"item {item.id} has {len(decision.options)} options")
+    label = decision.fact_label(option)
+    if label is not None and fact is None:
+        raise FactMissing(option, label)
+    if label is None and fact is not None:
+        raise ToolError(f"option {option} asks for no fact: leave it out, or give a note")
+    # The fact and the note have keys of their own: the number and the option's text stay as
+    # they are for what reads them (the board's triggers, a close as not planned).
+    added = {name: given for name, given in (("fact", fact), ("note", note)) if given is not None}
+    chosen = decision.options[option - 1]
+    result: dict[str, Any] = {"option": option, "answer": chosen} | added
+    return result, chosen + "".join(f" ({name}: {given})" for name, given in added.items())
+
+
 class Verbs:
     """The operator's verbs, one method each, which the operator's tools, the pages
     (factory_board/web.py) and, for `answer`, the reader of the Operations room
     (factory_board/answers.py) call: the rules and the refusals are the same on each. A refusal
-    is a ToolError or a StoreError. Who may call a verb is the caller's to check first."""
+    is a ToolError or a StoreError. Who may call a verb is the caller's to check first.
+
+    `propose` is no verb of the operator's: a session drafts an `answer` with it, under the same
+    rules, and it changes no item."""
 
     def __init__(self, store: Store, gateway: bool) -> None:
         """`gateway` says whether the tool gateway's token is configured: `run` needs it."""
@@ -842,38 +887,9 @@ class Verbs:
         note: str | None = None,
         fact: str | None = None,
     ) -> dict[str, Any]:
-        for name, given in (("note", note), ("fact", fact)):
-            if given is not None and option is None:
-                raise ToolError(
-                    f"a {name} goes with an option: give the option too, or a text alone"
-                )
-        if (option is None) == (text is None):
-            raise ToolError("give an option or a text, and not both")
+        _one_answer(option, text, note=note, fact=fact)
         item = await self._own(identity, item_id, "answer")
-        shown = _rendered(item)
-        if shown is None or not isinstance(shown[0], Decision):
-            raise ToolError(f"item {item_id} is a {item.kind}, not a decision")
-        decision = shown[0]
-        if option is not None:
-            if not 1 <= option <= len(decision.options):
-                raise ToolError(f"item {item_id} has {len(decision.options)} options")
-            label = decision.fact_label(option)
-            if label is not None and fact is None:
-                raise FactMissing(option, label)
-            if label is None and fact is not None:
-                raise ToolError(f"option {option} asks for no fact: leave it out, or give a note")
-            # The fact and the note have keys of their own: the number and the option's text
-            # stay as they are for what reads them (the board's triggers, a close as not
-            # planned).
-            added = {
-                name: given for name, given in (("fact", fact), ("note", note)) if given is not None
-            }
-            chosen = decision.options[option - 1]
-            result: dict[str, Any] = {"option": option, "answer": chosen} | added
-            said = chosen + "".join(f" ({name}: {given})" for name, given in added.items())
-        else:
-            result = {"answer": text}
-            said = text
+        result, said = _answer_to(item, option, text, note, fact)
         closed = await self._store.close_item(identity.caller, item_id, Resolution.ANSWERED, result)
         record("answer", closed, identity)
         # A decision written after two failed runs closes its item with it, unless
@@ -885,6 +901,70 @@ class Verbs:
             "status": "answered",
             "confirmation": f"{_confirmation(closed)}: {said}",
             "also_closed": [{"id": item.id, "confirmation": _confirmation(item)} for item in also],
+        }
+
+    async def propose(
+        self,
+        identity: Identity,
+        item_id: str,
+        option: int | None = None,
+        text: str | None = None,
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        """Post a draft of an answer in the decision's thread in the Operations room, for the
+        operator to say yes to. Whatever `answer` would refuse then is refused here, and so is
+        what the room itself takes from nobody."""
+        # As the room reads a message: what is around the words is no part of them.
+        text = None if text is None else text.strip()
+        note = None if note is None else note.strip()
+        _one_answer(option, text, note=note)
+        for name, given in (("text", text), ("note", note)):
+            if given is None:
+                continue
+            if not given:
+                raise ToolError(f"the {name} is empty")
+            if "\0" in given:
+                raise ToolError(f"the {name} holds a NUL character")
+            if len(given) > MAX_TEXT:
+                raise ToolError(
+                    f"the {name} has {len(given)} characters, and a proposal is posted whole: "
+                    f"at most {MAX_TEXT} fit"
+                )
+        if text is not None and starts_as_an_option(text):
+            raise ToolError(
+                "a text that starts with a number may be meant as an option: give option, with a "
+                "note, or start the text with a word"
+            )
+        item = await self._store.get_item(identity.caller, item_id)
+        if not item.is_open:
+            raise ToolError(f"item {item_id} is closed")
+        try:
+            _answer_to(item, option, text, note, None)
+        except FactMissing as exc:
+            raise ToolError(
+                f"option {exc.option} asks for a fact ({exc.label}), which can't be given in the "
+                "Operations room: the operator answers it with the board's answer tool"
+            ) from exc
+        if not held_by_a_person(item):
+            raise ToolError(
+                f"the operator can't answer item {item_id}: it is held by "
+                f"{item.claimed_by or 'nobody'}"
+            )
+        if item.waiting_on:
+            raise ToolError(
+                f"item {item_id} can't be answered yet: it waits on {', '.join(item.waiting_on)}"
+            )
+        posted = await self._store.propose_answer(identity.caller, item_id, option, text, note)
+        record("propose", item, identity)
+        return {
+            "status": "proposed, and not recorded",
+            "item": item_id,
+            "posted": posted,
+            "note": (
+                "The board posts this text in the decision's thread in the Operations room. The "
+                "decision stays open until the operator replies yes to that post, or answers it "
+                "otherwise. A newer proposal for it replaces this one."
+            ),
         }
 
     async def reply(self, identity: Identity, item_id: str, text: str) -> dict[str, Any]:
@@ -1347,6 +1427,55 @@ def build_server(
             return {"status": "head moved", "confirmation": _confirmation(item)}
 
         return await call("update_pr_head", SESSION, run)
+
+    async def propose_answer(
+        item_id: ItemId,
+        option: Annotated[
+            int | None, Field(description="the number of the proposed option, from 1", ge=1)
+        ] = None,
+        text: Annotated[
+            str | None,
+            Field(
+                description=(
+                    f"an answer in words, when no option fits: at most {MAX_TEXT} characters, and "
+                    "it does not start with a number"
+                )
+            ),
+        ] = None,
+        note: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "what the operator would add to the option, e.g. a condition: at most "
+                    f"{MAX_TEXT} characters"
+                )
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Draft the operator's answer to one open decision: one of its options by number, with a
+        note or none, or a text when no option fits. This answers nothing, and the item stays as
+        it is. The board posts the draft in full, marked as a proposal, in the decision's thread in
+        the Operations room, and records exactly what it posted once the operator replies `yes`
+        to that post. Nothing else counts as a yes, and you can't give it. Propose what the
+        operator said they want, after you discussed the decision with them.
+
+        A newer proposal for the same decision replaces the older one, whose yes is then refused.
+
+        Refused, and nothing is posted: a decision that is closed, that waits on another item or
+        that has no post in the room; an option that asks for a fact (`fact_labels`), which the
+        operator answers with the board's own tool; a text that starts with a number; a text or a
+        note too long for one post, since a draft is never cut; and any proposal while the board has
+        no Operations room.
+
+        """
+
+        return await call(
+            "propose_answer",
+            SESSION,
+            lambda identity: verbs.propose(identity, item_id, option, text, note),
+        )
+
+    propose_answer.__doc__ = f"{propose_answer.__doc__}{CONTENT_RULE}"
 
     # ---- the nightly ----
 
@@ -3178,6 +3307,7 @@ def build_server(
         (wake, write),
         (create_item, write),
         (update_pr_head, write),
+        (propose_answer, write),
         (create_keyed_item, write),
         (close_own_item, final),
     ):
