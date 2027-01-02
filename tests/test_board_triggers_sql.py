@@ -1009,6 +1009,21 @@ def test_every_verb_of_the_operator_s_is_an_act_on_the_item_s_issue(
     assert acted(owner) == ["101"]
 
 
+def test_a_mark_as_next_is_no_act_on_the_item_s_issue(
+    app_url: str, owner: psycopg.Connection
+) -> None:
+    """homelab#4980: it only orders the queue, so the fix-forward count goes on."""
+    insert_stage_row(owner, FIRST)
+    marks: tuple[LiteralString, ...] = (
+        "UPDATE items SET next_at = now() WHERE id = %s",
+        "UPDATE items SET next_at = NULL WHERE id = %s",
+    )
+    for mark in marks:
+        with as_tier(app_url, OPERATOR) as conn:
+            assert conn.execute(mark, (FIRST,)).rowcount == 1
+    assert acted(owner) == []
+
+
 def test_an_act_is_kept_once_per_issue_with_its_last_time(
     app_url: str, owner: psycopg.Connection
 ) -> None:

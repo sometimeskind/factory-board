@@ -12,6 +12,7 @@ from typing import Any
 import psycopg
 import pytest
 from helpers import (
+    DISPATCHER,
     NIGHTLY,
     OPERATOR,
     OTHER_SESSION,
@@ -21,6 +22,7 @@ from helpers import (
     SESSION,
     SHA_A,
     SHA_B,
+    insert_stage_row,
     issue,
     keyed,
     manual,
@@ -36,9 +38,11 @@ from factory_board.store import (
     ID_ALPHABET,
     Caller,
     InvalidItem,
+    Item,
     ItemClosed,
     ItemNotFound,
     ItemWaiting,
+    MarkRefused,
     NewItem,
     NotClaimHolder,
     NotPermitted,
@@ -945,6 +949,130 @@ async def test_no_other_tier_defers_or_bumps(store: Store, caller: Caller) -> No
         with pytest.raises(NotPermitted):
             await store.set_not_before(caller, item.id, datetime.now(UTC))
         assert await store.get_item(OPERATOR, item.id) == item
+
+
+# Marking as next is the operator's too (homelab#4980)
+
+
+async def queued(store: Store, new: NewItem) -> Item:
+    return (await store.create_item(RECONCILER, new)).item
+
+
+async def queue(store: Store) -> list[str]:
+    return [entry.item.id for entry in await store.list_claimable(DISPATCHER)]
+
+
+async def test_a_marked_item_comes_before_the_older_ones_of_its_stage_only(store: Store) -> None:
+    older = await queued(store, stage("work", 101))
+    marked = await queued(store, stage("work", 102))
+    plan = await queued(store, stage("plan", 103))
+    urgent = await queued(store, replace(stage("work", 104), urgent=True))
+    assert await queue(store) == [urgent.id, plan.id, older.id, marked.id]
+
+    after = await store.mark_next(OPERATOR, marked.id)
+    assert await queue(store) == [urgent.id, plan.id, marked.id, older.id]
+    # Nothing but the mark changes: not its urgency, not when it is due.
+    assert after.next_at is not None
+    assert after == replace(marked, next_at=after.next_at)
+    assert (after.urgent, after.not_before) == (False, None)
+
+
+async def test_the_item_marked_last_is_first_and_without_marks_age_decides(store: Store) -> None:
+    first = await queued(store, stage("work", 101))
+    second = await queued(store, stage("work", 102))
+    third = await queued(store, stage("work", 103))
+    await store.mark_next(OPERATOR, third.id)
+    await store.mark_next(OPERATOR, second.id)
+    assert await queue(store) == [second.id, third.id, first.id]
+    # Marked again, it is the one marked last.
+    await store.mark_next(OPERATOR, third.id)
+    assert await queue(store) == [third.id, second.id, first.id]
+
+    assert await store.unmark_next(OPERATOR, third.id) == third
+    assert await queue(store) == [second.id, first.id, third.id]
+    await store.unmark_next(OPERATOR, second.id)
+    assert await queue(store) == [first.id, second.id, third.id]
+
+
+async def test_a_mark_leaves_the_due_time_and_does_not_count_once_urgent(store: Store) -> None:
+    past = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    oldest = await queued(store, replace(stage("work", 101), urgent=True))
+    due = await queued(store, replace(stage("work", 102), not_before=past))
+    marked = await store.mark_next(OPERATOR, due.id)
+    assert (marked.urgent, marked.not_before) == (False, past)
+
+    bumped, _ = await store.bump(OPERATOR, due.id)
+    assert bumped == replace(marked, urgent=True)
+    assert await queue(store) == [oldest.id, due.id]
+    # The mark can still be taken away.
+    assert (await store.unmark_next(OPERATOR, due.id)).next_at is None
+
+
+async def test_a_mark_outlives_a_released_claim_and_ends_with_its_item(store: Store) -> None:
+    older = await queued(store, replace(stage("review"), subject=pr(202)))
+    marked = await queued(store, replace(stage("review"), subject=pr(203)))
+    mark = (await store.mark_next(OPERATOR, marked.id)).next_at
+    await store.claim_item(
+        DISPATCHER, marked.id, "20260101-review-01", 30, seat="tokyo", seat_type="normal"
+    )
+    assert await queue(store) == [older.id]
+    released = await store.release_claim(DISPATCHER, marked.id, "usage-limit")
+    assert released.next_at == mark
+    assert await queue(store) == [marked.id, older.id]
+
+    await store.close_item(OPERATOR, marked.id, Resolution.REJECTED, {"reason": "no"})
+    replacing = await queued(store, replace(stage("review"), subject=pr(203)))
+    assert replacing.id != marked.id
+    assert replacing.next_at is None
+    assert await queue(store) == [older.id, replacing.id]
+
+
+async def test_what_a_mark_is_refused_for(store: Store, conn: psycopg.Connection) -> None:
+    plain = await queued(store, stage("work", 101))
+    urgent = await queued(store, replace(stage("work", 102), urgent=True))
+    merging = await queued(store, replace(stage("merge"), subject=pr(202)))
+    step = (await store.create_item(SESSION, manual(103))).item
+    page = "0" * 16
+    alert = {"subject_type": "alert", "subject_repo": None, "subject_ref": page}
+    insert_stage_row(conn, "aaaaaaaa", assignee="incident", key=f"alert:{page}", **alert)
+    incident = await store.get_item(OPERATOR, "aaaaaaaa")
+
+    with pytest.raises(MarkRefused, match="is urgent"):
+        await store.mark_next(OPERATOR, urgent.id)
+    for item in (merging, step, incident):
+        with pytest.raises(MarkRefused, match=f"it is for {item.assignee}"):
+            await store.mark_next(OPERATOR, item.id)
+        # The database holds the same rule.
+        with pytest.raises(errors.CheckViolation, match="items_next_in_a_stage_s_queue"):
+            conn.execute("UPDATE items SET next_at = now() WHERE id = %s", (item.id,))
+    with pytest.raises(MarkRefused, match="is not marked"):
+        await store.unmark_next(OPERATOR, plain.id)
+    for item in (plain, urgent, merging, step, incident):
+        assert await store.get_item(OPERATOR, item.id) == item
+
+    await store.close_item(OPERATOR, plain.id, Resolution.REJECTED, {"reason": "no"})
+    for change in (store.mark_next, store.unmark_next):
+        with pytest.raises(ItemClosed):
+            await change(OPERATOR, plain.id)
+        with pytest.raises(ItemNotFound):
+            await change(OPERATOR, "zzzzzzzz")
+
+
+@pytest.mark.parametrize("caller", [SESSION, RUN, RECONCILER], ids=lambda c: c.identity)
+async def test_no_other_tier_marks_an_item_or_takes_a_mark_away(
+    store: Store, caller: Caller
+) -> None:
+    """Not an item in the queue, and not even the one the caller holds."""
+    free = await queued(store, stage("work", 101))
+    own = await queued(store, stage("work", 102, held_by=caller.identity))
+    for item in (free, own):
+        with pytest.raises(NotPermitted):
+            await store.mark_next(caller, item.id)
+        assert await store.get_item(OPERATOR, item.id) == item
+        marked = await store.mark_next(OPERATOR, item.id)
+        with pytest.raises(NotPermitted):
+            await store.unmark_next(caller, item.id)
+        assert await store.get_item(OPERATOR, item.id) == marked
 
 
 # The head SHA of a PR item

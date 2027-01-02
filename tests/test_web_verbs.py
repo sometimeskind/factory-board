@@ -44,6 +44,7 @@ from test_web import (
     running,
     served,
     set_cookies,
+    shown,
     sign_in,
     signed_in,
     step,
@@ -67,6 +68,7 @@ from factory_board.store import (
 from factory_board.web import (
     DECIDE,
     FACTORY,
+    FLOOR,
     FORM_BYTES,
     FORM_TYPE,
     PAGE,
@@ -336,7 +338,7 @@ async def test_a_stage_s_item_is_changed_from_the_factory_page(
     async with pages(settings, store) as client:
         page = await get(client, FACTORY, PRIVATE, signed_in())
         assert forms_of(group_of(page.text, "Seats")) == ["reply", "reject", "bump"]
-        assert forms_of(entry_of(page.text, queued)) == ["reply", "reject", "bump"]
+        assert forms_of(entry_of(page.text, queued)) == ["reply", "reject", "next", "bump"]
         resting = group_of(page.text, "Not ready for a run")
         assert deferred.id in resting
         assert queued.id not in resting
@@ -361,6 +363,54 @@ async def test_a_stage_s_item_is_changed_from_the_factory_page(
         Resolution.REJECTED,
         {"reason": "Stop this"},
     )
+
+
+async def test_a_queued_item_is_marked_as_next_and_the_mark_taken_away(
+    settings: ServerSettings, store: Store
+) -> None:
+    """homelab#4980: the page lists the queue in the order the dispatcher takes it."""
+    older = await written(store, RECONCILER, stage("work", 101))
+    newer = await written(store, RECONCILER, stage("work", 102))
+    urgent = await written(store, RECONCILER, replace(stage("work", 103), urgent=True))
+
+    async def queue(client: httpx.AsyncClient) -> tuple[str, str]:
+        """The factory page and Floor, once both list the queue as it is taken."""
+        taken = [entry.item.id for entry in await store.list_claimable(OPERATOR)]
+        factory = (await get(client, FACTORY, PRIVATE, signed_in())).text
+        floor = (await get(client, FLOOR, PRIVATE, signed_in())).text
+        assert shown(factory) == taken
+        assert shown(floor) == taken
+        return factory, floor
+
+    async with pages(settings, store) as client:
+        factory, floor = await queue(client)
+        assert shown(factory) == [urgent.id, older.id, newer.id]
+        assert "[next]" not in factory + floor
+        assert forms_of(entry_of(factory, newer)) == ["reply", "reject", "next", "bump"]
+        # It comes first already.
+        assert forms_of(entry_of(factory, urgent)) == ["reply", "reject"]
+
+        response = await tap(client, FACTORY, "next", newer.id)
+        assert response.status_code == 200, response.text
+        assert_secured(response)
+        text = unescape(text_of(response.text))
+        assert "next: marked" in text
+        assert f"issue {REPO}#102" in text
+
+        factory, floor = await queue(client)
+        assert shown(factory) == [urgent.id, newer.id, older.id]
+        for page in (factory, floor):
+            assert "[next]" in entry_of(page, newer)
+            assert "[next]" not in entry_of(page, older)
+        assert forms_of(entry_of(factory, newer)) == ["reply", "reject", "unmark", "bump"]
+        assert (await store.get_item(OPERATOR, newer.id)).urgent is False
+
+        response = await tap(client, FACTORY, "unmark", newer.id)
+        assert response.status_code == 200, response.text
+        factory, floor = await queue(client)
+        assert shown(factory) == [urgent.id, older.id, newer.id]
+        assert "[next]" not in factory + floor
+    assert await store.get_item(OPERATOR, newer.id) == newer
 
 
 # --- What an item offers ----------------------------------------------------------------
@@ -549,6 +599,8 @@ async def test_a_refusal_says_why_and_changes_nothing(
         ("defer", {"item": item.id, "until": "soon"}, "until has to be a date and a time"),
         ("defer", {"item": item.id, "until": "2020-01-01T08:00"}, "not ahead of now"),
         ("wake", {"item": item.id}, "is not deferred"),
+        ("next", {"item": item.id}, "a mark does not move"),
+        ("unmark", {"item": queued.id}, "is not marked as next"),
         ("run", {"item": item.id}, "kubectl"),
         ("revoke", {"grant": "no-such-grant"}, "no grant no-such-grant"),
         ("revoke", {"grant": HOSTILE}, "grant has to be a grant's ID"),
@@ -571,9 +623,14 @@ async def seeded(store: Store) -> dict[str, dict[str, str]]:
     ahead = datetime.now(UTC) + timedelta(days=1)
     deferred = (await written(store, SESSION, step(102, not_before=ahead))).id
     command = (await written(store, SESSION, restart(103))).id
+    queued = (await written(store, RECONCILER, stage("work", 104))).id
+    marked = (await written(store, RECONCILER, stage("work", 105))).id
+    await store.mark_next(OPERATOR, marked)
     await running(store, RUN, "tokyo", 202)
     await granted(store)
     return {
+        "next": {"item": queued},
+        "unmark": {"item": marked},
         "done": {"item": plain},
         "reply": {"item": plain, "text": "it jammed"},
         "defer": {"item": plain, "until": LATER},

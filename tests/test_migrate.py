@@ -266,6 +266,7 @@ def test_0014_applies_on_a_database_at_0013(
         "0062_snapshot_order_list",
         "0063_operations_answers",
         "0064_operations_proposals",
+        "0065_queue_next",
     ]
     with as_tier(app_url, DISPATCHER) as tier:
         tier.execute(

@@ -26,8 +26,10 @@ An item is one row of `items` (`migrations/0001_items.sql`):
   (`kinds.py`).
 - **The claim.** `claimed_by`, the one identity that may close the item, until
   `claim_expires`.
-- **When.** `not_before` keeps the item out of every queue and list until then; `urgent`; a
-  `key` allows at most one open item per key.
+- **When.** `not_before` keeps the item out of every queue and list until then; `urgent`;
+  `next_at`, when the operator marked a stage's item as the next of its queue
+  ([Next in a stage's queue](#next-in-a-stages-queue)); a `key` allows at most one open item per
+  key.
 - **The close.** `result`, `closed_at` and `resolution`: `done`, `answered`, `replied`,
   `rejected` or `superseded`. `superseded` is the system's close: its fact went away, a
   cascade down `after`, a stale claim, an alert that resolved.
@@ -142,7 +144,7 @@ What each tier may do with a row (`migrations/0003_access.sql`):
 
 | Tier | SELECT | INSERT | UPDATE | DELETE |
 |---|---|---|---|---|
-| `board_operator` | Every item, edge and reply | Items and replies, as itself | Any open item: close, defer, bump, wake | No |
+| `board_operator` | Every item, edge and reply | Items and replies, as itself | Any open item: close, defer, bump, wake, mark as next | No |
 | `board_agent` | Every item, edge and reply | Items, as itself and in its own run | An open item it holds itself: close | No |
 | `board_process` | Every item, edge and reply | Items, as itself, never `operator_typed` | An open item it holds itself: close | No |
 
@@ -155,7 +157,7 @@ What each tier may do with a row (`migrations/0003_access.sql`):
 - An item for the operator is always held by a `human:` or `process:` identity (a CHECK), so
   no agent can change it. A session hands a step over by creating an item the operator holds.
 - The grants are by column. Every tier may write `closed_at`, `resolution` and `result`; the
-  operator also `not_before` and `urgent`. Nothing else: not `fields`, not the claim, not what
+  operator also `not_before`, `urgent` and `next_at`. Nothing else: not `fields`, not the claim, not what
   the item is. A later step that writes another column brings its own grant.
 - A closed item is final: a trigger refuses every later change, except by the owner.
 - One exception to the holder rule: `set_pr_head_sha(item, repo, pr, head_sha)` lets an agent
@@ -423,14 +425,16 @@ page that changes something runs a script.
 The pages have every verb of the operator's that changes something (homelab#4907). Each form calls
 the same code as the tool of that name (`server.Verbs`), as the signed-in member,
 `human:<username>`, at the operator's tier, so the rules, the refusals and what is stored are the
-tool's.
+tool's. Two verbs are on the pages alone, with no tool: `next` and `unmark`.
 
 | Verb | On | Offered for |
 |---|---|---|
 | `answer` | Decide | A decision a person holds that waits on nothing ([below](#answering-on-decide)). On You it has a link there |
 | `done` | You | An item a person holds that waits on nothing, but a decision |
 | `reply`, `reject` | You, Factory | Every open item, a stage's included, but an `approver` item, which no tier changes |
-| `bump` | You, Factory | The same, unless it is urgent already and not deferred |
+| `next` | Factory | An item of the stages' queue that is not marked, unless it is urgent, an incident's or an `approver` one ([Next in a stage's queue](#next-in-a-stages-queue)) |
+| `unmark` | Factory | A marked item that no run holds |
+| `bump` | You, Factory | Every open item but an `approver` one, unless it is urgent already and not deferred |
 | `wake` | You, Factory | An item deferred to a time still ahead |
 | `defer` | You | An item a person holds. The time is typed in UTC |
 | `run` | You | A `kubectl` item that the gateway can run and was not asked to yet, on a board with the gateway's token |
@@ -501,13 +505,13 @@ own database and nothing else: not Prometheus, not GitHub.
 |---|---|---|---|
 | You, the line on top | Whether the factory is running or paused, and each run that is going: its stage and its issue or PR (the stage alone for a run on neither). Why it is paused is on the factory's page | `pause_state`, `running_claims` | The time of the request |
 | You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, or where its steps are written with a link to the file, and a decision's options, each with the label of the fact it asks for, the recommended one marked with its reason; the gateway's run of its command, with how it ended and its output; and [the verbs](#the-verbs-on-the-pages) that apply to it | `list_open` | The same |
-| Floor, the stages | Every stage, as a machine: the item each of its runs works on, the run's minutes against the stage's cap (marked once the claim ran out), the title of the item's issue, and its queue, the items a run may be started on now. A stage with no run is idle. The line an issue goes down comes first (assess, plan, work, review, deploy-check), the other stages beside it | `running_claims`, `list_claimable`; the titles from `issue_snapshot` | The time of the request; for the titles, when each repo's snapshot was received |
+| Floor, the stages | Every stage, as a machine: the item each of its runs works on, the run's minutes against the stage's cap (marked once the claim ran out), the title of the item's issue, and its queue, the items a run may be started on now, in the order they are taken, with `[next]` on a marked one. A stage with no run is idle. The line an issue goes down comes first (assess, plan, work, review, deploy-check), the other stages beside it | `running_claims`, `list_claimable`; the titles from `issue_snapshot` | The time of the request; for the titles, when each repo's snapshot was received |
 | Floor, the tray | The operator's items that can be done now, as many as You counts, the urgent ones first and then the oldest. A tap leads to the item on You. Those deferred or waiting on another item are counted under it | `list_open` | The time of the request |
 | Floor, the replay | The runs of the last 6 hours, played on the stages' machines ([below](#floors-replay)) | `claims_since`; the issues, streams and titles from `issues_of_prs` and `issue_snapshot` | The time of the request; for the streams and titles, when each repo's snapshot was received |
 | Floor, the work streams | The streams of the items on the page and of the replay's, each with the letter and the colour its items have ([below](#a-work-streams-mark-on-floor)) | `issue_snapshot`, `issues_of_prs` | When each repo's snapshot was received |
 | Streams | A line for each open issue with an open sub-issue or an Order list, and what holds it up ([below](#what-holds-a-stream-up)); with a list, also how many of its chunks are done and which comes next ([below](#how-far-a-stream-is)). A tap opens it (a `<details>`, no script) to its chunks and its other open sub-issues, each with its title or text, its number and what holds it. The number on top counts the lines that the operator holds. Other, the last line, has the open issues of no parent | `issue_snapshot`; `list_open`, `running_claims` and `list_claimable` for what holds them | When each repo's snapshot was received; for the items, claims and queue, the time of the request |
 | Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, each with the label of the fact it asks for, the recommended one marked with its reason, and the fields to [answer it](#answering-on-decide) | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
-| Factory, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The time of the request |
+| Factory, the stages' queue | The items a run may be started on now, in the order `list_claimable` gives the dispatcher ([Claims](#claims)), with `[next]` on a marked one. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The time of the request |
 | Factory, not ready for a run | The stages' other open items that no run holds: deferred, waiting and `merge` ones. Left out while there is none | `list_open` | The time of the request |
 | Factory, the grants | What the tool gateway granted the runs: the grants that are live, or whose change can still be undone, each with its target, its reason and when it expires. Left out while there is none | `standing_grants` ([What the gateway granted](#what-the-gateway-granted)) | The time of the request |
 | Issues | Every open issue in the reconciler's snapshot, oldest first, with its state and the state's reason, and a parent's open sub-issues under it | `issue_snapshot` ([The issue snapshot](#the-issue-snapshot)) | When each repo's snapshot was received |
@@ -1274,9 +1278,9 @@ check the caller; no tier may write the claim columns or the counters.
   item of a stage that nobody holds, whose `not_before` has come and that waits on no open
   item, without `merge` items. The order is the `claimable` view's rank (1 anything urgent,
   which every `approver` item is, and any `incident` item, then `health`, `digest`, `review`, `deploy-check`, `assess`,
-  `plan`, `work`, `retro`, `postmortem`), then the
-  oldest. `last_claims` are the two claims made last, for the dispatcher's alternation rule.
-  `running` are the claims that have not ended, oldest first, each with its seat and the
+  `plan`, `work`, `retro`, `postmortem`), then the items
+  [the operator marked as next](#next-in-a-stages-queue), then the oldest. `last_claims` are
+  the two claims made last, for the dispatcher's alternation rule. `running` are the claims that have not ended, oldest first, each with its seat and the
   seat's type.
 - `claim` takes the item, a run ID (used once, ever), the stage's time cap in minutes, and
   the seat the run takes with its type.
@@ -1352,6 +1356,28 @@ check the caller; no tier may write the claim columns or the counters.
   first, without what the gateway refused and granted: the reconciler counts from the
   `claimed_at` of the last one, when the assessment began (homelab#4771). The key is absent on
   an item no run claimed, and on an open item or another stage's in these lists.
+
+#### Next in a stage's queue
+
+The operator can say "take this one next" of a stage's item on the factory's page, and take it
+back (`migrations/0065_queue_next.sql`, homelab#4980). It is the operator's decision `hh9c4rbp`: one
+mark, and no moving up and down one by one.
+
+- **The order.** `list_claimable` gives a marked item before every unmarked one of its stage, and of
+  two marked ones the one marked last. What is urgent and any `incident` item still come first, and
+  the order of the stages is unchanged. The dispatcher takes the queue in that order, and its own
+  rules and gates apply as before.
+- **Not a bump.** The mark is `next_at`, the time it was set, and nothing else changes: the item is
+  not urgent, so it gets no urgent seat and no other usage share, and `not_before` and what it waits
+  on stay. It is not [the operator acting on the issue](#leads-on-a-page) either, so the count of the
+  fix-forward limit does not start again.
+- **It belongs to the item**, not to its issue or PR. It stays while the item is open, also when a
+  claim is released or runs out. An item that replaces a closed one starts unmarked.
+- **What can be marked**: an open item of a stage that is not urgent, but not an `incident` or an
+  `approver` item, which come first as they are. A marked item that becomes urgent keeps the mark,
+  which does not count while it is urgent.
+- **Who**: the operator's tier alone, with the pages' verbs `next` and `unmark`. No tool sets or
+  shows it.
 
 ### A run's tools
 
@@ -1912,8 +1938,9 @@ closing reply, defer, bump, wake), a reply on one, and a `pr-approve` item that 
 `ticket` of an operator's item about something else, or a `deploy-check`'s `issues`. A
 change the board's wake of a wait makes, in the operator's close, is not one: that wake sets
 `board.waking` to `waits` for its transaction while it writes, and the trigger skips the
-rows it changes (`migrations/0034_wait_facts_wake.sql`). Every tier reads the table and none
-writes it.
+rows it changes (`migrations/0034_wait_facts_wake.sql`). Nor is a
+[mark as next](#next-in-a-stages-queue), set or taken away, which only orders the queue. Every
+tier reads the table and none writes it.
 
 **The fix-forward limit.** The board refuses a fourth `work` item that a run writes for an
 issue since the operator last acted on it (SQLSTATE `BRD04`; the store raises

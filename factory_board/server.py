@@ -823,6 +823,8 @@ class Verbs:
     (factory_board/answers.py) call: the rules and the refusals are the same on each. A refusal
     is a ToolError or a StoreError. Who may call a verb is the caller's to check first.
 
+    `mark_next` and `unmark_next` are on the pages alone, and no tool calls them (homelab#4980).
+
     `propose` is no verb of the operator's: a session drafts an `answer` with it, under the same
     rules, and it changes no item."""
 
@@ -1017,6 +1019,22 @@ class Verbs:
         record("wake", item, identity)
         return {
             "status": f"woken; it was deferred until {woke_from.astimezone(UTC).isoformat()}",
+            "confirmation": _confirmation(item),
+        }
+
+    async def mark_next(self, identity: Identity, item_id: str) -> dict[str, Any]:
+        item = await self._store.mark_next(identity.caller, item_id)
+        record("next", item, identity)
+        return {
+            "status": f"marked; it comes before the other {item.kind} items that are not urgent",
+            "confirmation": _confirmation(item),
+        }
+
+    async def unmark_next(self, identity: Identity, item_id: str) -> dict[str, Any]:
+        item = await self._store.unmark_next(identity.caller, item_id)
+        record("unmark", item, identity)
+        return {
+            "status": f"no longer marked; the {item.kind} queue has it by its age again",
             "confirmation": _confirmation(item),
         }
 
@@ -2344,7 +2362,8 @@ def build_server(
         back-off; an approver item closes at its first), then `items` lists every stage's
         item a run may be started on, with its rank (1 is anything urgent, which an approver
         item always is, then health, digest, review, deploy-check, assess, plan, work,
-        retro, postmortem) and the oldest first within a rank. `last_claims` are the two
+        retro, postmortem). Within a rank the items the operator marked as next come first,
+        the one marked last before the others, and then the oldest. `last_claims` are the two
         claims made last, newest first, for the rule that alternates assess and work.
         `running` are the claims that have not ended, each with its seat and the seat's
         type: those seats are taken.
