@@ -113,6 +113,7 @@ and an optional `note`, or a `text` alone when no option fits, and closes the de
 | `factory_board/overview.py` | What the pages show, read from the store ([What each page shows](#what-each-page-shows)) |
 | `factory_board/matrix.py` | A Matrix client that acts as the bot `@factory` ([Matrix](#matrix)) |
 | `factory_board/rooms.py` | The sender of the Matrix outbox: incidents, decisions and the factory's stops ([Matrix](#matrix)) |
+| `factory_board/answers.py` | The reader of the Operations room: the operator's answers to decisions ([Matrix](#matrix)) |
 | `migrations/` | Numbered SQL migrations, shipped in the image ([rules](migrations/README.md)) |
 | `dev/roles.sql` | The five roles, for a throwaway database. Not a migration and not in the image |
 | `docs/mockups/` | Mock-ups of the page, with invented data. Not in the image ([The next version of the page](#the-next-version-of-the-page)) |
@@ -1932,7 +1933,7 @@ wake assess.
 | `FACTORY_BOARD_MATRIX_URL` | Synapse's base URL, `http` or `https` ([Matrix](#matrix)) |
 | `FACTORY_BOARD_MATRIX_USER_ID` | The bot's Matrix ID, `@factory:<server>` |
 | `FACTORY_BOARD_MATRIX_TOKEN_FILE` | A file that holds the bot's application-service token, read for each request. While it is missing, empty or unreadable the board runs, logs an error at start-up and keeps the posts for later. The three Matrix settings are all set or none: a partial set, or a malformed URL or user ID, is refused at start-up. Unset, the board has no Matrix client |
-| `FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS`, `FACTORY_BOARD_MATRIX_OPERATIONS_MAKER` | The Operations room, which every incident, every decision and every stop of the factory is then posted to: its alias (`#<name>:<server>`) and the Matrix ID of the bot that must have made it ([Matrix](#matrix)). Both are set or neither, and only with the three above; anything else, or a malformed one, is refused at start-up. Unset, each alert group has a room of its own |
+| `FACTORY_BOARD_MATRIX_OPERATIONS_ALIAS`, `FACTORY_BOARD_MATRIX_OPERATIONS_MAKER` | The Operations room, which every incident, every decision and every stop of the factory is then posted to, and where the operator answers a decision: its alias (`#<name>:<server>`) and the Matrix ID of the bot that must have made it ([Matrix](#matrix)). Both are set or neither, and only with the three above; anything else, or a malformed one, is refused at start-up. Unset, each alert group has a room of its own |
 
 `python -m factory_board migrate` applies the pending migrations and exits. A command asks
 only for the URL it needs, and fails by name when that one is missing.
@@ -1958,14 +1959,18 @@ and no device.
 - `joined_rooms()`, `key_of(room)` and `ensure_invited(room)`: which rooms the bot is in, the
   key a room it made carries, and an invite for the operator where they have none.
 - `whoami()`: the user ID Synapse takes the calls for.
+- `end_of(room)` and `read_on(room, position, sender)`: the place after a room's newest event, and
+  the first text message one account wrote after a place, with the place after that. Synapse is
+  asked for that account's messages only.
+- `told_in(room, event)`: the `id.prins.event` of a message the bot itself sent.
 
 The operator it invites is `@<FACTORY_BOARD_OPERATOR>:<the bot's server>`: Synapse takes a
 user's localpart from the Pocket ID username, so there is no setting for it. The calls sit
 behind the `Matrix` protocol, so a caller's tests can hand it a double. The caller owns the
-httpx client the calls go through. No call reads a message. A failure is a `MatrixError` with a
-short `code` (Synapse's error code, `http-<status>`, `timeout`,
-`unreachable`, `bad-answer`, or `no-token` while the token file holds none: no request is made
-then).
+httpx client the calls go through. Messages are read in the Operations room only, for
+the operator's answers (below). A failure is a `MatrixError` with a short `code` (Synapse's error
+code, `http-<status>`, `timeout`, `unreachable`, `bad-answer`, or `no-token` while the token file
+holds none: no request is made then).
 
 **The incident rooms' outbox** (homelab#4063; `migrations/0036_matrix_outbox.sql`,
 `factory_board/rooms.py`). What the board has to say in Matrix is a row in `matrix_outbox`,
@@ -2029,6 +2034,7 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
   | `incident-update` | A repeat, a folded firing, the resolve, a claim that was released or ran out, the report | The page's thread | `m.notice` |
   | `decision` | A decision the operator can act on, or the count of those open at the start | The main timeline | `m.text` |
   | `decision-closed` | The close of a decision that was posted | The decision's thread | `m.notice` |
+  | `answer-result` | What became of an answer the operator gave in the room | The decision's thread | `m.notice` |
   | `pause` | A pause, with its reason | The main timeline | `m.text` |
   | `resume` | The lift of a pause | The main timeline | `m.text` |
   | `gate` | A usage gate, or a start limit that has held for 15 minutes | The main timeline | `m.text` |
@@ -2037,10 +2043,10 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
 - **Each message says what it tells**, for the daemon that reads the room: its content has
   `id.prins.event`, `{"kind": …, "item": …, "cause": …}`, with the kind above and the ID of the
   decision or of the page's item (the incident's, for a firing folded into it, its report, its
-  postmortem and its pause). The count of decisions and the other posts about a stop have no
-  `item`. Only a `pause` has a `cause`: `tripwire` (the reconciler's), `incident` or `operator`.
-  This is the contract of homelab#4820 (decision `8ztaucx9`). A post queued before 0058 is an
-  `incident-update` with no `item`. A message to a group's own room has no such field.
+  postmortem and its pause). The count of decisions, the other posts about a stop and a refused
+  answer to an ID that is no item's have no `item`. Only a `pause` has a `cause`: `tripwire` (the
+  reconciler's), `incident` or `operator`. This is the contract of homelab#4820 (decision
+  `8ztaucx9`). A post queued before 0058 is an `incident-update` with no `item`. A message to a group's own room has no such field.
 - **The page's thread** hangs on the message the page became, which the outbox keeps once it is
   sent. A group that pages again after its item closed has a new page, and so a new thread. A folded
   firing goes in its incident's thread, and a resolve in the thread of the page the group's last
@@ -2055,8 +2061,7 @@ time, a page's posts in order, the same transaction ID on a retry, given up afte
 **Decisions in the Operations room** (homelab#4901, chunk 3 of homelab#4820;
 `migrations/0060_operations_decisions.sql`). While the Operations room's settings are there, each
 pass of the sender, every five seconds, first queues what the room is owed about the decisions.
-Without them no decision is posted. The room takes no answer yet: a decision is answered with the
-`answer` tool.
+Without them no decision is posted.
 
 - **A decision is posted once it can be acted on**: it is open, a person holds it, it is not
   deferred to a time ahead, and nothing it waits on is open. The post has its ID, the issue, PR or
@@ -2073,6 +2078,42 @@ Without them no decision is posted. The room takes no answer yet: a decision is 
 - **They share one place in the outbox**, the key `room:operations`, so they go out in order and a
   page never waits for one. When they can't be queued the log has an error, and the pass goes on
   with the posts there are.
+
+**Answers from the Operations room** (homelab#4901; `factory_board/answers.py`,
+`migrations/0062_operations_answers.sql`). The operator answers a decision in the room, and the board
+records it with the `answer` verb, as the operator: the same rules and refusals as the tool, and no
+model in between. A task of its own reads the room every five seconds, and is started only with the
+room's settings. Without them no message is read.
+
+| Written | Where | Records |
+|---|---|---|
+| `1` | A reply to the decision's post, or in its thread | Option 1 |
+| `1, but …`, `1 but …` | The same | Option 1, with the rest as its note, from `but` on |
+| `1: …` | The same | Option 1, with what follows the colon as its note. A space follows the colon, so `10:30` is no answer |
+| `answer <id> …` | Anywhere in the room | Any of the forms above, for the decision with that ID |
+| `answer <id> <text>` | Anywhere in the room | The text alone, as the operator's own answer |
+
+- **Only the operator's account counts**, `@<FACTORY_BOARD_OPERATOR>:<the bot's server>`, and only in
+  this room, once it is right as for a post. Whoever can sign in to Matrix as the operator can
+  answer a decision.
+- **Any other text is conversation**: nothing is recorded, and the board says nothing. So is an
+  edit of a message, a notice, a file, and a number that is about no decision's post. No other verb
+  is taken.
+- **The board says what came of each answer**, as an `answer-result` in the decision's thread: the
+  option with its note, or the text, as it is recorded; or why nothing was, and the decision is then
+  still as it was. A decision with no post in the room is told of in the main timeline. The
+  `decision-closed` notice follows, as after an answer given elsewhere.
+- **Two refusals are the room's own.** An option that [asks for a fact](#items) can't be picked here,
+  since the room has no form for the fact. And `answer <id> …` with a text that starts with a number
+  but is no form of an option is refused, since a slip in the form would close the decision with
+  the wrong answer.
+- **A message is done with once.** `matrix_read` keeps how far the room is read, as Synapse's token
+  and with no message, and moves past a message in the transaction that queues its `answer-result`.
+  When the board stops between recording an answer and that, it comes to the message again, finds
+  the decision answered so by the operator, and confirms it. What was written before the board first
+  read the room is not read.
+- **While Synapse is out or the room is not right** nothing is read, the log has one line with the
+  reason (`verb=read-failed`), and the board tries again every 30 seconds. The answers are read then.
 
 **The factory's stops in the Operations room** (homelab#4902, chunk 4 of homelab#4820;
 `migrations/0061_operations_stops.sql`). Triggers queue them, each in the transaction of what it

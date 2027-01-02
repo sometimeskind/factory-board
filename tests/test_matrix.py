@@ -17,7 +17,15 @@ import pytest
 from test_config import SERVER_ENV
 
 from factory_board.config import MatrixSettings, ServerSettings
-from factory_board.matrix import KEY_FIELD, Matrix, MatrixClient, MatrixError, client_for
+from factory_board.matrix import (
+    KEY_FIELD,
+    Matrix,
+    MatrixClient,
+    MatrixError,
+    Message,
+    Read,
+    client_for,
+)
 
 TOKEN = "as-token-for-tests"
 BOT = "@factory:example.test"
@@ -299,6 +307,110 @@ async def test_the_maker_of_a_room_is_its_create_event_s_sender(
     assert request.method == "GET"
     assert raw_path(request) == f"{API}/rooms/{ROOM_SEGMENT}/state/m.room.create/"
     assert request.url.params["format"] == "event"
+
+
+async def test_the_end_of_a_room(matrix: MatrixClient, synapse: Synapse) -> None:
+    synapse.body = {"chunk": [{"event_id": "$last"}], "start": "t9", "end": "t8"}
+    assert await matrix.end_of(ROOM) == "t9"
+    request = synapse.only()
+    assert_as_bot(request)
+    assert (request.method, raw_path(request)) == ("GET", f"{API}/rooms/{ROOM_SEGMENT}/messages")
+    assert request.url.params["dir"] == "b"
+    assert "from" not in request.url.params
+
+
+def wrote(text: str = "1", /, **content: Any) -> dict[str, Any]:
+    """A text message of the operator's, as Synapse hands it out."""
+    return {
+        "type": "m.room.message",
+        "event_id": "$written",
+        "sender": INVITEE,
+        "content": {"msgtype": "m.text", "body": text} | content,
+    }
+
+
+REPLY = {"m.in_reply_to": {"event_id": "$decision"}}
+THREAD = {
+    "rel_type": "m.thread",
+    "event_id": "$decision",
+    "is_falling_back": True,
+    "m.in_reply_to": {"event_id": "$another"},
+}
+QUOTED = f"> <{BOT}> Decision\n> 1. cool it\n\n2"
+
+
+@pytest.mark.parametrize(
+    ("event", "message"),
+    [
+        (wrote(), Message("$written", INVITEE, "1")),
+        (wrote(**{"m.relates_to": REPLY}), Message("$written", INVITEE, "1", "$decision")),
+        # The thread's root, and not the message a client without threads shows it under.
+        (wrote(**{"m.relates_to": THREAD}), Message("$written", INVITEE, "1", "$decision")),
+        # The quoted message some clients put before a reply is no part of its text.
+        (wrote(QUOTED, **{"m.relates_to": REPLY}), Message("$written", INVITEE, "2", "$decision")),
+        (wrote(QUOTED), Message("$written", INVITEE, QUOTED)),
+        # An edit, a notice, a file, and things no client should write.
+        (wrote(**{"m.relates_to": {"rel_type": "m.replace", "event_id": "$decision"}}), None),
+        (wrote(msgtype="m.notice"), None),
+        (wrote(msgtype="m.file"), None),
+        (wrote(body=7), None),
+        (wrote(**{"m.relates_to": "$decision"}), Message("$written", INVITEE, "1")),
+        (wrote() | {"content": {}}, None),
+        (wrote() | {"type": "m.reaction"}, None),
+    ],
+)
+async def test_the_next_message_of_a_sender(
+    matrix: MatrixClient, synapse: Synapse, event: dict[str, Any], message: Message | None
+) -> None:
+    synapse.body = {"chunk": [event], "start": "t1", "end": "t2"}
+    assert await matrix.read_on(ROOM, "t1", INVITEE) == Read("t2", message)
+    request = synapse.only()
+    assert_as_bot(request)
+    assert (request.method, raw_path(request)) == ("GET", f"{API}/rooms/{ROOM_SEGMENT}/messages")
+    params = request.url.params
+    assert (params["dir"], params["from"], params["limit"]) == ("f", "t1", "1")
+    # Nobody else's messages are asked for.
+    assert json.loads(params["filter"]) == {"types": ["m.room.message"], "senders": [INVITEE]}
+
+
+async def test_a_room_with_nothing_new_and_a_step_past_nothing(
+    matrix: MatrixClient, synapse: Synapse
+) -> None:
+    for nothing in ({"chunk": [], "start": "t1"}, {"chunk": [], "start": "t1", "end": "t1"}):
+        synapse.body = nothing
+        assert await matrix.read_on(ROOM, "t1", INVITEE) is None
+    synapse.body = {"chunk": [], "start": "t1", "end": "t2"}
+    assert await matrix.read_on(ROOM, "t1", INVITEE) == Read("t2")
+
+
+@pytest.mark.parametrize("answer", [{"start": "t1", "end": "t2"}, {"chunk": [wrote()]}])
+async def test_a_page_that_leads_nowhere_is_an_error(
+    matrix: MatrixClient, synapse: Synapse, answer: dict[str, Any]
+) -> None:
+    synapse.body = answer
+    with pytest.raises(MatrixError) as raised:
+        await matrix.read_on(ROOM, "t1", INVITEE)
+    assert raised.value.code == "bad-answer"
+
+
+async def test_what_the_bot_s_own_message_tells(matrix: MatrixClient, synapse: Synapse) -> None:
+    told = {"kind": "decision", "item": "aaaaaaaa"}
+    synapse.body = {"sender": BOT, "content": {"body": "Decision", "id.prins.event": told}}
+    assert await matrix.told_in(ROOM, "$decision") == told
+    request = synapse.only()
+    assert_as_bot(request)
+    path = f"{API}/rooms/{ROOM_SEGMENT}/event/%24decision"
+    assert (request.method, raw_path(request)) == ("GET", path)
+    # Anybody can write the field: only the bot's own says something.
+    synapse.body = {"sender": INVITEE, "content": {"id.prins.event": told}}
+    assert await matrix.told_in(ROOM, "$decision") is None
+    synapse.body = {"sender": BOT, "content": {"body": "Decision"}}
+    assert await matrix.told_in(ROOM, "$decision") is None
+    synapse.status, synapse.body = 404, {"errcode": "M_NOT_FOUND"}
+    assert await matrix.told_in(ROOM, "$decision") is None
+    synapse.status, synapse.body = 403, {"errcode": "M_FORBIDDEN"}
+    with pytest.raises(MatrixError):
+        await matrix.told_in(ROOM, "$decision")
 
 
 async def test_send_needs_a_transaction_id(matrix: MatrixClient, synapse: Synapse) -> None:
