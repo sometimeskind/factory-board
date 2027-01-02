@@ -27,7 +27,7 @@ import re
 import secrets
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any, LiteralString
@@ -779,11 +779,25 @@ class History:
 
 
 @dataclass(frozen=True)
+class SnapshotOrderLine:
+    """A line of a parent issue's Order list (migrations/0062_snapshot_order_list.sql), a chunk
+    of its plan. `sub_issue` is its sub-issue's number in the parent's repo, or None while none
+    is filed. The column's JSON has these names."""
+
+    number: int
+    text: str
+    sub_issue: int | None
+    struck: bool
+    closed: bool
+
+
+@dataclass(frozen=True)
 class NewSnapshotIssue:
     """An open issue as the reconciler reports it (migrations/0033_issue_snapshot.sql): its
     state is the reconciler's, and `parent` is its parent issue's number in the same repo.
     `outside_sub_issues` is how many of its open sub-issues are in repos the snapshot does not
-    cover (migrations/0057_snapshot_outside_sub_issues.sql)."""
+    cover (migrations/0057_snapshot_outside_sub_issues.sql), and `order_list` its Order list, in
+    the list's order, empty when it has none."""
 
     repo: str
     number: int
@@ -794,6 +808,7 @@ class NewSnapshotIssue:
     labels: tuple[str, ...] = ()
     parent: int | None = None
     outside_sub_issues: int = 0
+    order_list: tuple[SnapshotOrderLine, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2548,8 +2563,8 @@ class Store:
                 await cur.executemany(
                     "INSERT INTO snapshot_issues "
                     "(repo, number, title, created_at, state, reason, labels, parent, "
-                    "outside_sub_issues) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "outside_sub_issues, order_list) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     [
                         (
                             issue.repo,
@@ -2561,6 +2576,7 @@ class Store:
                             list(issue.labels),
                             issue.parent,
                             issue.outside_sub_issues,
+                            Jsonb([asdict(line) for line in issue.order_list]),
                         )
                         for issue in issues
                     ],
@@ -2576,7 +2592,8 @@ class Store:
             repos = tuple(SnapshotRepo(*row) for row in await cur.fetchall())
             cur = await conn.execute(
                 "SELECT repo, number, title, created_at, state, reason, labels, parent, "
-                "outside_sub_issues FROM snapshot_issues ORDER BY created_at, repo, number"
+                "outside_sub_issues, order_list FROM snapshot_issues "
+                "ORDER BY created_at, repo, number"
             )
             rows = await cur.fetchall()
         issues = [
@@ -2590,6 +2607,7 @@ class Store:
                 labels=tuple(row[6]),
                 parent=row[7],
                 outside_sub_issues=row[8],
+                order_list=tuple(SnapshotOrderLine(**line) for line in row[9]),
             )
             for row in rows
         ]

@@ -128,6 +128,7 @@ from factory_board.store import (
     Reply,
     Resolution,
     RunToken,
+    SnapshotOrderLine,
     Store,
     StoreError,
     Subject,
@@ -1704,9 +1705,13 @@ def build_server(
         answers with when it received it. Each issue: its repo and number, its title, when
         it was opened, its state (parked, operator, blocked, review, someone-else, queue, or
         pipeline while a stage's item is open on it), the state's reason as a short phrase,
-        its labels, its parent's number in the same repo when it has one, and
+        its labels, its parent's number in the same repo when it has one,
         outside_sub_issues, how many of its open sub-issues are in repos the snapshot does
-        not cover (a whole number from 0 to 100; 0 when left out). Typed and bounded: an
+        not cover (a whole number from 0 to 100; 0 when left out), and order_list, the lines
+        of its Order list in the list's order (at most 100, no two with one number; empty
+        when left out): each line's number, its text (at most 500 characters on one line),
+        sub_issue, its sub-issue's number in the same repo once one is filed, and whether it
+        is struck and whether it is closed, both always given. Typed and bounded: an
         unknown field, a string outside its pattern or bound (a title of at most 256
         characters on one line, with no control or format character and no space at either
         end), or a value past its bound is refused, and nothing is stored."""
@@ -1729,6 +1734,16 @@ def build_server(
                         labels=issue.labels,
                         parent=issue.parent,
                         outside_sub_issues=issue.outside_sub_issues,
+                        order_list=tuple(
+                            SnapshotOrderLine(
+                                number=line.number,
+                                text=line.text,
+                                sub_issue=line.sub_issue,
+                                struck=line.struck,
+                                closed=line.closed,
+                            )
+                            for line in issue.order_list
+                        ),
                     )
                     for issue in issues
                 ],

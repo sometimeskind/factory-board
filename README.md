@@ -331,9 +331,9 @@ shows](#what-each-page-shows)).
 
 `docs/mockups/phone-screens.html` shows the page as it is to become on a phone (homelab#3090,
 chunks 9 to 16): the screens You, Floor, Streams and Decide. You and Decide (homelab#4811) and
-Streams (homelab#4862) are built, to read only; Floor, answering from the page, and the closed
-and unfiled chunks of a stream with the count done are not. Open the file in a browser. Every
-item in it is invented.
+Streams (homelab#4862, and its chunks with the count done, homelab#4908) are built, to read only;
+Floor and answering from the page are not. Open the file in a browser. Every item in it is
+invented.
 
 - **Take from it** which screens there are, what each shows and in what order, the wording, and
   how answering several decisions goes: choose, review, send, a result for each.
@@ -415,7 +415,7 @@ own database and nothing else: not Prometheus, not GitHub.
 |---|---|---|---|
 | You, the line on top | Whether the factory is running or paused, and each run that is going: its stage and its issue or PR (the stage alone for a run on neither). Why it is paused is on the factory's page | `pause_state`, `running_claims` | The time of the request |
 | You, the items | The operator's open items, one line each, under headings: Urgent, Decisions, Sessions, By hand (`terraform-apply`, `kubectl`, `music-tool`, `manual`), Approvals (`pr-approve`, `pr-merge`), then Waiting on another item and Deferred, whatever their kind. Under each, urgent ones come first, then the oldest. The number on top counts what can be done now. A tap opens an item (a `<details>`, no script): its whole summary, kind, ID and subject, its marks (urgent, deferred until when, waiting on what), its command and where to run it as `get_item` renders them, or where its steps are written with a link to the file, and a decision's options, each with the label of the fact it asks for, the recommended one marked with its reason | `list_open` | The same |
-| Streams | A line for each open issue with an open sub-issue, and what holds it up ([below](#what-holds-a-stream-up)); a tap opens it (a `<details>`, no script) to its open sub-issues, each with its title, number and what holds it. The number on top counts the lines that the operator holds. Other, the last line, has the open issues of no parent | `issue_snapshot`; `list_open`, `running_claims` and `list_claimable` for what holds them | When each repo's snapshot was received; for the items, claims and queue, the time of the request |
+| Streams | A line for each open issue with an open sub-issue or an Order list, and what holds it up ([below](#what-holds-a-stream-up)); with a list, also how many of its chunks are done and which comes next ([below](#how-far-a-stream-is)). A tap opens it (a `<details>`, no script) to its chunks and its other open sub-issues, each with its title or text, its number and what holds it. The number on top counts the lines that the operator holds. Other, the last line, has the open issues of no parent | `issue_snapshot`; `list_open`, `running_claims` and `list_claimable` for what holds them | When each repo's snapshot was received; for the items, claims and queue, the time of the request |
 | Decide | Every open decision, deferred and waiting ones included, under its work stream ([below](#a-decisions-work-stream)), with its options, each with the label of the fact it asks for, the recommended one marked with its reason | `list_open`; the streams from `issue_snapshot` | The time of the request; for the streams, when each repo's snapshot was received |
 | Factory, the stages' queue | The items a run may be started on now, by the `claimable` view's order. Held, deferred, waiting and `merge` items are not in it. A gate or the dispatcher's own rules may still pass one over | `list_claimable` | The time of the request |
 | Issues | Every open issue in the reconciler's snapshot, oldest first, with its state and the state's reason, and a parent's open sub-issues under it | `issue_snapshot` ([The issue snapshot](#the-issue-snapshot)) | When each repo's snapshot was received |
@@ -434,8 +434,8 @@ own database and nothing else: not Prometheus, not GitHub.
 - **Read-only.** The pages have no form and ask for no change. A claim that ran out is
   counted by the dispatcher's `list_claimable`, not by a page.
 - **Escaping.** Jinja2 escapes every value. Text an agent wrote (a summary, a command, a
-  step's heading, an option, a fact's label, a recommendation's reason, an issue's title) is
-  shown as it is written, with no Markdown.
+  step's heading, an option, a fact's label, a recommendation's reason, an issue's title, a
+  chunk's text) is shown as it is written, with no Markdown.
 - **A decision's way to its working room** (homelab#4763). With `FACTORY_BOARD_LOBBY_URL` set, a
   decision that has a ticket shows, on You and on Decide, a "discuss" link to the lobby and the
   line to send there, `new <repo> <issue>`, as text to copy. The line makes the issue's working
@@ -489,10 +489,30 @@ that is not the parent:
   that line says.
 - **`[incomplete]`** marks a parent with open sub-issues in repos the snapshot does not cover
   (`outside_sub_issues`): they are counted when the line is opened, and not listed.
-- **Other** has every open issue that has no open sub-issue and whose parent, if it has one, is
-  not in the snapshot. It is always last, whoever holds its issues.
+- **A parent with an Order list and no open sub-issue** keeps its line, as between two chunks,
+  when one has closed and the next is not filed. With no sub-issue to work it out from, what
+  holds it up is then its own: the items about it, a run on it, or its state in the snapshot.
+- **Other** has every open issue that has neither an open sub-issue nor an Order list, and whose
+  parent, if it has one, is not in the snapshot. It is always last, whoever holds its issues.
 - An item about no open issue of the snapshot is not on Streams. You has every item of the
   operator's.
+
+#### How far a stream is
+
+For a parent whose Order list the snapshot has (`order_list`, homelab#4908), the line also says
+how many of its chunks are done out of how many, and the next one's number and text.
+
+- **A chunk** is a line of the list that is not struck. A struck line is neither counted nor
+  listed, and a list with only struck lines counts as none.
+- **Done** is a chunk that the list says is closed. **Next** is the first in the list's order that
+  is not, whether or not it is filed or held up.
+- **A tap lists the chunks** in the list's order, each with its number, its text and its
+  sub-issue's number: a closed one as done, one with no sub-issue as not filed yet, and an open one
+  with what holds its sub-issue up, as above. An open chunk whose sub-issue the snapshot does not
+  hold is marked so.
+- **An open sub-issue that no listed chunk shows** comes after them, with its title and what
+  holds it up: one on no line of the list, and one whose line is struck or says it is closed.
+- A parent without a list shows its open sub-issues only, with no count.
 
 ## Tools
 
@@ -928,17 +948,23 @@ board stores what the reconciler computes (homelab#4122, `migrations/0033_issue_
   them, `pipeline` while a stage's item is open on it, or `waiting` while its next assess is
   deferred to a date, homelab#3538), the state's `reason` (a short
   phrase, at most 200 characters), its `labels` (at most 20, each once and of at most 50
-  characters), its `parent`'s number in the same repo, when it has one, and
+  characters), its `parent`'s number in the same repo, when it has one,
   `outside_sub_issues`, how many of its open sub-issues are in repos the snapshot does not
   cover (a whole number from 0 to 100, and 0 when left out; homelab#4795,
-  `migrations/0057_snapshot_outside_sub_issues.sql`). Decide reads that count to tell a work
-  stream ([A decision's work stream](#a-decisions-work-stream)), and Streams marks such a parent
-  incomplete ([What holds a stream up](#what-holds-a-stream-up)).
+  `migrations/0057_snapshot_outside_sub_issues.sql`), and `order_list` (below). Decide reads that
+  count to tell a work stream ([A decision's work stream](#a-decisions-work-stream)), and Streams
+  marks such a parent incomplete ([What holds a stream up](#what-holds-a-stream-up)).
+- **`order_list`** is the issue's Order list, the plan of a parent issue, for Streams
+  ([How far a stream is](#how-far-a-stream-is); homelab#4908,
+  `migrations/0062_snapshot_order_list.sql`). It may be left out, and is then empty. It has at most
+  100 lines, in the list's order, no two with one `number`. Each line has its `number`, its `text`
+  (at most 500 characters, one line), `sub_issue`, its sub-issue's number in the same repo (null or
+  left out while none is filed), and `struck` and `closed`, true or false and always given.
 - Every field is typed and bounded: an unknown field, a state outside the list, a string past
   its bound, with a control or format character or with a space at either end, a count
-  outside its range or not a whole number, an issue in a repo not named or listed twice, and
-  an issue that is its own parent are refused, and nothing is stored. The migrations' CHECKs
-  hold the same bounds.
+  outside its range or not a whole number, an issue in a repo not named or listed twice, an
+  Order list past its bounds or with one number twice, and an issue that is its own parent are
+  refused, and nothing is stored. The migrations' CHECKs hold the same bounds.
 - **The page's read** is the store's `issue_snapshot`: the repos with when each was received,
   and their issues oldest first, each with its open sub-issues under it (`sub_issues`, oldest
   first too). An issue whose parent is not in the snapshot, closed or in another repo, stands

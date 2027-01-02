@@ -17,6 +17,7 @@ from fastmcp.exceptions import ToolError
 from helpers import DISPATCHER, NIGHTLY, OPERATOR, RECONCILER, REPO, RUN, SESSION, as_tier
 from prometheus_client import REGISTRY
 from psycopg import errors
+from psycopg.types.json import Jsonb
 
 from factory_board import metrics
 from factory_board.auth import Identity
@@ -27,6 +28,7 @@ from factory_board.store import (
     NotPermitted,
     RunToken,
     SnapshotIssue,
+    SnapshotOrderLine,
     Store,
     Tier,
 )
@@ -67,6 +69,22 @@ def entry(number: int, *, repo: str = REPO, days: int = 0, **change: Any) -> dic
         "labels": ["bug"],
     }
     return plain | change
+
+
+def chunk(number: int, **change: Any) -> dict[str, Any]:
+    """A line of an Order list as the reconciler reports it, and as the column holds it."""
+    plain: dict[str, Any] = {
+        "number": number,
+        "text": f"Cool press {number}",
+        "sub_issue": None,
+        "struck": False,
+        "closed": False,
+    }
+    return plain | change
+
+
+def without(line: dict[str, Any], name: str) -> dict[str, Any]:
+    return {key: value for key, value in line.items() if key != name}
 
 
 def new_issue(number: int, *, repo: str = REPO) -> NewSnapshotIssue:
@@ -333,6 +351,33 @@ async def test_the_count_of_sub_issues_elsewhere_is_stored_and_read_back(
     assert issue.outside_sub_issues == 0
 
 
+async def test_an_order_list_is_stored_and_read_back_in_its_order(
+    board: Board, store: Store
+) -> None:
+    # homelab#4908. A closed chunk, a struck one, one that is not filed (with and without the
+    # field), and a number out of turn; then an issue reported without a list, as before.
+    lines = [
+        chunk(1, sub_issue=11, closed=True),
+        chunk(2, struck=True),
+        chunk(4, text="Oil `press` **4**, after 1", sub_issue=12),
+        without(chunk(3), "sub_issue"),
+    ]
+    await board.report([REPO], [entry(10, order_list=lines), entry(20, days=1)])
+    listed, plain = (await store.issue_snapshot(OPERATOR)).issues
+    assert listed.order_list == (
+        SnapshotOrderLine(1, "Cool press 1", 11, struck=False, closed=True),
+        SnapshotOrderLine(2, "Cool press 2", None, struck=True, closed=False),
+        SnapshotOrderLine(4, "Oil `press` **4**, after 1", 12, struck=False, closed=False),
+        SnapshotOrderLine(3, "Cool press 3", None, struck=False, closed=False),
+    )
+    assert plain.order_list == ()
+
+    # The next report's list takes its place.
+    await board.report([REPO], [entry(10, order_list=[]), entry(20, order_list=[chunk(1)])])
+    first, second = (await store.issue_snapshot(OPERATOR)).issues
+    assert (len(first.order_list), len(second.order_list)) == (0, 1)
+
+
 async def test_a_loop_of_parents_loses_no_issue(store: Store) -> None:
     looped = [
         NewSnapshotIssue(REPO, 21, "Widget press 21", OPENED, "queue", "ready", parent=22),
@@ -352,7 +397,38 @@ def report(repos: list[str], issues: list[dict[str, Any]]) -> dict[str, Any]:
     return {"repos": repos, "issues": issues}
 
 
+# Order lists that the tool and the table both refuse.
+BAD_ORDER_LISTS: dict[str, Any] = {
+    "too many lines": [chunk(number) for number in range(1, 102)],
+    "two lines with one number": [chunk(1), chunk(2), chunk(1, text="Oil the press")],
+    "a line's number below 1": [chunk(0)],
+    "a line's number as a string": [chunk(1, number="1")],
+    "a fraction of a line's number": [chunk(1, number=1.5)],
+    "an over-long line": [chunk(1, text="x" * 501)],
+    "an empty line": [chunk(1, text="")],
+    "a line on two lines": [chunk(1, text="Cool\nthe press")],
+    "a line's text as a number": [chunk(1, text=7)],
+    "a sub-issue below 1": [chunk(1, sub_issue=0)],
+    "a sub-issue as a string": [chunk(1, sub_issue="11")],
+    "struck as a string": [chunk(1, struck="false")],
+    "closed as a number": [chunk(1, closed=0)],
+    "a line that does not say if it is struck": [without(chunk(1), "struck")],
+    "a line that does not say if it is closed": [without(chunk(1), "closed")],
+    "a line with no text": [without(chunk(1), "text")],
+    "an unknown field of a line": [chunk(1, assignee="operator")],
+    "a line that is a text": ["Cool the press"],
+    "an Order list that is an object": {"1": "Cool the press"},
+    "an Order list as null": None,
+}
+
 BAD_REPORTS: dict[str, dict[str, Any]] = {
+    **{
+        name: report([REPO], [entry(101, order_list=lines)])
+        for name, lines in BAD_ORDER_LISTS.items()
+    },
+    "a line with a space at its end": report(
+        [REPO], [entry(101, order_list=[chunk(1, text="Cool the press ")])]
+    ),
     "unknown field": report([REPO], [entry(101, assignee="operator")]),
     "a bad state": report([REPO], [entry(101, state="later")]),
     "a state in capitals": report([REPO], [entry(101, state="Queue")]),
@@ -411,10 +487,12 @@ async def test_a_report_at_the_bounds_is_stored(board: Board, store: Store) -> N
         title="x" * 256,
         reason="y" * 200,
         labels=[f"{i:02d}" + "z" * 48 for i in range(20)],
+        order_list=[chunk(number, text="é" * 500) for number in range(1, 101)],
     )
     await board.report([REPO], [widest])
     (issue,) = (await store.issue_snapshot(OPERATOR)).issues
     assert (len(issue.title), len(issue.reason), len(issue.labels)) == (256, 200, 20)
+    assert [len(line.text) for line in issue.order_list] == [500] * 100
 
 
 @pytest.mark.parametrize(
@@ -458,6 +536,20 @@ def test_the_table_holds_the_same_bounds(
             "%(outside_sub_issues)s)",
             row,
         )
+
+
+@pytest.mark.parametrize("lines", BAD_ORDER_LISTS.values(), ids=list(BAD_ORDER_LISTS))
+def test_the_table_refuses_the_same_order_lists(owner: psycopg.Connection, lines: Any) -> None:
+    owner.execute("INSERT INTO issue_snapshots (repo) VALUES ('example/repo')")
+    insert: LiteralString = (
+        "INSERT INTO snapshot_issues (repo, number, title, created_at, state, reason, order_list) "
+        "VALUES ('example/repo', %s, 'Widget press', now(), 'queue', 'ready', %s)"
+    )
+    with pytest.raises(errors.CheckViolation) as refused:
+        owner.execute(insert, (101, Jsonb(lines)))
+    assert refused.value.diag.constraint_name == "snapshot_issues_order_list_ok"
+    # The same row with a list that fits.
+    owner.execute(insert, (101, Jsonb([chunk(1, sub_issue=11), chunk(2)])))
 
 
 def test_an_issue_needs_its_repo_s_snapshot(owner: psycopg.Connection) -> None:
