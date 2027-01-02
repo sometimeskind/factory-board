@@ -718,6 +718,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("matrix_failed",),
         ("matrix_post",),
         ("matrix_queue_decisions",),
+        ("matrix_read_to",),
         ("matrix_room_gone",),
         ("matrix_room_made",),
         ("matrix_sent",),

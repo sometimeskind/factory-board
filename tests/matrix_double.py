@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from factory_board.matrix import MatrixError
+from factory_board.matrix import MatrixError, Message, Read
 
 DOWN = MatrixError("Synapse could not be reached", "unreachable")
 BOT = "@factory:example.test"
@@ -31,6 +31,8 @@ class Room:
     messages: list[str] = field(default_factory=list[str])
     # The same messages, with how each was sent.
     sent: list[Sent] = field(default_factory=list[Sent])
+    # What others wrote in it.
+    written: list[Message] = field(default_factory=list[Message])
     # Who made it, and whether the bot is in it.
     maker: str = BOT
     joined: bool = True
@@ -76,6 +78,11 @@ class FakeMatrix:
     def only(self) -> Room:
         (room,) = self.incidents()
         return room
+
+    def write(self, room: str, sender: str, text: str, about: str | None = None) -> None:
+        """Somebody writes in a room: in the thread of `about`, or as a reply to it."""
+        written = self.rooms[room].written
+        written.append(Message(f"$written{len(written)}", sender, text, about))
 
     async def whoami(self) -> str:
         self._call("whoami")
@@ -146,3 +153,17 @@ class FakeMatrix:
             self._sent[room, txn_id] = sent
         self._done("send")
         return self._sent[room, txn_id]
+
+    async def end_of(self, room: str) -> str:
+        self._call("end_of")
+        return f"t{len(self._in(room).written)}"
+
+    async def read_on(self, room: str, position: str, sender: str) -> Read | None:
+        """Everybody's messages, as from a server that pays the sender no heed."""
+        self._call("read_on")
+        written, at = self._in(room).written, int(position[1:])
+        return Read(f"t{at + 1}", written[at]) if at < len(written) else None
+
+    async def told_in(self, room: str, event: str) -> dict[str, str] | None:
+        self._call("told_in")
+        return next((one.event for one in self._in(room).sent if one.id == event), None)

@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "parts.html" import written with context %}
+{% block title %}Answers{% endblock %}
+
+{% block header %}
+<h1>{% if stored == 1 %}1 answer sent{% elif stored %}{{ stored }} answers sent{% else %}No answer sent{% endif %}</h1>
+{% endblock %}
+
+{% block main %}
+{% for outcome in outcomes %}
+<article id="item-{{ outcome.typed.item }}">
+<h3>{{ outcome.asked }}</h3>
+{% if outcome.said %}
+<p class="said"><strong>Sent:</strong> {{ outcome.said.confirmation }}</p>
+{% if outcome.said.also_closed %}
+<p>Closed with it:</p>
+<ul>
+{% for closed in outcome.said.also_closed %}
+<li>{{ closed.id }}: {{ closed.confirmation }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% else %}
+<p><strong>{% if outcome.unsure %}Not known{% else %}Not sent{% endif %}:</strong> {{ outcome.why }}.{% if outcome.unsure %} Look at Decide before you send it again.{% endif %}</p>
+{{ written(outcome.typed) }}
+{% endif %}
+</article>
+{% else %}
+<p>The form held no answer.</p>
+{% endfor %}
+<ul class="links">
+<li><a href="{{ links.decide }}">Back to Decide</a></li>
+<li><a href="{{ links.you }}">Back to You</a></li>
+</ul>
+{% endblock %}

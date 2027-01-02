@@ -2653,7 +2653,8 @@ class GrantOutcome(StrEnum):
 # Every open issue in the factory's repos with its state, as the reconciler computes it, for
 # the overview page and a gauge per issue. The SQL's CHECKs (migrations/0033_issue_snapshot.sql,
 # the states in 0040_waiting_issue_state.sql, the sub-issues elsewhere in
-# 0057_snapshot_outside_sub_issues.sql) use the same names and bounds.
+# 0057_snapshot_outside_sub_issues.sql, the Order list in 0062_snapshot_order_list.sql) use the
+# same names and bounds.
 
 
 class IssueState(StrEnum):
@@ -2690,6 +2691,8 @@ MAX_SNAPSHOT_REPOS = 20
 MAX_SNAPSHOT_ISSUES = 2000
 # How many sub-issues an issue may have, as GitHub bounds it.
 MAX_SUB_ISSUES = 100
+# How many lines a parent's Order list may have, the struck ones included.
+MAX_ORDER_LINES = 100
 
 
 def _labels_differ(labels: tuple[str, ...]) -> tuple[str, ...]:
@@ -2698,10 +2701,29 @@ def _labels_differ(labels: tuple[str, ...]) -> tuple[str, ...]:
     return labels
 
 
+class OrderLine(_Model):
+    """One line of a parent issue's Order list, a chunk of its plan (homelab#4908): its number
+    in the list and its text. `sub_issue` is its sub-issue's number, in the parent's repo, once
+    one is filed."""
+
+    number: Number
+    text: Prose
+    sub_issue: Number | None = None
+    struck: StrictBool
+    closed: StrictBool
+
+
+def _order_numbers_differ(lines: tuple[OrderLine, ...]) -> tuple[OrderLine, ...]:
+    if len({line.number for line in lines}) != len(lines):
+        raise ValueError("two lines of the Order list have one number")
+    return lines
+
+
 class ReportedIssue(_Model):
     """One open issue in the snapshot. `parent` is the number of its parent issue, in the
     same repo, when it has one. `outside_sub_issues` is how many of its open sub-issues are
-    in repos the snapshot does not cover (homelab#4795)."""
+    in repos the snapshot does not cover (homelab#4795). `order_list` is its Order list, in the
+    list's order; empty when it has none (homelab#4908)."""
 
     repo: Repo
     number: Number
@@ -2716,6 +2738,11 @@ class ReportedIssue(_Model):
     ] = ()
     parent: Number | None = None
     outside_sub_issues: Annotated[int, Field(strict=True, ge=0, le=MAX_SUB_ISSUES)] = 0
+    order_list: Annotated[
+        tuple[OrderLine, ...],
+        Field(max_length=MAX_ORDER_LINES),
+        AfterValidator(_order_numbers_differ),
+    ] = ()
 
     @model_validator(mode="after")
     def _not_its_own_parent(self) -> Self:

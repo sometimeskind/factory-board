@@ -114,7 +114,7 @@ pre {
 .verbs { display: grid; gap: 12px; margin-top: 14px; }
 .verbs p { margin: 0; }
 label { display: block; font-size: 14px; font-weight: 600; }
-textarea, input:not([type="hidden"]) {
+textarea, input:not([type="hidden"], [type="radio"]) {
   display: block;
   width: 100%;
   min-height: 48px;
@@ -139,23 +139,36 @@ button {
   font-weight: 600;
   cursor: pointer;
 }
+/* The one button that goes on with what was filled in. */
+.go { background: var(--steel); border-color: var(--steel); color: #fff; }
 
-/* Streams: an issue's title, and under it what holds it up. */
+/* Streams: an issue's title, and under it what holds it up and how far its chunks are. */
 .stream summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .top, .why { display: flex; gap: 8px; align-items: baseline; }
 .top > :not(.line), .why .tag { flex: none; }
 .why { font-size: 15px; }
 .tag.you { background: var(--you-bg); border-color: var(--you-bg); color: var(--you); }
+.progress { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+details[open] .progress { white-space: normal; }
 .chunks { list-style: none; padding: 0; }
 .chunks li { padding: 8px 0; }
 .chunks .why { margin-top: 4px; }
 
 /* Decide, and a decision opened on You. */
 article { padding: 14px 0; border-bottom: 1px solid var(--line); }
-.options li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.options li, .option { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .options li:has(.recommended) { border-color: var(--link); }
 .recommended { margin-top: 4px; color: var(--link); font-size: 14px; }
 .asks { margin-top: 4px; color: var(--dim); font-size: 14px; }
+
+/* An answer on Decide's form: the whole line of a choice can be tapped, and the chosen one shows. */
+fieldset { margin: 0; padding: 0; border: 0; }
+fieldset > label { margin-top: 12px; }
+.option { margin-top: 6px; }
+.pick { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; font-size: 16px; font-weight: 400; cursor: pointer; }
+.pick input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--link); }
+.options li:has(:checked), .option:has(:checked) { outline: 2px solid var(--link); }
+.said { white-space: pre-wrap; }
 
 /* Floor: a stage is a machine with its queue on the belt beside it, an item a crate in the
    colour of its work stream. overview.STREAM_COLOURS is the number of colours here. */

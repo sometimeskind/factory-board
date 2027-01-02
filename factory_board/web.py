@@ -13,6 +13,9 @@ The page paths, all under `PREFIX`:
 - `/board/callback`: where Pocket ID sends the browser back. The operator adds
   `<FACTORY_BOARD_BASE_URL>/board/callback` to the client's callback URLs.
 - `/board/verbs/<verb>`: one path for each of `VERBS`, which takes a POST only.
+- `/board/decide/review` and `/board/decide/send`: what Decide's form is posted to, first to list
+  the answers and then to send them. A POST to `/board/decide` shows the form as it was filled in.
+  What the form holds is read by factory_board/decide.py.
 
 On every page path, and before anything else:
 
@@ -21,10 +24,10 @@ On every page path, and before anything else:
   the private route only, and nothing off it is ever sent on to Pocket ID.
 
 What the pages show is read by factory_board/overview.py, as the signed-in operator, and only
-for them. Showing a page changes nothing. What changes something is a verb's path: a signed-in
-member's POST with the CSRF token of their session calls the same verb as the operator's tool
-(`server.Verbs`), as `human:<username>` at the operator's tier. Any other request to it changes
-nothing.
+for them. Showing a page changes nothing. What changes something is a verb's path, and the one
+that sends Decide's answers: a signed-in member's POST with the CSRF token of their session calls
+the same verb as the operator's tool (`server.Verbs`), as `human:<username>` at the operator's
+tier. Any other request to it changes nothing.
 
 Every page response carries `SECURITY_HEADERS`, among them a Content-Security-Policy that
 allows no script, and no style but the board's own stylesheet. The MCP endpoint and its auth
@@ -41,7 +44,7 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.resources import files
@@ -60,6 +63,7 @@ from starlette.responses import HTMLResponse, PlainTextResponse, RedirectRespons
 
 from factory_board.auth import Identity
 from factory_board.config import ServerSettings
+from factory_board.decide import Line, NotSendable, Typed, lines_of, typed_in
 from factory_board.kinds import GrantId
 from factory_board.overview import Overview, relative, stamp
 from factory_board.server import ItemId, PauseReason, Text, Verbs
@@ -88,7 +92,11 @@ PAGES = {
     FACTORY: "factory.html",
 }
 PATHS = (*PAGES, STYLESHEET, LOGIN, CALLBACK)
-# The operator's verbs that the pages have, each on a path of its own.
+# What Decide's form is posted to: the list of the answers, and from there the sending.
+REVIEW = f"{DECIDE}/review"
+SEND = f"{DECIDE}/send"
+# The operator's verbs that the pages have, each on a path of its own. `answer` is not here: it is
+# SEND's, which takes several answers.
 VERBS = (
     "done",
     "reply",
@@ -108,6 +116,9 @@ VERBS_PREFIX = f"{PREFIX}/verbs"
 FORM_TYPE = "application/x-www-form-urlencoded"
 FORM_BYTES = 64 * 1024
 FORM_FIELDS = 10
+# Decide's form has up to 13 fields for each open decision, and a browser sends the blank ones too.
+DECIDE_BYTES = 1024 * 1024
+DECIDE_FIELDS = 2000
 # The field that carries the CSRF token.
 CSRF_FIELD = "csrf"
 
@@ -165,6 +176,8 @@ _LINKS = {
     "factory": FACTORY,
     "stylesheet": STYLESHEET,
     "verbs": VERBS_PREFIX,
+    "review": REVIEW,
+    "send": SEND,
 }
 # What a verb takes, held to the same bounds as its tool's input.
 _ITEM: TypeAdapter[str] = TypeAdapter(ItemId)
@@ -186,10 +199,16 @@ def render_page(
     *,
     csrf: str,
     gateway: bool,
+    typed: Mapping[str, Typed] | None = None,
 ) -> str:
     """The page at `path` for a signed-in member. The template escapes every value. Without
     `lobby_url` no decision has a link to the lobby. `csrf` is the session's token, which each
-    form carries, and without `gateway` no item offers a run."""
+    form carries, and without `gateway` no item offers a run. `typed` is what Decide's form is
+    filled in with, by the decision's ID: nothing, until the operator asks to change it."""
+    filled: Mapping[str, Typed] = typed or {}
+
+    def typed_on(item_id: str) -> Typed:
+        return filled.get(item_id) or Typed(item_id, {})
 
     def when(at: datetime) -> str:
         return stamp(at, overview.read_at)
@@ -205,8 +224,52 @@ def render_page(
         lobby_url=lobby_url,
         csrf=csrf,
         gateway=gateway,
+        typed_on=typed_on,
         when=when,
         ago=ago,
+    )
+
+
+def render_review(
+    username: str, csrf: str, typed: Sequence[Typed], lines: Sequence[Line], decisions: int
+) -> str:
+    """The answers on Decide's form before they are sent, and those that can't be, with why.
+    `decisions` is how many are open."""
+    ready = [line for line in lines if line.answer is not None]
+    return _TEMPLATES.get_template("review.html").render(
+        path=None,
+        links=_LINKS,
+        username=username,
+        csrf=csrf,
+        typed=typed,
+        ready=ready,
+        held=[line for line in lines if line.answer is None],
+        left=decisions - len(ready),
+    )
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What came of one answer."""
+
+    typed: Typed
+    # What the decision asks.
+    asked: str
+    # What the verb answered; None when the answer is not stored, or may not be.
+    said: Mapping[str, Any] | None
+    why: str = ""
+    # True when the database failed while the answer was sent: it may be stored.
+    unsure: bool = False
+
+
+def render_sent(username: str, outcomes: Sequence[Outcome]) -> str:
+    """What came of each answer that was sent."""
+    return _TEMPLATES.get_template("sent.html").render(
+        path=None,
+        links=_LINKS,
+        username=username,
+        outcomes=outcomes,
+        stored=sum(outcome.said is not None for outcome in outcomes),
     )
 
 
@@ -467,22 +530,37 @@ class FormError(Exception):
         self.reason = reason
 
 
-async def _form(request: Request) -> dict[str, str]:
-    """The fields of a verb's form, each there once."""
+@dataclass(frozen=True)
+class Posted:
+    """A form of a signed-in member's own: who sent it, their session's CSRF token, and its
+    fields."""
+
+    username: str
+    csrf: str
+    form: Mapping[str, str]
+
+    @property
+    def identity(self) -> Identity:
+        """The member as the operator's tool takes its caller: the member typed it."""
+        return Identity(Caller(Tier.OPERATOR, f"human:{self.username}"), operator_typed=True)
+
+
+async def _form(request: Request, most_bytes: int, most_fields: int) -> dict[str, str]:
+    """The fields of a page's form, each there once."""
     content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     if content_type != FORM_TYPE:
-        raise FormError(415, f"A verb takes a form sent as {FORM_TYPE}")
+        raise FormError(415, f"This takes a form sent as {FORM_TYPE}")
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
-        if len(body) > FORM_BYTES:
+        if len(body) > most_bytes:
             raise FormError(413, "The form is too long")
     try:
         fields = parse_qsl(
             body.decode("ascii"),
             keep_blank_values=True,
             errors="strict",
-            max_num_fields=FORM_FIELDS,
+            max_num_fields=most_fields,
         )
     except ValueError as exc:
         raise FormError(400, "The form can't be read") from exc
@@ -623,6 +701,35 @@ class Pages:
             return None
         return username, signer.csrf(cookie)
 
+    async def _overview(self, username: str, path: str) -> Overview | Response:
+        """What the pages show this member now, or the answer when it can't be read. Never called
+        for a signed-out browser or off the private route."""
+        caller = Caller(Tier.OPERATOR, f"human:{username}")
+        now = datetime.fromtimestamp(self._clock(), UTC)
+        try:
+            return await self._read(caller, now)
+        except (StoreError, psycopg.Error):
+            log.exception("the page %s could not be read", path)
+            return _plain(503, "The board's data can't be read; try again later")
+
+    async def _show(
+        self, path: str, username: str, csrf: str, typed: Mapping[str, Typed] | None = None
+    ) -> Response:
+        """The page at `path`, with Decide's form filled in with `typed`."""
+        overview = await self._overview(username, path)
+        if isinstance(overview, Response):
+            return overview
+        page = render_page(
+            path,
+            username,
+            overview,
+            self._lobby_url,
+            csrf=csrf,
+            gateway=self._verbs.gateway,
+            typed=typed,
+        )
+        return _secured(HTMLResponse(page))
+
     def page(self, path: str) -> Callable[[Request], Awaitable[Response]]:
         """The handler of the page at `path`."""
 
@@ -634,59 +741,130 @@ class Pages:
             if member is None:
                 return await self._start(signer)
             username, csrf = member
-            # Only now is anything read: never for a signed-out browser or off the private
-            # route.
-            caller = Caller(Tier.OPERATOR, f"human:{username}")
-            now = datetime.fromtimestamp(self._clock(), UTC)
-            try:
-                overview = await self._read(caller, now)
-            except (StoreError, psycopg.Error):
-                log.exception("the page %s could not be read", path)
-                return _plain(503, "The board's data can't be read; try again later")
-            page = render_page(
-                path,
-                username,
-                overview,
-                self._lobby_url,
-                csrf=csrf,
-                gateway=self._verbs.gateway,
-            )
-            return _secured(HTMLResponse(page))
+            return await self._show(path, username, csrf)
 
         return show
 
+    async def _posted(
+        self,
+        request: Request,
+        what: str,
+        most_bytes: int = FORM_BYTES,
+        most_fields: int = FORM_FIELDS,
+    ) -> Posted | Response:
+        """The form, once the request is on the private route, from a signed-in member, and
+        carries their session's CSRF token; or the answer that refuses it."""
+        signer = self._open(request)
+        if signer is None:
+            return _not_found()
+        member = self._member(signer, request)
+        if member is None:
+            # Not sent on to the sign-in: the form would be lost without a word.
+            return _plain(
+                403,
+                f"You are signed out, so nothing was changed. Sign in at {LOGIN}, and then "
+                "send it again from a fresh page.",
+            )
+        username, csrf = member
+        try:
+            form = await _form(request, most_bytes, most_fields)
+        except FormError as exc:
+            return _plain(exc.status, f"{exc.reason}. Nothing was changed.")
+        if not _same(form.get(CSRF_FIELD, ""), csrf):
+            log.warning("a page's %s was refused: no CSRF token of its session", what)
+            return _plain(
+                403,
+                "This form is not one of your session's, so nothing was changed. Load the "
+                "page again, and then send it from there.",
+            )
+        return Posted(username, csrf, form)
+
+    async def _decisions(
+        self, request: Request, what: str
+    ) -> tuple[Posted, tuple[Typed, ...]] | Response:
+        """What Decide's form holds, checked as every form is; or the answer that refuses it."""
+        posted = await self._posted(request, what, DECIDE_BYTES, DECIDE_FIELDS)
+        if isinstance(posted, Response):
+            return posted
+        fields = {name: value for name, value in posted.form.items() if name != CSRF_FIELD}
+        try:
+            return posted, typed_in(fields)
+        except ValueError:
+            return _plain(400, "The form can't be read. Nothing was changed.")
+
+    async def change(self, request: Request) -> Response:
+        """Decide again, with its form as it was filled in. Changes nothing."""
+        taken = await self._decisions(request, "change of answers")
+        if isinstance(taken, Response):
+            return taken
+        posted, typed = taken
+        filled = {one.item: one for one in typed}
+        return await self._show(DECIDE, posted.username, posted.csrf, filled)
+
+    async def review(self, request: Request) -> Response:
+        """The answers on Decide's form, listed before they are sent. Changes nothing."""
+        taken = await self._decisions(request, "review of answers")
+        if isinstance(taken, Response):
+            return taken
+        posted, typed = taken
+        overview = await self._overview(posted.username, REVIEW)
+        if isinstance(overview, Response):
+            return overview
+        lines = lines_of(typed, overview)
+        page = render_review(posted.username, posted.csrf, typed, lines, overview.decisions)
+        return _secured(HTMLResponse(page))
+
+    async def _answer(self, identity: Identity, typed: Typed) -> Outcome:
+        """Send one answer, as the operator's tool does."""
+        asked = f"Decision {typed.item}"
+        try:
+            asked = await self._verbs.summary(identity, typed.item)
+            answer = typed.answer()
+            said = await self._verbs.answer(
+                identity, typed.item, answer.option, answer.text, answer.note, answer.fact
+            )
+        except (NotSendable, ToolError, StoreError) as exc:
+            return Outcome(typed, asked, None, str(exc))
+        except psycopg.Error:
+            log.exception("the page's answer failed")
+            why = "the board's database did not answer, so this may be stored or not"
+            return Outcome(typed, asked, None, why, unsure=True)
+        return Outcome(typed, asked, said)
+
+    async def send(self, request: Request) -> Response:
+        """Send each answer by itself: one that is refused does not hold the others back."""
+        taken = await self._decisions(request, "answers")
+        if isinstance(taken, Response):
+            return taken
+        posted, typed = taken
+        outcomes: list[Outcome] = []
+        failed = False
+        for one in typed:
+            if one.blank:
+                continue
+            if failed:
+                # Each further try would wait for the database again.
+                why = "the board's database did not answer the one before it"
+                outcomes.append(Outcome(one, f"Decision {one.item}", None, why))
+                continue
+            outcome = await self._answer(posted.identity, one)
+            outcomes.append(outcome)
+            failed = outcome.unsure
+        stored = any(outcome.said is not None for outcome in outcomes)
+        status = 503 if failed else 200 if stored else 409
+        page = render_sent(posted.username, outcomes)
+        return _secured(HTMLResponse(page, status_code=status))
+
     def verb(self, verb: str) -> Callable[[Request], Awaitable[Response]]:
-        """The handler of one of `VERBS`. The verb is called once the request is on the private
-        route, from a signed-in member, and a form that carries their session's CSRF token."""
+        """The handler of one of `VERBS`."""
 
         async def act(request: Request) -> Response:
-            signer = self._open(request)
-            if signer is None:
-                return _not_found()
-            member = self._member(signer, request)
-            if member is None:
-                # Not sent on to the sign-in: the form would be lost without a word.
-                return _plain(
-                    403,
-                    f"You are signed out, so nothing was changed. Sign in at {LOGIN}, and then "
-                    "send it again from a fresh page.",
-                )
-            username, csrf = member
+            posted = await self._posted(request, verb)
+            if isinstance(posted, Response):
+                return posted
+            username = posted.username
             try:
-                form = await _form(request)
-            except FormError as exc:
-                return _plain(exc.status, f"{exc.reason}. Nothing was changed.")
-            if not _same(form.get(CSRF_FIELD, ""), csrf):
-                log.warning("a page's %s was refused: no CSRF token of its session", verb)
-                return _plain(
-                    403,
-                    "This form is not one of your session's, so nothing was changed. Load the "
-                    "page again, and then send it from there.",
-                )
-            # As the operator's tool takes its caller: the member typed it.
-            identity = Identity(Caller(Tier.OPERATOR, f"human:{username}"), operator_typed=True)
-            try:
-                outcome = await _call(self._verbs, verb, identity, form)
+                outcome = await _call(self._verbs, verb, posted.identity, posted.form)
             except (ToolError, StoreError) as exc:
                 refusal = render_result(username, verb, None, str(exc))
                 return _secured(HTMLResponse(refusal, status_code=409))
@@ -775,6 +953,9 @@ def add_pages(
         mcp.custom_route(path, methods=["GET"])(pages.page(path))
     for verb in VERBS:
         mcp.custom_route(f"{VERBS_PREFIX}/{verb}", methods=["POST"])(pages.verb(verb))
+    mcp.custom_route(DECIDE, methods=["POST"])(pages.change)
+    mcp.custom_route(REVIEW, methods=["POST"])(pages.review)
+    mcp.custom_route(SEND, methods=["POST"])(pages.send)
     mcp.custom_route(STYLESHEET, methods=["GET"])(pages.stylesheet)
     mcp.custom_route(LOGIN, methods=["GET"])(pages.login)
     mcp.custom_route(CALLBACK, methods=["GET"])(pages.callback)

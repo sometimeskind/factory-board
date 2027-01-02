@@ -64,6 +64,7 @@ from factory_board.store import (
     NewRunRecord,
     NewSnapshotIssue,
     Resolution,
+    SnapshotOrderLine,
     Store,
     Subject,
     Tier,
@@ -79,6 +80,7 @@ from factory_board.web import (
     PAGE,
     PAGES,
     PATHS,
+    REVIEW,
     SESSION_COOKIE,
     SESSION_SECONDS,
     STREAMS,
@@ -863,13 +865,15 @@ async def page_of(settings: ServerSettings, store: Store, path: str = PAGE) -> s
     assert response.status_code == 200, response.text
     assert_secured(response)
     # Each form on it is a POST to a verb's path and carries this session's CSRF token. Two
-    # pages have forms.
+    # pages have such forms, and Decide has one, which goes to its review.
     token = Signer(SESSION_KEY).csrf(cookies[SESSION_COOKIE])
     forms = response.text.split("<form")[1:]
+    action = REVIEW if path == DECIDE else r"/board/verbs/[a-z]+"
     for form in forms:
-        assert re.match(r' method="post" action="/board/verbs/[a-z]+">', form)
+        assert re.match(rf' method="post" action="{action}">', form)
         assert f'<input type="hidden" name="csrf" value="{token}">' in form.split("</form>")[0]
-    assert not forms or path in (PAGE, FACTORY)
+    assert not forms or path in (PAGE, FACTORY, DECIDE)
+    assert path != DECIDE or len(forms) <= 1
     # It holds no script, whatever the store holds.
     assert "<script" not in response.text
     # The policy refuses a style in the page: it has the board's stylesheet, and no other.
@@ -953,6 +957,17 @@ def entry_of(page: str, item: Item) -> str:
 def text_of(html: str) -> str:
     """Its text, without the tags."""
     return re.sub(r"<[^>]+>", "", html)
+
+
+def options_in(entry: str) -> list[str]:
+    """The HTML of each option of a decision, with what stands under it."""
+    listed = entry.split('<ol class="options">', 1)[1].split("</ol>", 1)[0]
+    return [part.split("</li>", 1)[0] for part in listed.split("<li>")[1:]]
+
+
+def options_of(entry: str) -> list[str]:
+    """The text of each option of a decision, with what stands under it."""
+    return [" ".join(text_of(option).split()) for option in options_in(entry)]
 
 
 def headings_of(page: str) -> list[str]:
@@ -1211,7 +1226,7 @@ async def test_decide_lists_every_open_decision_under_its_stream_or_other(
     for item in (alone, child, belt, parent, later, orphan, on_pr, on_finding, unknown):
         entry_text = entry_of(page, item)
         assert "The press runs hot</h3>" in entry_text
-        assert entry_text.index("<li>cool it</li>") < entry_text.index("<li>leave it</li>")
+        assert options_of(entry_text) == ["cool it", "leave it"]
     assert "[urgent]" in entry_of(page, unknown)
     assert "[deferred]" in entry_of(page, later)
     # The streams are as old as the snapshot they come from.
@@ -1235,10 +1250,23 @@ def reported(
     state: str = "queue",
     reason: str = "ready",
     outside: int = 0,
+    order: tuple[SnapshotOrderLine, ...] = (),
 ) -> NewSnapshotIssue:
     """An open issue of the snapshot. They are all as old, so the lowest number comes first."""
     opened = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
-    return NewSnapshotIssue(REPO, number, title, opened, state, reason, (), parent, outside)
+    return NewSnapshotIssue(REPO, number, title, opened, state, reason, (), parent, outside, order)
+
+
+def planned(
+    number: int,
+    text: str,
+    sub_issue: int | None = None,
+    *,
+    struck: bool = False,
+    closed: bool = False,
+) -> SnapshotOrderLine:
+    """A line of a parent's Order list."""
+    return SnapshotOrderLine(number, text, sub_issue, struck, closed)
 
 
 def words_of(html: str) -> str:
@@ -1394,6 +1422,127 @@ async def test_streams_lists_sub_issues_under_their_parent_and_the_rest_under_ot
     assert f"<li>{REPO}: " in page
 
 
+async def test_streams_shows_how_many_chunks_are_done_which_is_next_and_lists_them(
+    settings: ServerSettings, store: Store
+) -> None:
+    # homelab#4908.
+    order = (
+        planned(1, "Cool the press", 11, closed=True),
+        planned(2, "Sell the press", struck=True),
+        planned(3, "Oil the press", 12),
+        planned(4, "Paint the press"),
+    )
+    await store.report_issues(
+        RECONCILER,
+        [REPO],
+        [
+            reported(10, "Widget press", order=order),
+            reported(12, "Find some oil", 10),
+            # On no line of the list.
+            reported(13, "Sweep under the press", 10),
+            # A parent without a list.
+            reported(20, "Widget belt"),
+            reported(21, "Cut the belt", 20),
+        ],
+    )
+    await written(store, SESSION, choice(12, "cool it", "leave it"))
+
+    page = await page_of(settings, store, STREAMS)
+    hot = "Decision The press runs hot"
+    progress = "1 of 3 chunks done. Next is 3: Oil the press"
+    assert lines_of(page) == [
+        (
+            f"Widget press repo#10 {hot} repo#12 just now {progress}",
+            [
+                "1. Cool the press repo#11 Done",
+                f"3. Oil the press repo#12 {hot} just now",
+                "4. Paint the press Not filed yet",
+                "Sweep under the press repo#13 ready",
+            ],
+        ),
+        ("Widget belt repo#20 ready repo#21", ["Cut the belt repo#21 ready"]),
+    ]
+    assert "Sell the press" not in page
+    for number in (11, 12):
+        assert f'<a href="https://github.com/{REPO}/issues/{number}">repo#{number}</a>' in page
+
+
+async def test_a_parent_with_chunks_keeps_its_line_while_it_has_no_open_sub_issue(
+    settings: ServerSettings, store: Store
+) -> None:
+    await store.report_issues(
+        RECONCILER,
+        [REPO],
+        [
+            # The next chunk is the first in the list's order, not the lowest number.
+            reported(
+                10,
+                "Widget press",
+                order=(
+                    planned(1, "Cool the press", 11, closed=True),
+                    planned(3, "Paint the press"),
+                    planned(2, "Oil the press"),
+                ),
+            ),
+            reported(20, "Widget belt", order=(planned(1, "Cut the belt", 21, closed=True),)),
+            # Nothing is left of its plan.
+            reported(30, "Widget motor", order=(planned(1, "Turn the motor", struck=True),)),
+        ],
+    )
+    page = await page_of(settings, store, STREAMS)
+    assert "<h1>0 of 2 streams wait on you</h1>" in page
+    assert lines_of(page) == [
+        (
+            "Widget press repo#10 ready 1 of 3 chunks done. Next is 3: Paint the press",
+            [
+                "1. Cool the press repo#11 Done",
+                "3. Paint the press Not filed yet",
+                "2. Oil the press Not filed yet",
+            ],
+        ),
+        ("Widget belt repo#20 ready 1 of 1 chunk done", ["1. Cut the belt repo#21 Done"]),
+        ("Other 1 open ready repo#30", ["Widget motor repo#30 ready"]),
+    ]
+
+
+async def test_streams_leaves_out_no_open_sub_issue_when_the_list_does_not_fit_the_snapshot(
+    settings: ServerSettings, store: Store
+) -> None:
+    order = (
+        planned(1, "Cool the press", 11, struck=True),
+        planned(2, "Oil the press", 12),
+        planned(3, "Paint the press", 13),
+        planned(4, "Turn the press", 14),
+        planned(5, "Lift the press", 15, closed=True),
+    )
+    await store.report_issues(
+        RECONCILER,
+        [REPO],
+        [
+            reported(10, "Widget press", order=order),
+            # Its line is struck, and it is still open.
+            reported(11, "Cool it", 10),
+            # It is not linked to the parent.
+            reported(12, "Oil it", state="parked", reason="parked by a label"),
+            reported(14, "Turn it", 10, outside=1),
+            # Its line says that it is closed.
+            reported(15, "Lift it", 10),
+        ],
+    )
+    line, issues = lines_of(await page_of(settings, store, STREAMS))[0]
+    progress = "1 of 4 chunks done. Next is 2: Oil the press"
+    assert line == f"Widget press repo#10 ready repo#11 {progress}"
+    outside = "Open sub-issues only in repositories the snapshot does not cover"
+    assert issues == [
+        "2. Oil the press repo#12 parked by a label",
+        "3. Paint the press repo#13 Open, and not in the snapshot",
+        f"4. Turn the press repo#14 [incomplete] {outside}",
+        "5. Lift the press repo#15 Done",
+        "Cool it repo#11 ready",
+        "Lift it repo#15 ready",
+    ]
+
+
 async def test_streams_has_the_operator_s_lines_first_and_the_urgent_ones_before_them(
     settings: ServerSettings, store: Store
 ) -> None:
@@ -1483,15 +1632,15 @@ async def test_a_decision_s_recommended_option_is_marked(
     page = await page_of(settings, store, path)
     entry = entry_of(page, item)
     # The mark and the reason are inside the second option, and on no other.
-    options = entry.split('<ol class="options">', 1)[1]
-    first, second, third = (part.split("</li>", 1)[0] for part in options.split("<li>")[1:])
+    first, second, third = options_of(entry)
     assert (first, third) == ("cool it", "sell it")
-    assert second.startswith("leave it")
-    assert f"<strong>Recommended:</strong> It cools by itself {ESCAPED}" in second
+    assert second == f"leave it Recommended: It cools by itself {ESCAPED}"
+    assert "<strong>Recommended:</strong>" in options_in(entry)[1]
     assert "Recommended" not in entry_of(page, plain)
-    # Nothing is preselected: no option is a control yet.
-    for control in ("<select", "<option", "radio", "checkbox", "checked", "selected"):
+    # Nothing is preselected, the recommended one included.
+    for control in ("<select", "<option", "checkbox", "checked", "selected"):
         assert control not in page
+    assert ("radio" in page) == (path == DECIDE)
 
 
 @pytest.mark.parametrize("path", [PAGE, DECIDE])
@@ -1509,13 +1658,16 @@ async def test_an_option_shows_the_label_of_the_fact_it_asks_for(
     plain = await written(store, SESSION, choice(102, "cool it", "leave it"))
 
     page = await page_of(settings, store, path)
-    options = entry_of(page, item).split('<ol class="options">', 1)[1]
-    first, second, third = (part.split("</li>", 1)[0] for part in options.split("<li>")[1:])
+    entry = entry_of(page, item)
+    first, second, third = options_of(entry)
     assert (first, third) == ("cool it", "sell it")
-    assert second.startswith("leave it")
-    assert f"<strong>Asks for:</strong> press room {ESCAPED}</p>" in second
-    assert "<strong>Recommended:</strong> It cools by itself</p>" in second
+    assert second.startswith("leave it ")
+    assert f"Asks for: press room {ESCAPED}" in second
+    assert "Recommended: It cools by itself" in second
     assert "Asks for" not in entry_of(page, plain)
+    # On Decide that option, and no other, has a field for it.
+    fields = [re.findall(r'<textarea name="([^"]+)"', option) for option in options_in(entry)]
+    assert fields == [[], [f"fact.{item.id}.2"] if path == DECIDE else [], []]
 
 
 # A `matrix.to` link: a fragment with a query in it, and a character HTML escapes.
@@ -1582,7 +1734,7 @@ async def test_without_the_lobby_s_link_a_decision_has_neither_link_nor_line(
     assert settings.lobby_url is None
     item = await written(store, SESSION, choice(101, "cool it", "leave it"))
     page = await page_of(settings, store, path)
-    assert "<li>leave it</li>" in entry_of(page, item)
+    assert options_of(entry_of(page, item)) == ["cool it", "leave it"]
     for text in ("discuss", "lobby", "<pre>", f"new {REPO} 101"):
         assert text not in page
 
@@ -2060,8 +2212,11 @@ async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: S
     elsewhere = {"machine": "other", "place": f"shed {HOSTILE}", "summary": f"Oil {HOSTILE}"}
     steps = await written(store, SESSION, by_the_book(106, f"Oil it {HOSTILE}", **elsewhere))
     now = datetime.now(UTC)
+    order = (planned(1, f"Sell {HOSTILE}"),)
     issues = [
-        NewSnapshotIssue(REPO, 10, f"Press {HOSTILE}", now, "queue", f"for {HOSTILE}"),
+        NewSnapshotIssue(
+            REPO, 10, f"Press {HOSTILE}", now, "queue", f"for {HOSTILE}", order_list=order
+        ),
         # So the issue above is the stream of the decision on this one.
         NewSnapshotIssue(REPO, 103, "Cool it", now, "queue", "ready", (), 10),
         # And this one is a stream's, and the last one no stream's.
@@ -2084,7 +2239,8 @@ async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: S
     assert f"Pick {ESCAPED}" in entry_of(decide, question)
     assert f"<h2>Press {ESCAPED} " in decide
     streams = await page_of(settings, store, STREAMS)
-    for text in ("Press", "Oil", "Pick", "till"):
+    # A chunk's text is on the line as the next one, and in the list.
+    for text in ("Press", "Oil", "Pick", "till", "Next is 1: Sell", "<li>1. Sell"):
         assert f"{text} {ESCAPED}" in streams
     await store.lift_pause(OPERATOR)
     await work_on(store, 104)

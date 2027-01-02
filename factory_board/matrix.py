@@ -6,14 +6,18 @@ The settings are `ServerSettings.matrix` (factory_board/config.py); without them
 has no client, and `client_for` answers None. The token is read from its file for each
 request: while there is none, a call fails as `no-token` and no request is made.
 
-The calls sit behind `Matrix`, a protocol, so a caller's tests can hand it a double. Their one
-caller is the sender of the incident rooms (factory_board/rooms.py). No call reads a message.
+The calls sit behind `Matrix`, a protocol, so a caller's tests can hand it a double. Their callers
+are the sender of the outbox (factory_board/rooms.py) and the reader of the Operations room
+(factory_board/answers.py). `read_on` is the one call that reads messages, and it asks for one
+sender's only.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any, Protocol, cast
 from urllib.parse import quote
 
@@ -35,6 +39,10 @@ KEY_FIELD = "io.github.sometimeskind.factory_board.key"
 EVENT_FIELD = "id.prins.event"
 
 _ERRCODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+
+# What some clients put before the text of a reply: the message it answers, each line quoted and
+# the first with its sender, and an empty line.
+_REPLY_FALLBACK = re.compile(r"> (?:\* )?<@[^\n]*\n(?:>[^\n]*\n)*\n?")
 
 
 class MatrixError(Exception):
@@ -62,6 +70,26 @@ class MatrixError(Exception):
     def outage(self) -> bool:
         """Whether the next call would fail as this one did, whatever it asks for."""
         return self.status is None or self.status in (401, 429) or self.status >= 500
+
+
+@dataclass(frozen=True)
+class Message:
+    """A text message somebody wrote in a room. `about` is the event it was written to: the root
+    of the thread it is in, else the message it replies to, else None."""
+
+    id: str
+    sender: str
+    text: str
+    about: str | None = None
+
+
+@dataclass(frozen=True)
+class Read:
+    """One step on through a room: the position after it, and the message it came past. None for
+    one that is no text, or that changes an earlier message."""
+
+    position: str
+    message: Message | None = None
 
 
 class Matrix(Protocol):
@@ -120,10 +148,49 @@ class Matrix(Protocol):
         the same message. Answers the event's ID."""
         ...
 
+    async def end_of(self, room: str) -> str:
+        """The position after the newest event of a room the bot is in, to read on from."""
+        ...
+
+    async def read_on(self, room: str, position: str, sender: str) -> Read | None:
+        """The first message `sender` wrote in the room after `position`, or None while there is
+        none."""
+        ...
+
+    async def told_in(self, room: str, event: str) -> dict[str, str] | None:
+        """The `EVENT_FIELD` of a message the bot itself sent to the room, or None for any other
+        event and for one that is not there."""
+        ...
+
 
 def _segment(value: str) -> str:
     """One path segment: a room ID holds `!` and `:`, an event type dots."""
     return quote(value, safe="")
+
+
+def _dict(value: object) -> dict[str, object]:
+    """A part of an event as an object; an empty one for anything else a client wrote there."""
+    return cast(dict[str, object], value) if isinstance(value, dict) else {}
+
+
+def _message(event: dict[str, object]) -> Message | None:
+    """An event as the message it is, or None when it is no text, or an edit of one."""
+    content = _dict(event.get("content"))
+    written, sender, text = event.get("event_id"), event.get("sender"), content.get("body")
+    if event.get("type") != "m.room.message" or content.get("msgtype") != "m.text":
+        return None
+    if not (isinstance(written, str) and isinstance(sender, str) and isinstance(text, str)):
+        return None
+    relation = _dict(content.get("m.relates_to"))
+    kind = relation.get("rel_type")
+    replied = _dict(relation.get("m.in_reply_to")).get("event_id")
+    if kind == "m.replace":
+        return None
+    quoted = _REPLY_FALLBACK.match(text) if isinstance(replied, str) else None
+    if quoted is not None:
+        text = text[quoted.end() :]
+    about = relation.get("event_id") if kind == "m.thread" else replied
+    return Message(written, sender, text, about if isinstance(about, str) else None)
 
 
 class MatrixClient:
@@ -299,6 +366,42 @@ class MatrixClient:
             }
         path = f"/rooms/{_segment(room)}/send/m.room.message/{_segment(txn_id)}"
         return self._text("send", await self._call("send", "PUT", path, content), "event_id")
+
+    async def end_of(self, room: str) -> str:
+        # Backwards from no given place is from the end, and `start` names that place.
+        path = f"/rooms/{_segment(room)}/messages"
+        answer = await self._call("end_of", "GET", path, query={"dir": "b", "limit": "1"})
+        return self._text("end_of", answer, "start")
+
+    async def read_on(self, room: str, position: str, sender: str) -> Read | None:
+        # One event a call, so that `end` is the place right after the one message.
+        wanted = json.dumps({"types": ["m.room.message"], "senders": [sender]})
+        query = {"dir": "f", "limit": "1", "from": position, "filter": wanted}
+        answer = await self._call(
+            "read_on", "GET", f"/rooms/{_segment(room)}/messages", query=query
+        )
+        chunk: object = answer.get("chunk")
+        if not isinstance(chunk, list):
+            raise MatrixError("read_on: Synapse's answer has no chunk", "bad-answer", 200)
+        events = cast(list[object], chunk)
+        if not events and answer.get("end") in (None, position):
+            return None
+        after = self._text("read_on", answer, "end")
+        return Read(after, _message(_dict(events[0])) if events else None)
+
+    async def told_in(self, room: str, event: str) -> dict[str, str] | None:
+        path = f"/rooms/{_segment(room)}/event/{_segment(event)}"
+        try:
+            answer = await self._call("told_in", "GET", path)
+        except MatrixError as exc:
+            if exc.status != 404:
+                raise
+            return None
+        told = _dict(answer.get("content")).get(EVENT_FIELD)
+        if answer.get("sender") != self._settings.user_id or not isinstance(told, dict):
+            return None
+        fields = cast(dict[str, object], told).items()
+        return {name: value for name, value in fields if isinstance(value, str)}
 
 
 def client_for(settings: ServerSettings, http: httpx.AsyncClient) -> MatrixClient | None:
