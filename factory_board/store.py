@@ -2048,6 +2048,34 @@ class Store:
             (post.id, post.attempt, error, wait),
         )
 
+    async def read_position(self, caller: Caller, room_id: str) -> str | None:
+        """How far the Operations room `room_id` is read, or None before its first read. The
+        Matrix reader only, as is the next (migrations/0063_operations_answers.sql)."""
+        async with self._as(caller) as conn:
+            cur = await conn.execute(
+                "SELECT position FROM matrix_read WHERE room_id = %s", (room_id,)
+            )
+            row = await cur.fetchone()
+        return None if row is None else row[0]
+
+    async def read_to(
+        self,
+        caller: Caller,
+        room_id: str,
+        was: str | None,
+        now_at: str,
+        item_id: str | None = None,
+        said: str | None = None,
+    ) -> bool:
+        """Move the position in the room from `was` (None for its first read) to `now_at`, and
+        with `said` queue that as what became of an answer to `item_id`: both or neither. False
+        when the position is not `was` any more, and nothing was done."""
+        return await self._mark(
+            caller,
+            "SELECT matrix_read_to(%s, %s, %s, %s, %s)",
+            (room_id, was, now_at, item_id, said),
+        )
+
     async def room_made(self, caller: Caller, key: str, room_id: str) -> None:
         """Record the room Synapse made for a key that has none."""
         async with self._as(caller) as conn:

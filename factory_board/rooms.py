@@ -34,6 +34,8 @@ to that one room instead, and no room is made, invited to or looked for by its k
 - **The factory's stops are posted too** (homelab#4902, migrations/0061_operations_stops.sql): a
   pause and its resume, and a gate, each in the main timeline, and a notice in the gate's thread
   once a run starts.
+- **So is what became of an answer** (homelab#4901, migrations/0063_operations_answers.sql), a
+  notice in its decision's thread. The reader (factory_board/answers.py) queues it.
 
 Nothing here reads a message.
 """
@@ -65,13 +67,26 @@ INVITE_SECONDS = 20.0
 MAX_WAIT_SECONDS = 1800.0
 
 # The kinds of event that go in a thread, as a notice: a page's (migrations/0058), a decision's
-# (migrations/0060) and a gate's (migrations/0061).
-IN_THREAD = frozenset({"incident-update", "decision-closed", "gate-open"})
+# (migrations/0060 and 0063) and a gate's (migrations/0061).
+IN_THREAD = frozenset({"incident-update", "decision-closed", "answer-result", "gate-open"})
 # Why a post waits for the Operations room, as the metric's `reason`: its alias names no room,
 # the board is not in that room, or another account than the configured bot made it.
 NO_ROOM = "operations-room-missing"
 NOT_IN_ROOM = "operations-room-not-joined"
 WRONG_MAKER = "operations-room-wrong-maker"
+
+
+async def operations_room(matrix: Matrix, operations: OperationsRoom) -> str:
+    """The Operations room's ID, looked up for each use: the alias may come to name another room.
+    A room that is not right yet is an outage: every other call would fail as this one."""
+    room = await matrix.room_of(operations.alias)
+    if room is None:
+        raise MatrixError("the Operations room's alias names no room", NO_ROOM)
+    if room not in await matrix.joined_rooms():
+        raise MatrixError("the board is not in the Operations room", NOT_IN_ROOM)
+    if await matrix.maker_of(room) != operations.maker:
+        raise MatrixError("another account made the Operations room", WRONG_MAKER)
+    return room
 
 
 class RoomSender:
@@ -151,7 +166,7 @@ class RoomSender:
 
     async def _deliver_to(self, operations: OperationsRoom, post: RoomPost) -> tuple[str, str]:
         """Sends a post to the Operations room. Answers the message's event and the room's ID."""
-        room = await self._operations_room(operations)
+        room = await operations_room(self._matrix, operations)
         event, head = await self._store.post_place(CALLER, post, room)
         threaded = event["kind"] in IN_THREAD
         sent = await self._matrix.send(
@@ -163,18 +178,6 @@ class RoomSender:
             event=event,
         )
         return sent, room
-
-    async def _operations_room(self, operations: OperationsRoom) -> str:
-        """The room's ID, looked up for each post: the alias may come to name another room. A
-        room that is not right yet is an outage: every other post would fail as this one."""
-        room = await self._matrix.room_of(operations.alias)
-        if room is None:
-            raise MatrixError("the Operations room's alias names no room", NO_ROOM)
-        if room not in await self._matrix.joined_rooms():
-            raise MatrixError("the board is not in the Operations room", NOT_IN_ROOM)
-        if await self._matrix.maker_of(room) != operations.maker:
-            raise MatrixError("another account made the Operations room", WRONG_MAKER)
-        return room
 
     async def _deliver(self, post: RoomPost) -> tuple[str, str]:
         """Sends a post to its group's room. Answers the message's event and the room's ID."""

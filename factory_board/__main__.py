@@ -38,6 +38,7 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
     from prometheus_client import start_http_server
 
     from factory_board import metrics, overview
+    from factory_board.answers import reader_for
     from factory_board.auth import build_auth, identity_resolver, postgres_store
     from factory_board.hook import build_app
     from factory_board.listener import Listener
@@ -82,7 +83,8 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
                 revision=settings.revision,
             )
             # The overview page, beside the MCP: 404 until FACTORY_BOARD_SESSION_KEY is set.
-            add_pages(mcp, settings, partial(overview.read, store), Verbs(store, gateway))
+            verbs = Verbs(store, gateway)
+            add_pages(mcp, settings, partial(overview.read, store), verbs)
             # A plain socket on "::" also accepts IPv4.
             start_http_server(settings.metrics_port, addr="::")
             background = [asyncio.create_task(refresh(store))]
@@ -91,6 +93,10 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
             if matrix is not None and settings.matrix is not None:
                 sender = RoomSender(store, matrix, settings.matrix.operations)
                 background.append(asyncio.create_task(sender.run()))
+                # The operator's answers in the Operations room, apart from what is sent there.
+                answers = reader_for(settings, store, matrix, verbs)
+                if answers is not None:
+                    background.append(asyncio.create_task(answers.run()))
             # Its own listener, so nothing the gateway routes to the MCP's port reaches it.
             hook = uvicorn.Server(
                 uvicorn.Config(

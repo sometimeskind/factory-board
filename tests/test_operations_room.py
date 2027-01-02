@@ -3,7 +3,8 @@
 Incidents (homelab#4822, migrations/0058_operations_room.sql): a page and what ends it in the main
 timeline, everything between in the page's thread, and no room made. Decisions (homelab#4901,
 migrations/0060_operations_decisions.sql): each in the main timeline once it can be acted on, and
-its close in its thread.
+its close in its thread. Answers (migrations/0063_operations_answers.sql): what the operator writes
+there closes a decision, once, and nothing else anybody writes does anything.
 
 Every alert, run, repo, room, decision and text here is invented.
 """
@@ -11,6 +12,7 @@ Every alert, run, repo, room, decision and text here is invented.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -27,15 +29,18 @@ from helpers import (
 )
 from matrix_double import FakeMatrix, Room, Sent
 from prometheus_client import REGISTRY
+from test_config import OPERATIONS_ENV, SERVER_ENV, matrix_env
 from test_hook import INCIDENT_CLOSE, INCIDENT_RUN, KEY, as_run, call_as, claim, notify
 from test_incident_fold import BELT, BELT_GROUP, fold, held_page, page
 from test_incident_postmortem import CLOSE as POSTMORTEM_CLOSE
 from test_incident_postmortem import looks_back
 
 from factory_board import metrics
-from factory_board.config import OperationsRoom
+from factory_board.answers import RoomReader, reader_for
+from factory_board.config import OperationsRoom, ServerSettings
 from factory_board.matrix import MatrixError
-from factory_board.rooms import RoomSender
+from factory_board.rooms import CALLER, ERROR_SECONDS, RoomSender
+from factory_board.server import Verbs
 from factory_board.store import Caller, NewItem, Pool, Resolution, Store, Tier
 
 ALIAS = "#operations:example.test"
@@ -649,3 +654,357 @@ def test_no_tier_reads_or_writes_where_the_decisions_began(
         "SELECT relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner), relacl::text "
         "FROM pg_class WHERE relname = 'matrix_decisions_start'"
     ).fetchall() == [(True, True, "board_owner", None)]
+
+
+# ---- answers ----
+
+# The operator's own account: the localpart is their name on the board.
+ACCOUNT = "@operator:example.test"
+
+
+def new_reader(store: Store, matrix: FakeMatrix) -> RoomReader:
+    """A reader as a process starts it: it knows only what the database holds."""
+    room, verbs = OperationsRoom(ALIAS, PILOT), Verbs(store, gateway=False)
+    return RoomReader(store, matrix, room, verbs, "operator", ACCOUNT)
+
+
+@pytest.fixture
+def reader(store: Store, matrix: FakeMatrix) -> RoomReader:
+    return new_reader(store, matrix)
+
+
+async def posted(
+    store: Store, sender: RoomSender, reader: RoomReader, matrix: FakeMatrix, **fields: Any
+) -> tuple[str, str]:
+    """A decision in the room, which is read from before it: its ID, and its post's event."""
+    await reader.read_due()
+    await sender.send_due()
+    item = await ask(store, **fields)
+    await sender.send_due()
+    return item, sent(matrix)[-1].id
+
+
+async def still_open(store: Store, item: str) -> bool:
+    return (await store.get_item(OPERATOR, item)).is_open
+
+
+OPTION = {"option": 2, "answer": "leave it"}
+
+
+@pytest.mark.parametrize("command", [False, True], ids=["in the thread", "by its ID"])
+@pytest.mark.parametrize(
+    ("text", "result", "said"),
+    [
+        ("2", OPTION, "2. leave it"),
+        (" 2\n", OPTION, "2. leave it"),
+        (
+            "2, but until Friday",
+            OPTION | {"note": "but until Friday"},
+            "2. leave it (note: but until Friday)",
+        ),
+        (
+            "2 But\nuntil Friday",
+            OPTION | {"note": "But\nuntil Friday"},
+            "2. leave it (note: But\nuntil Friday)",
+        ),
+        ("2: until Friday", OPTION | {"note": "until Friday"}, "2. leave it (note: until Friday)"),
+    ],
+)
+async def test_an_option_closes_the_decision_and_the_thread_repeats_it(
+    store: Store,
+    sender: RoomSender,
+    reader: RoomReader,
+    matrix: FakeMatrix,
+    command: bool,
+    text: str,
+    result: dict[str, Any],
+    said: str,
+) -> None:
+    other = await posted(store, sender, reader, matrix, number=102)
+    item, post = await posted(store, sender, reader, matrix)
+    if command:
+        # Anywhere in the room, another decision's thread included.
+        matrix.write(ROOM, ACCOUNT, f"Answer {item} {text}", other[1])
+    else:
+        matrix.write(ROOM, ACCOUNT, text, post)
+    assert await reader.read_due() == 0
+    closed = await store.get_item(OPERATOR, item)
+    assert (closed.resolution, closed.result) == (Resolution.ANSWERED, result)
+    assert closed.closed_by == OPERATOR.identity
+    assert await still_open(store, other[0])
+
+    await sender.send_due()
+    confirmed, close = sent(matrix)[2:]
+    assert confirmed.text == f"Recorded: decision {item} is answered with {said}"
+    assert (confirmed.notice, confirmed.thread) == (True, post)
+    assert confirmed.event == {"kind": "answer-result", "item": item}
+    assert close.event == {"kind": "decision-closed", "item": item}
+
+
+async def test_a_text_alone_is_taken_with_the_decision_s_id(
+    store: Store, sender: RoomSender, reader: RoomReader, matrix: FakeMatrix
+) -> None:
+    item, post = await posted(store, sender, reader, matrix)
+    matrix.write(ROOM, ACCOUNT, f"answer {item} sell the press")
+    await reader.read_due()
+    assert (await store.get_item(OPERATOR, item)).result == {"answer": "sell the press"}
+    await sender.send_due()
+    confirmed = sent(matrix)[1]
+    assert confirmed.text == f"Recorded: decision {item} is answered with sell the press"
+    assert confirmed.thread == post
+
+
+async def test_a_decision_with_no_post_is_answered_by_its_id_and_confirmed_in_the_main_timeline(
+    store: Store, sender: RoomSender, reader: RoomReader, matrix: FakeMatrix
+) -> None:
+    item = await ask(store)
+    await reader.read_due()
+    await sender.send_due()
+    (count,) = sent(matrix)
+    # The count of those already open names no decision, so a number under it picks nothing.
+    matrix.write(ROOM, ACCOUNT, "1", count.id)
+    await reader.read_due()
+    assert await still_open(store, item)
+    matrix.write(ROOM, ACCOUNT, f"answer {item} 1")
+    await reader.read_due()
+    await sender.send_due()
+    confirmed = sent(matrix)[1]
+    assert confirmed.text == f"Recorded: decision {item} is answered with 1. cool it"
+    assert (confirmed.notice, confirmed.thread) == (True, None)
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("3", "has 2 options"),
+        ("0", "has 2 options"),
+        ("1", "option 1 asks for a fact, which can't be given in this room: room ID."),
+        ("2: " + "x" * 4001, "at most 4000 characters"),
+        ("answer {item} 3 days is fine", "starts with a number"),
+        ("answer {item} 2, until Friday", "starts with a number"),
+        ("answer {item} " + "x" * 4001, "at most 4000 characters"),
+    ],
+)
+async def test_a_refused_answer_says_why_and_leaves_the_decision_open(
+    store: Store, sender: RoomSender, reader: RoomReader, matrix: FakeMatrix, text: str, why: str
+) -> None:
+    label = {"option": 1, "label": "room ID"}
+    item, post = await posted(store, sender, reader, matrix, fact_labels=[label])
+    matrix.write(ROOM, ACCOUNT, text.format(item=item), post)
+    await reader.read_due()
+    await reader.read_due()
+    assert await still_open(store, item)
+    await sender.send_due()
+    (refused,) = sent(matrix)[1:]
+    assert refused.text.startswith("Not recorded: ")
+    assert why in refused.text
+    assert (refused.notice, refused.thread) == (True, post)
+    assert refused.event == {"kind": "answer-result", "item": item}
+
+
+async def test_a_closed_or_waiting_decision_and_an_unknown_id_are_refused(
+    store: Store, sender: RoomSender, reader: RoomReader, matrix: FakeMatrix
+) -> None:
+    item, post = await posted(store, sender, reader, matrix)
+    step = (await store.create_item(SESSION, manual(102))).item.id
+    waiting = await ask(store, 103, after=(step,))
+    first = {"option": 1, "answer": "cool it"}
+    await store.close_item(OPERATOR, item, Resolution.ANSWERED, first)
+    matrix.write(ROOM, ACCOUNT, "2", post)
+    matrix.write(ROOM, ACCOUNT, f"answer {waiting} 1")
+    matrix.write(ROOM, ACCOUNT, "answer abcdefgh 1")
+    matrix.write(ROOM, ACCOUNT, f"answer {step} 1")
+    await reader.read_due()
+    assert (await store.get_item(OPERATOR, item)).result == first
+    assert await still_open(store, waiting) and await still_open(store, step)
+    await sender.send_due()
+    refused = [one for one in sent(matrix) if (one.event or {})["kind"] == "answer-result"]
+    assert [one.text.startswith("Not recorded: ") for one in refused] == [True] * 4
+    assert refused[0].text == f"Not recorded: item {item} is closed"
+    assert refused[2].text == "Not recorded: no item abcdefgh"
+    # No such item, so the message names none.
+    assert refused[2].event == {"kind": "answer-result"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2 weeks is fine",
+        "1, until Friday",
+        "1, but",
+        "1:",
+        "10:30 suits me",
+        "1.",
+        "1\0",
+        "yes",
+        "the first one",
+        "answer 1",
+        "answer {item}",
+        "please answer {item} 1",
+        "done {item}",
+        "reject {item} no",
+        "reply {item} no",
+        "defer {item}",
+    ],
+)
+async def test_any_other_text_is_conversation(
+    store: Store, sender: RoomSender, reader: RoomReader, matrix: FakeMatrix, text: str
+) -> None:
+    item, post = await posted(store, sender, reader, matrix)
+    matrix.write(ROOM, ACCOUNT, text.format(item=item), post)
+    await reader.read_due()
+    await sender.send_due()
+    assert await still_open(store, item)
+    assert len(sent(matrix)) == 1
+
+
+async def test_a_number_that_is_about_no_decision_s_post_is_conversation(
+    store: Store, sender: RoomSender, reader: RoomReader, matrix: FakeMatrix
+) -> None:
+    assert await notify(store) == "written"
+    item, _ = await posted(store, sender, reader, matrix)
+    page = sent(matrix)[0]
+    assert (page.event or {})["kind"] == "incident-start"
+    for about in (None, page.id, "$nowhere"):
+        matrix.write(ROOM, ACCOUNT, "1", about)
+    await reader.read_due()
+    await sender.send_due()
+    assert await still_open(store, item)
+    assert len(sent(matrix)) == 2
+
+
+@pytest.mark.parametrize("account", [PILOT, "@operator:elsewhere.test", "@factory:example.test"])
+async def test_the_same_words_from_another_account_change_nothing(
+    store: Store, sender: RoomSender, reader: RoomReader, matrix: FakeMatrix, account: str
+) -> None:
+    item, post = await posted(store, sender, reader, matrix)
+    matrix.write(ROOM, account, "1", post)
+    matrix.write(ROOM, account, f"answer {item} 1")
+    await reader.read_due()
+    await sender.send_due()
+    assert await still_open(store, item)
+    assert len(sent(matrix)) == 1
+    # They hold back nothing the operator says after them.
+    matrix.write(ROOM, ACCOUNT, "1", post)
+    await reader.read_due()
+    assert not await still_open(store, item)
+
+
+async def test_the_same_words_in_another_room_change_nothing(
+    store: Store, sender: RoomSender, reader: RoomReader, matrix: FakeMatrix
+) -> None:
+    item, post = await posted(store, sender, reader, matrix)
+    matrix.rooms["!lobby"] = Room("Lobby", "", maker=PILOT)
+    matrix.write("!lobby", ACCOUNT, "1", post)
+    matrix.write("!lobby", ACCOUNT, f"answer {item} 1")
+    await reader.read_due()
+    await sender.send_due()
+    assert await still_open(store, item)
+    assert len(matrix.rooms[ROOM].sent) == 1
+
+
+async def test_a_message_seen_again_after_a_restart_records_nothing_more(
+    store: Store, sender: RoomSender, reader: RoomReader, matrix: FakeMatrix
+) -> None:
+    item, post = await posted(store, sender, reader, matrix)
+    matrix.write(ROOM, ACCOUNT, "3", post)
+    matrix.write(ROOM, ACCOUNT, "1", post)
+    await reader.read_due()
+    await new_reader(store, matrix).read_due()
+    await sender.send_due()
+    await new_reader(store, matrix).read_due()
+    await sender.send_due()
+    assert [(one.event or {})["kind"] for one in sent(matrix)] == [
+        "decision",
+        "answer-result",
+        "answer-result",
+        "decision-closed",
+    ]
+    # Nor does another process that was on the same message and comes second.
+    assert await store.read_position(CALLER, ROOM) == "t2"
+    assert not await store.read_to(CALLER, ROOM, "t1", "t2", item, "said twice")
+    await sender.send_due()
+    assert len(sent(matrix)) == 4
+
+
+async def test_an_answer_whose_confirmation_was_not_queued_is_confirmed_after_the_restart(
+    store: Store,
+    sender: RoomSender,
+    reader: RoomReader,
+    matrix: FakeMatrix,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    item, post = await posted(store, sender, reader, matrix)
+    matrix.write(ROOM, ACCOUNT, "2: until Friday", post)
+
+    async def stopped(*_: object) -> bool:
+        raise RuntimeError("the process stopped")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "read_to", stopped)
+        with pytest.raises(RuntimeError):
+            await reader.read_due()
+    assert not await still_open(store, item)
+    await new_reader(store, matrix).read_due()
+    await sender.send_due()
+    results = [one.text for one in sent(matrix) if (one.event or {})["kind"] == "answer-result"]
+    said = f"Recorded: decision {item} is answered with 2. leave it (note: until Friday)"
+    assert results == [said]
+
+
+async def test_what_was_written_before_the_first_read_is_not_read(
+    store: Store, reader: RoomReader, matrix: FakeMatrix
+) -> None:
+    item = await ask(store)
+    matrix.write(ROOM, ACCOUNT, f"answer {item} 1")
+    await reader.read_due()
+    await reader.read_due()
+    assert await still_open(store, item)
+
+
+async def test_an_answer_waits_while_synapse_is_out(
+    store: Store,
+    sender: RoomSender,
+    reader: RoomReader,
+    matrix: FakeMatrix,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    item, post = await posted(store, sender, reader, matrix)
+    matrix.write(ROOM, ACCOUNT, "1", post)
+    matrix.refuse["told_in"] = MatrixError("Synapse could not be reached", "unreachable")
+    assert await reader.read_due() == ERROR_SECONDS
+    assert await reader.read_due() == ERROR_SECONDS
+    assert await still_open(store, item)
+    # The log has one line for the two.
+    assert caplog.text.count("verb=read-failed reason=unreachable") == 1
+    del matrix.refuse["told_in"]
+    assert await reader.read_due() == 0
+    assert not await still_open(store, item)
+
+
+async def test_a_room_another_account_made_is_not_read(
+    store: Store, reader: RoomReader, matrix: FakeMatrix
+) -> None:
+    await reader.read_due()
+    item = await ask(store)
+    matrix.write(ROOM, ACCOUNT, f"answer {item} 1")
+    matrix.rooms[ROOM].maker = "@mallory:example.test"
+    matrix.calls.clear()
+    await reader.read_due()
+    assert "read_on" not in matrix.calls
+    assert await still_open(store, item)
+
+
+async def test_without_the_setting_no_message_is_read(
+    store: Store, matrix: FakeMatrix, tmp_path: Path
+) -> None:
+    verbs = Verbs(store, gateway=False)
+    with_matrix = SERVER_ENV | matrix_env(tmp_path / "as_token")
+    for env in (SERVER_ENV, with_matrix):
+        # No reader is started.
+        assert reader_for(ServerSettings.from_env(env), store, matrix, verbs) is None
+    settings = ServerSettings.from_env(with_matrix | OPERATIONS_ENV)
+    assert reader_for(settings, store, matrix, verbs) is not None
+    # And the sender, which is, reads none.
+    await RoomSender(store, matrix).send_due()
+    assert matrix.calls == []
