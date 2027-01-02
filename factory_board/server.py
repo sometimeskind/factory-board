@@ -422,11 +422,15 @@ def _rendered(item: Item) -> tuple[OperatorItem, Rendered] | None:
 
 
 def _confirmation(item: Item) -> str:
-    shown = _rendered(item)
-    if shown is None:
-        subject = "" if item.subject is None else f" for {_kind_subject(item).label}"
-        return f"{item.kind}{subject}"
-    return shown[1].confirmation
+    """What a verb's answer says the item is. It is built after the change is made, so an item
+    whose fields no longer fit its kind is named without its command: an error here would read
+    as a refusal."""
+    subject = "" if item.subject is None else f" for {_kind_subject(item).label}"
+    try:
+        shown = _rendered(item)
+    except ToolError:
+        return f"{item.kind}{subject}: its fields do not fit its kind any more"
+    return f"{item.kind}{subject}" if shown is None else shown[1].confirmation
 
 
 def claim_view(claim: Claim) -> dict[str, Any]:
@@ -739,7 +743,7 @@ def _own(identity: Identity) -> RunToken:
     return identity.run
 
 
-def _held_by_a_person(item: Item) -> bool:
+def held_by_a_person(item: Item) -> bool:
     return item.claimed_by is not None and item.claimed_by.startswith("human:")
 
 
@@ -749,6 +753,218 @@ def _supersede_causes(item: Item, identity: Identity) -> tuple[str, ...]:
     if item.kind != OperatorKind.DECISION.value or item.created_by != identity.caller.identity:
         return ()
     return supersede_causes(item.key)
+
+
+def record(verb: str, item: Item, identity: Identity) -> None:
+    log.info(
+        "[BOARD] item=%s kind=%s verb=%s actor=%s",
+        item.id,
+        item.kind,
+        verb,
+        identity.caller.identity,
+    )
+
+
+class Verbs:
+    """The operator's verbs, one method each, which the operator's tools and the pages
+    (factory_board/web.py) both call: the rules and the refusals are the same on both. A refusal
+    is a ToolError or a StoreError. Who may call a verb is the caller's to check first."""
+
+    def __init__(self, store: Store, gateway: bool) -> None:
+        """`gateway` says whether the tool gateway's token is configured: `run` needs it."""
+        self._store = store
+        self.gateway = gateway
+
+    async def _own(self, identity: Identity, item_id: str, verb: str) -> Item:
+        """An open item on the operator's list that a person holds, for the verbs that need one."""
+        item = await self._store.get_item(identity.caller, item_id)
+        if not item.is_open:
+            raise ToolError(f"item {item_id} is closed")
+        if item.assignee != "operator" or not held_by_a_person(item):
+            raise ToolError(
+                f"{verb} works on an item you hold; {item_id} is held by "
+                f"{item.claimed_by or 'nobody'}. Reply, reject, bump and wake work on any item"
+            )
+        return item
+
+    async def _cascaded(self, identity: Identity, closed: Item, status: str) -> dict[str, Any]:
+        """What a reject or a closing reply answers: the items that closed with it, by name."""
+        also = await self._store.list_cascaded(identity.caller, closed.id)
+        for item in also:
+            record("cascade", item, identity)
+        if also:
+            one = len(also) == 1
+            status += (
+                f"; {len(also)} {'item' if one else 'items'} that waited on it "
+                f"{'is' if one else 'are'} closed too"
+            )
+        return {
+            "status": status,
+            "confirmation": _confirmation(closed),
+            "also_closed": [{"id": item.id, "confirmation": _confirmation(item)} for item in also],
+            "note": WAKES,
+        }
+
+    async def done(self, identity: Identity, item_id: str) -> dict[str, Any]:
+        item = await self._own(identity, item_id, "done")
+        if item.kind == "decision":
+            raise ToolError("a decision is closed with answer, not done")
+        closed = await self._store.close_item(identity.caller, item_id, Resolution.DONE)
+        record("done", closed, identity)
+        return {"status": "done", "confirmation": _confirmation(closed)}
+
+    async def answer(
+        self,
+        identity: Identity,
+        item_id: str,
+        option: int | None = None,
+        text: str | None = None,
+        note: str | None = None,
+        fact: str | None = None,
+    ) -> dict[str, Any]:
+        for name, given in (("note", note), ("fact", fact)):
+            if given is not None and option is None:
+                raise ToolError(
+                    f"a {name} goes with an option: give the option too, or a text alone"
+                )
+        if (option is None) == (text is None):
+            raise ToolError("give an option or a text, and not both")
+        item = await self._own(identity, item_id, "answer")
+        shown = _rendered(item)
+        if shown is None or not isinstance(shown[0], Decision):
+            raise ToolError(f"item {item_id} is a {item.kind}, not a decision")
+        decision = shown[0]
+        if option is not None:
+            if option > len(decision.options):
+                raise ToolError(f"item {item_id} has {len(decision.options)} options")
+            label = decision.fact_label(option)
+            if label is not None and fact is None:
+                raise ToolError(f"option {option} asks for a fact, give it in fact: {label}")
+            if label is None and fact is not None:
+                raise ToolError(f"option {option} asks for no fact: leave it out, or give a note")
+            # The fact and the note have keys of their own: the number and the option's text
+            # stay as they are for what reads them (the board's triggers, a close as not
+            # planned).
+            added = {
+                name: given for name, given in (("fact", fact), ("note", note)) if given is not None
+            }
+            chosen = decision.options[option - 1]
+            result: dict[str, Any] = {"option": option, "answer": chosen} | added
+            said = chosen + "".join(f" ({name}: {given})" for name, given in added.items())
+        else:
+            result = {"answer": text}
+            said = text
+        closed = await self._store.close_item(identity.caller, item_id, Resolution.ANSWERED, result)
+        record("answer", closed, identity)
+        # A decision written after two failed runs closes its item with it, unless
+        # the first option ("try again") was chosen.
+        also = await self._store.list_cascaded(identity.caller, closed.id)
+        for item in also:
+            record("cascade", item, identity)
+        return {
+            "status": "answered",
+            "confirmation": f"{_confirmation(closed)}: {said}",
+            "also_closed": [{"id": item.id, "confirmation": _confirmation(item)} for item in also],
+        }
+
+    async def reply(self, identity: Identity, item_id: str, text: str) -> dict[str, Any]:
+        item = await self._store.get_item(identity.caller, item_id)
+        if not item.is_open:
+            raise ToolError(f"item {item_id} is closed")
+        if held_by_a_person(item):
+            _, item = await self._store.reply_and_close(identity.caller, item_id, text)
+            record("reply", item, identity)
+            return await self._cascaded(identity, item, "replied and closed")
+        await self._store.add_reply(identity.caller, item_id, text)
+        record("reply", item, identity)
+        return {
+            "status": f"replied; the item stays open with {item.claimed_by or 'nobody'}",
+            "confirmation": _confirmation(item),
+            "also_closed": [],
+            "note": NOT_WOKEN,
+        }
+
+    async def defer(self, identity: Identity, item_id: str, until: datetime) -> dict[str, Any]:
+        if until.tzinfo is None:
+            raise ToolError("until needs a UTC offset, e.g. 2026-01-31T08:00:00+00:00")
+        if until <= datetime.now(UTC):
+            raise ToolError("until is not ahead of now")
+        await self._own(identity, item_id, "defer")
+        item = await self._store.set_not_before(identity.caller, item_id, until)
+        record("defer", item, identity)
+        return {
+            "status": f"deferred until {until.isoformat()}",
+            "confirmation": _confirmation(item),
+        }
+
+    async def reject(self, identity: Identity, item_id: str, reason: str) -> dict[str, Any]:
+        closed = await self._store.close_item(
+            identity.caller, item_id, Resolution.REJECTED, {"reason": reason}
+        )
+        record("reject", closed, identity)
+        return await self._cascaded(identity, closed, "rejected")
+
+    async def bump(self, identity: Identity, item_id: str) -> dict[str, Any]:
+        item, woke_from = await self._store.bump(identity.caller, item_id)
+        record("bump", item, identity)
+        status = "urgent"
+        if woke_from is not None:
+            status += f"; woken, it was deferred until {woke_from.astimezone(UTC).isoformat()}"
+        return {"status": status, "confirmation": _confirmation(item)}
+
+    async def wake(self, identity: Identity, item_id: str) -> dict[str, Any]:
+        item, woke_from = await self._store.wake(identity.caller, item_id)
+        record("wake", item, identity)
+        return {
+            "status": f"woken; it was deferred until {woke_from.astimezone(UTC).isoformat()}",
+            "confirmation": _confirmation(item),
+        }
+
+    async def run(self, identity: Identity, item_id: str) -> dict[str, Any]:
+        if not self.gateway:
+            raise ToolError(
+                "the tool gateway is not set up on this board, so nothing would take the "
+                "run: run the item's command on the phone's VM and close it with done"
+            )
+        item = await self._store.request_run(identity.caller, item_id)
+        record("run", item, identity)
+        return {
+            "status": "run asked for",
+            "confirmation": _confirmation(item),
+            "note": (
+                "The gateway takes it on its next poll. The item closes as done when the "
+                "command succeeds; on a failure it stays open with the error under "
+                "gateway_run, and is not run again."
+            ),
+        }
+
+    async def revoke(self, identity: Identity, grant: str) -> dict[str, Any]:
+        did, kept = await self._store.revoke_grant(identity.caller, grant)
+        if did == "revoked":
+            log.info(
+                "[BOARD] verb=revoke grant=%s run=%s actor=%s",
+                kept.id,
+                kept.run,
+                identity.caller.identity,
+            )
+        status = {"repeat": "already revoked", "ended": "already ended"}.get(did, did)
+        return {"status": status, "grant": grant_view(kept)}
+
+    async def pause(self, identity: Identity, reason: str) -> dict[str, Any]:
+        standing, is_new = await self._store.set_pause(identity.caller, reason)
+        if is_new:
+            log.info("[BOARD] verb=pause actor=%s", identity.caller.identity)
+        return {
+            "status": "paused" if is_new else "already-paused",
+            "paused": pause_view(standing),
+        }
+
+    async def resume(self, identity: Identity) -> dict[str, Any]:
+        lifted = await self._store.lift_pause(identity.caller)
+        if lifted is None:
+            return {"status": "not-paused"}
+        log.info("[BOARD] verb=resume actor=%s", identity.caller.identity)
+        return {"status": "resumed", "was": pause_view(lifted)}
 
 
 def build_server(
@@ -765,6 +981,7 @@ def build_server(
     board's image was built from, which `result_schemas` reports; None when not known."""
     mcp = FastMCP("factory-board", instructions=INSTRUCTIONS, auth=auth)
     operator_identity = f"human:{operator}"
+    verbs = Verbs(store, gateway)
 
     async def call[T](
         tool: str, callers: frozenset[str], fn: Callable[[Identity], Awaitable[T]]
@@ -786,45 +1003,6 @@ def build_server(
             raise
         metrics.TOOL_CALLS.labels(tool, "ok").inc()
         return result
-
-    def record(verb: str, item: Item, identity: Identity) -> None:
-        log.info(
-            "[BOARD] item=%s kind=%s verb=%s actor=%s",
-            item.id,
-            item.kind,
-            verb,
-            identity.caller.identity,
-        )
-
-    async def operators_own(identity: Identity, item_id: str, verb: str) -> Item:
-        """An open item on the operator's list that a person holds, for the verbs that need one."""
-        item = await store.get_item(identity.caller, item_id)
-        if not item.is_open:
-            raise ToolError(f"item {item_id} is closed")
-        if item.assignee != "operator" or not _held_by_a_person(item):
-            raise ToolError(
-                f"{verb} works on an item you hold; {item_id} is held by "
-                f"{item.claimed_by or 'nobody'}. Reply, reject, bump and wake work on any item"
-            )
-        return item
-
-    async def cascaded(identity: Identity, closed: Item, status: str) -> dict[str, Any]:
-        """What a reject or a closing reply answers: the items that closed with it, by name."""
-        also = await store.list_cascaded(identity.caller, closed.id)
-        for item in also:
-            record("cascade", item, identity)
-        if also:
-            one = len(also) == 1
-            status += (
-                f"; {len(also)} {'item' if one else 'items'} that waited on it "
-                f"{'is' if one else 'are'} closed too"
-            )
-        return {
-            "status": status,
-            "confirmation": _confirmation(closed),
-            "also_closed": [{"id": item.id, "confirmation": _confirmation(item)} for item in also],
-            "note": WAKES,
-        }
 
     async def create(
         verb: str,
@@ -961,15 +1139,7 @@ def build_server(
         """Close an item whose command the operator has run. Not for a decision: answer it.
         Refused on a waiting item, until the items it waits on are closed."""
 
-        async def run(identity: Identity) -> dict[str, Any]:
-            item = await operators_own(identity, item_id, "done")
-            if item.kind == "decision":
-                raise ToolError("a decision is closed with answer, not done")
-            closed = await store.close_item(identity.caller, item_id, Resolution.DONE)
-            record("done", closed, identity)
-            return {"status": "done", "confirmation": _confirmation(closed)}
-
-        return await call("done", OPERATOR, run)
+        return await call("done", OPERATOR, lambda identity: verbs.done(identity, item_id))
 
     async def answer(
         item_id: ItemId,
@@ -999,83 +1169,18 @@ def build_server(
         in `fact`: ask the operator for it, and never make it up. Refused on a waiting item,
         until the items it waits on are closed."""
 
-        async def run(identity: Identity) -> dict[str, Any]:
-            for name, given in (("note", note), ("fact", fact)):
-                if given is not None and option is None:
-                    raise ToolError(
-                        f"a {name} goes with an option: give the option too, or a text alone"
-                    )
-            if (option is None) == (text is None):
-                raise ToolError("give an option or a text, and not both")
-            item = await operators_own(identity, item_id, "answer")
-            shown = _rendered(item)
-            if shown is None or not isinstance(shown[0], Decision):
-                raise ToolError(f"item {item_id} is a {item.kind}, not a decision")
-            decision = shown[0]
-            if option is not None:
-                if option > len(decision.options):
-                    raise ToolError(f"item {item_id} has {len(decision.options)} options")
-                label = decision.fact_label(option)
-                if label is not None and fact is None:
-                    raise ToolError(f"option {option} asks for a fact, give it in fact: {label}")
-                if label is None and fact is not None:
-                    raise ToolError(
-                        f"option {option} asks for no fact: leave it out, or give a note"
-                    )
-                # The fact and the note have keys of their own: the number and the option's text
-                # stay as they are for what reads them (the board's triggers, a close as not
-                # planned).
-                added = {
-                    name: given
-                    for name, given in (("fact", fact), ("note", note))
-                    if given is not None
-                }
-                chosen = decision.options[option - 1]
-                result: dict[str, Any] = {"option": option, "answer": chosen} | added
-                said = chosen + "".join(f" ({name}: {given})" for name, given in added.items())
-            else:
-                result = {"answer": text}
-                said = text
-            closed = await store.close_item(identity.caller, item_id, Resolution.ANSWERED, result)
-            record("answer", closed, identity)
-            # A decision written after two failed runs closes its item with it, unless
-            # the first option ("try again") was chosen.
-            also = await store.list_cascaded(identity.caller, closed.id)
-            for item in also:
-                record("cascade", item, identity)
-            return {
-                "status": "answered",
-                "confirmation": f"{_confirmation(closed)}: {said}",
-                "also_closed": [
-                    {"id": item.id, "confirmation": _confirmation(item)} for item in also
-                ],
-            }
-
-        return await call("answer", OPERATOR, run)
+        return await call(
+            "answer",
+            OPERATOR,
+            lambda identity: verbs.answer(identity, item_id, option, text, note, fact),
+        )
 
     async def reply(item_id: ItemId, text: Text) -> dict[str, Any]:
         """Reply to an item in free text. An item the operator holds closes as replied; an item
         someone else holds (the nightly's) keeps the reply and stays open with its holder.
         When the item closes, every item that waits on it closes too: also_closed lists them."""
 
-        async def run(identity: Identity) -> dict[str, Any]:
-            item = await store.get_item(identity.caller, item_id)
-            if not item.is_open:
-                raise ToolError(f"item {item_id} is closed")
-            if _held_by_a_person(item):
-                _, item = await store.reply_and_close(identity.caller, item_id, text)
-                record("reply", item, identity)
-                return await cascaded(identity, item, "replied and closed")
-            await store.add_reply(identity.caller, item_id, text)
-            record("reply", item, identity)
-            return {
-                "status": f"replied; the item stays open with {item.claimed_by or 'nobody'}",
-                "confirmation": _confirmation(item),
-                "also_closed": [],
-                "note": NOT_WOKEN,
-            }
-
-        return await call("reply", OPERATOR, run)
+        return await call("reply", OPERATOR, lambda identity: verbs.reply(identity, item_id, text))
 
     async def defer(
         item_id: ItemId,
@@ -1083,63 +1188,29 @@ def build_server(
     ) -> dict[str, Any]:
         """Hide an item the operator holds from the list until a time."""
 
-        async def run(identity: Identity) -> dict[str, Any]:
-            if until.tzinfo is None:
-                raise ToolError("until needs a UTC offset, e.g. 2026-01-31T08:00:00+00:00")
-            if until <= datetime.now(UTC):
-                raise ToolError("until is not ahead of now")
-            await operators_own(identity, item_id, "defer")
-            item = await store.set_not_before(identity.caller, item_id, until)
-            record("defer", item, identity)
-            return {
-                "status": f"deferred until {until.isoformat()}",
-                "confirmation": _confirmation(item),
-            }
-
-        return await call("defer", OPERATOR, run)
+        return await call("defer", OPERATOR, lambda identity: verbs.defer(identity, item_id, until))
 
     async def reject(item_id: ItemId, reason: Text) -> dict[str, Any]:
         """Close any open item as "not doing this", with the reason. On a running stage's item
         it means "stop this". Every item that waits on it closes too, down the whole chain:
         also_closed lists them."""
 
-        async def run(identity: Identity) -> dict[str, Any]:
-            closed = await store.close_item(
-                identity.caller, item_id, Resolution.REJECTED, {"reason": reason}
-            )
-            record("reject", closed, identity)
-            return await cascaded(identity, closed, "rejected")
-
-        return await call("reject", OPERATOR, run)
+        return await call(
+            "reject", OPERATOR, lambda identity: verbs.reject(identity, item_id, reason)
+        )
 
     async def bump(item_id: ItemId) -> dict[str, Any]:
         """Make any open item urgent: it is taken first. An item deferred to a time still ahead
         is woken too: it is due now, and the status says until when it was deferred."""
 
-        async def run(identity: Identity) -> dict[str, Any]:
-            item, woke_from = await store.bump(identity.caller, item_id)
-            record("bump", item, identity)
-            status = "urgent"
-            if woke_from is not None:
-                status += f"; woken, it was deferred until {woke_from.astimezone(UTC).isoformat()}"
-            return {"status": status, "confirmation": _confirmation(item)}
-
-        return await call("bump", OPERATOR, run)
+        return await call("bump", OPERATOR, lambda identity: verbs.bump(identity, item_id))
 
     async def wake(item_id: ItemId) -> dict[str, Any]:
         """Bring any open item deferred to a time still ahead forward to now, and leave its
         urgency as it is: unlike bump, it does not make the item urgent. The status says until
         when it was deferred. Refused on an item not deferred ahead, and on a closed one."""
 
-        async def run(identity: Identity) -> dict[str, Any]:
-            item, woke_from = await store.wake(identity.caller, item_id)
-            record("wake", item, identity)
-            return {
-                "status": f"woken; it was deferred until {woke_from.astimezone(UTC).isoformat()}",
-                "confirmation": _confirmation(item),
-            }
-
-        return await call("wake", OPERATOR, run)
+        return await call("wake", OPERATOR, lambda identity: verbs.wake(identity, item_id))
 
     # ---- a session ----
 
@@ -1643,7 +1714,7 @@ def build_server(
                     f"comment goes with the cause {COMMENTED} only, not {cause}: leave it out"
                 )
             item = await store.get_item(identity.caller, item_id)
-            if item.assignee == "operator" and _held_by_a_person(item):
+            if item.assignee == "operator" and held_by_a_person(item):
                 return await close_person_s_item(identity, item)
             if cause == COMMENTED:
                 raise ToolError(
@@ -1776,25 +1847,7 @@ def build_server(
         item as done; a failure leaves it open with the error and does not run it again:
         get_item shows the run under gateway_run."""
 
-        async def go(identity: Identity) -> dict[str, Any]:
-            if not gateway:
-                raise ToolError(
-                    "the tool gateway is not set up on this board, so nothing would take the "
-                    "run: run the item's command on the phone's VM and close it with done"
-                )
-            item = await store.request_run(identity.caller, item_id)
-            record("run", item, identity)
-            return {
-                "status": "run asked for",
-                "confirmation": _confirmation(item),
-                "note": (
-                    "The gateway takes it on its next poll. The item closes as done when the "
-                    "command succeeds; on a failure it stays open with the error under "
-                    "gateway_run, and is not run again."
-                ),
-            }
-
-        return await call("run", OPERATOR, go)
+        return await call("run", OPERATOR, lambda identity: verbs.run(identity, item_id))
 
     # ---- the gateway ----
 
@@ -2070,19 +2123,7 @@ def build_server(
         the run marked the change to stay. Revoking one again, or one that has ended and
         leaves nothing to undo, changes nothing; an unknown ID is refused."""
 
-        async def go(identity: Identity) -> dict[str, Any]:
-            did, kept = await store.revoke_grant(identity.caller, grant)
-            if did == "revoked":
-                log.info(
-                    "[BOARD] verb=revoke grant=%s run=%s actor=%s",
-                    kept.id,
-                    kept.run,
-                    identity.caller.identity,
-                )
-            status = {"repeat": "already revoked", "ended": "already ended"}.get(did, did)
-            return {"status": status, "grant": grant_view(kept)}
-
-        return await call("revoke", OPERATOR, go)
+        return await call("revoke", OPERATOR, lambda identity: verbs.revoke(identity, grant))
 
     # ---- the pause flag ----
 
@@ -2098,30 +2139,16 @@ def build_server(
         run may pause it after diagnosis, with a tool of its own (pause_for_incident), and that
         pause the reconciler may lift too (lift_incident_pause)."""
 
-        async def run(identity: Identity) -> dict[str, Any]:
-            standing, is_new = await store.set_pause(identity.caller, reason)
-            if is_new:
-                log.info("[BOARD] verb=pause actor=%s", identity.caller.identity)
-            return {
-                "status": "paused" if is_new else "already-paused",
-                "paused": pause_view(standing),
-            }
-
-        return await call("pause", OPERATOR | RECONCILER, run)
+        return await call(
+            "pause", OPERATOR | RECONCILER, lambda identity: verbs.pause(identity, reason)
+        )
 
     async def resume() -> dict[str, Any]:
         """Lift the pause, whoever set it: the dispatcher starts runs again on its next tick.
         The answer names the pause that stood. The operator only: the reconciler lifts an
         incident's pause and no other, on its checks (lift_incident_pause)."""
 
-        async def run(identity: Identity) -> dict[str, Any]:
-            lifted = await store.lift_pause(identity.caller)
-            if lifted is None:
-                return {"status": "not-paused"}
-            log.info("[BOARD] verb=resume actor=%s", identity.caller.identity)
-            return {"status": "resumed", "was": pause_view(lifted)}
-
-        return await call("resume", OPERATOR, run)
+        return await call("resume", OPERATOR, verbs.resume)
 
     async def lift_incident_pause() -> dict[str, Any]:
         """Lift the pause an incident run set, once the board's checks show for every incident

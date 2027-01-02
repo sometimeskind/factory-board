@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}{% if refused %}Refused{% else %}Sent{% endif %}{% endblock %}
+
+{% block header %}
+<h1>{% if refused %}Nothing was changed{% else %}Sent{% endif %}</h1>
+{% endblock %}
+
+{% block main %}
+{% if refused %}
+<p><strong>{{ verb }}</strong> was refused: {{ refused }}</p>
+<p>What you wrote is still in the form: go back in your browser to change it.</p>
+{% else %}
+<p><strong>{{ verb }}</strong>: {{ outcome.status }}</p>
+{% if outcome.confirmation %}
+<pre>{{ outcome.confirmation }}</pre>
+{% endif %}
+{% set grant = outcome.grant %}
+{% if grant %}
+<p>{{ grant.grant }}: {{ grant.capability }} on {{ grant.target }}, for {{ grant.run }}.</p>
+{% if grant.undo and grant.outcome != "undone" %}
+<p>The gateway undoes its change: {{ grant.undo }}</p>
+{% endif %}
+{% endif %}
+{% set pause = outcome.paused or outcome.was %}
+{% if pause %}
+<p>The pause {% if outcome.was %}that stood{% else %}that stands{% endif %} is {{ pause.by }}'s: {{ pause.reason }}</p>
+{% endif %}
+{% if outcome.also_closed %}
+<p>Closed with it:</p>
+<ul>
+{% for closed in outcome.also_closed %}
+<li>{{ closed.id }}: {{ closed.confirmation }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if outcome.note %}
+<p class="dim">{{ outcome.note }}</p>
+{% endif %}
+{% endif %}
+<ul class="links">
+<li><a href="{{ links.you }}">Back to You</a></li>
+<li><a href="{{ links.factory }}">Back to the factory</a></li>
+</ul>
+{% endblock %}
