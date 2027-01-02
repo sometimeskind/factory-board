@@ -39,6 +39,7 @@ from helpers import (
     OPERATOR,
     RECONCILER,
     REPO,
+    RUN,
     SESSION,
     SHA_A,
     issue,
@@ -53,7 +54,7 @@ from test_incident_fold import HOLDER, held_page
 from factory_board import overview
 from factory_board.auth import build_auth
 from factory_board.config import ServerSettings
-from factory_board.overview import Factory, Overview, Waiting
+from factory_board.overview import STREAM_COLOURS, Factory, Floor, Overview, Waiting
 from factory_board.server import Verbs
 from factory_board.store import (
     Caller,
@@ -72,6 +73,7 @@ from factory_board.web import (
     CALLBACK,
     DECIDE,
     FACTORY,
+    FLOOR,
     ISSUES,
     LOGIN,
     LOGIN_COOKIE,
@@ -341,6 +343,7 @@ def nothing(now: datetime) -> Overview:
         grants=(),
         issues=IssueSnapshot((), ()),
         factory=factory,
+        floor=Floor(line=(), beside=(), tray=(), marks=()),
     )
 
 
@@ -984,12 +987,13 @@ async def test_every_page_has_the_tab_bar_and_its_age(
     tabs = re.findall(r'<a href="([^"]+)"( aria-current="page")?>.*?<span>(\w+)</span></a>', bar)
     assert [(link, name) for link, _, name in tabs] == [
         (PAGE, "You"),
+        (FLOOR, "Floor"),
         (STREAMS, "Streams"),
         (DECIDE, "Decide"),
     ]
     # The tab of the page it is on is marked, and none on a page behind the links.
     assert [link for link, current, _ in tabs if current] == [
-        tab for tab in (PAGE, STREAMS, DECIDE) if tab == path
+        tab for tab in (PAGE, FLOOR, STREAMS, DECIDE) if tab == path
     ]
     if path == ISSUES:
         # Its data is the reconciler's: with no report there is no age to show.
@@ -1774,8 +1778,8 @@ async def test_everything_else_is_reached_through_links_from_you(
     assert "The press is on fire" in factory
     assert "<strong>tokyo</strong>" in group_of(factory, "Seats")
     assert shown(factory) == [queued.id]
-    # The numbers are not on the three screens.
-    for screen in (PAGE, STREAMS, DECIDE):
+    # The numbers are not on the four screens.
+    for screen in (PAGE, FLOOR, STREAMS, DECIDE):
         for heading in ("Usage windows", "Throughput and cost"):
             assert heading not in found[screen].text
 
@@ -2016,6 +2020,177 @@ async def test_the_factory_page_names_an_incident_s_pause_s_incidents_and_merges
     assert "For incident" not in page
 
 
+LINE = ["assess", "plan", "work", "review", "deploy-check"]
+BESIDE = ["retro", "health", "digest", "incident", "approver", "postmortem"]
+
+
+def stations_of(page: str) -> dict[str, str]:
+    """Each stage's part of Floor, in the page's order."""
+    parts = page.split('id="stage-')[1:]
+    return {part.split('"', 1)[0]: part.split("</li>", 1)[0] for part in parts}
+
+
+def crates_of(html: str) -> dict[str, str]:
+    """The classes of each item in this part of Floor, by the item's ID, in its order."""
+    found = re.findall(r'<(?:a|span) id="item-(\w+)" class="([^"]*)"', html)
+    return {item_id: classes for item_id, classes in found}
+
+
+async def test_floor_shows_each_stage_s_item_its_time_against_the_cap_and_its_queue(
+    settings: ServerSettings, store: Store, conn: psycopg.Connection
+) -> None:
+    await store.report_issues(RECONCILER, [REPO], [reported(101, "Oil the press")])
+    going = await running(store, "20260101-review-01", "tokyo", 202)
+    await work_on(store, 101)
+    for run, minutes in (("20260101-review-01", 45), ("20260101-work-01", 12)):
+        conn.execute(
+            "UPDATE claims SET claimed_at = claimed_at - make_interval(mins => %(minutes)s), "
+            "expires_at = expires_at - make_interval(mins => %(minutes)s) WHERE run = %(run)s",
+            {"minutes": minutes, "run": run},
+        )
+    plain = await written(store, RECONCILER, stage("work", 102))
+    urgent = await written(store, RECONCILER, replace(stage("work", 103), urgent=True))
+    assess = await written(store, RECONCILER, stage("assess", 104))
+    # Not a run's to start on yet, and the merge script's.
+    ahead = datetime.now(UTC) + timedelta(days=1)
+    await written(store, RECONCILER, replace(stage("work", 105), not_before=ahead))
+    await written(store, RECONCILER, replace(stage("merge"), subject=pr(203)))
+
+    page = await page_of(settings, store, FLOOR)
+    assert "<title>Floor - Factory board</title>" in page
+    assert "Running: 2 runs going, 3 queued." in page
+    stations = stations_of(page)
+    assert list(stations) == LINE + BESIDE
+
+    def heading(name: str) -> str:
+        return words_of(stations[name].split("<h3>", 1)[1].split("</h3>", 1)[0])
+
+    # What it works on is in the machine, and what it has queued on the belt.
+    machine, belt = stations["work"].split('<div class="belt">')
+    assert ">repo#101</a>" in machine
+    assert f'href="https://github.com/{REPO}/issues/101"' in machine
+    assert list(crates_of(belt)) == [urgent.id, plain.id]
+    assert ">repo#103 [urgent]</a>" in belt
+    assert heading("work") == "work 2 queued"
+    assert '<progress max="30" value="12"' in stations["work"]
+    assert "12 of 30 min: Oil the press</p>" in stations["work"]
+
+    # A run past its cap fills the bar and no more. It has no title: its issue is not known.
+    assert list(crates_of(stations["review"])) == [going.id]
+    assert '<progress max="30" value="30"' in stations["review"]
+    assert "45 of 30 min <strong>[ran out]</strong></p>" in stations["review"]
+
+    # A stage without a run is idle, whether it has a queue or not.
+    assert heading("assess") == "assess idle, 1 queued"
+    assert list(crates_of(stations["assess"])) == [assess.id]
+    for name in set(stations) - {"work", "review", "assess"}:
+        assert heading(name) == f"{name} idle"
+        assert crates_of(stations[name]) == {}
+        assert "<progress" not in stations[name]
+
+
+async def test_floor_has_the_operator_s_items_in_the_tray_and_marks_a_stream_s_items_alike(
+    settings: ServerSettings, store: Store
+) -> None:
+    await store.report_issues(
+        RECONCILER,
+        [REPO],
+        [
+            reported(10, "Widget press"),
+            reported(11, "Cool the press", 10),
+            reported(12, "Oil the press", 10),
+            reported(20, "Widget belt"),
+            reported(21, "Mend the belt", 20),
+            reported(30, "Paint the door"),
+        ],
+    )
+    # A run on issue 11 opened pull request 202, which is now in review; 204 is nobody's.
+    await work_on(store, 11)
+    (claim,) = await store.running_claims(OPERATOR)
+    opened = {"outcome": "ready", "pr": {"repo": REPO, "number": 202}}
+    await store.close_item(RUN, claim.item_id, Resolution.DONE, opened)
+    review = await running(store, "20260101-review-01", "tokyo", 202)
+    unknown = await written(store, RECONCILER, replace(stage("review"), subject=pr(204)))
+    fields = {"kind": "deploy-check", "issues": [{"repo": REPO, "number": 21}]}
+    check = await written(
+        store, RECONCILER, replace(stage("deploy-check"), subject=pr(205), fields=fields)
+    )
+    queued = await written(store, RECONCILER, stage("work", 12))
+
+    decision = await written(store, SESSION, choice(12, "cool it", "leave it"))
+    approval = await written(store, SESSION, merge_for(206, 21))
+    alone = await written(store, SESSION, step(30))
+    urgent = await written(store, SESSION, step(10, urgent=True))
+    ahead = datetime.now(UTC) + timedelta(days=1)
+    await written(store, SESSION, step(11, not_before=ahead))
+    await written(store, SESSION, step(11, after=(alone.id,)))
+
+    page = await page_of(settings, store, FLOOR)
+    tray = page.split('<section class="tray">', 1)[1].split("</section>", 1)[0]
+    assert list(crates_of(tray)) == [urgent.id, decision.id, approval.id, alone.id]
+    assert "<h2>Waiting on you: 4</h2>" in tray
+    assert "2 more: deferred, or waiting on another item." in tray
+    # A tap leads to the item on You, where its command is.
+    assert f'href="{PAGE}#item-{decision.id}"' in tray
+
+    press, belt = "crate c1", "crate c2"
+    assert crates_of(page) == {
+        urgent.id: f"{press} hot",
+        decision.id: press,
+        queued.id: press,
+        # By the run that opened the pull request.
+        review.id: press,
+        approval.id: belt,
+        # By the issue it lists.
+        check.id: belt,
+        alone.id: "crate",
+        unknown.id: "crate",
+    }
+    # The colour is not all that tells them apart.
+    assert "<b>A</b> repo#202</a>" in page
+    assert "<b>B</b> repo#206</a>" in tray
+    assert "0 of 30 min: Cool the press</p>" in page
+    marks = page.split('<ul class="marks">', 1)[1].split("</ul>", 1)[0].split("<li>")[1:]
+    assert [words_of(mark) for mark in marks] == ["A Widget press repo#10", "B Widget belt repo#20"]
+
+
+async def test_floor_gives_each_stream_a_letter_when_the_colours_run_out(
+    settings: ServerSettings, store: Store
+) -> None:
+    parents = [10 * number for number in range(1, STREAM_COLOURS + 2)]
+    issues = [
+        entry
+        for parent in parents
+        for entry in (reported(parent, f"Part {parent}"), reported(parent + 1, "Do it", parent))
+    ]
+    await store.report_issues(RECONCILER, [REPO], issues)
+    items = [await written(store, RECONCILER, stage("work", parent + 1)) for parent in parents]
+    page = await page_of(settings, store, FLOOR)
+    classes = crates_of(page)
+    assert [classes[item.id] for item in items] == [
+        *(f"crate c{number}" for number in range(1, STREAM_COLOURS + 1)),
+        "crate c1",
+    ]
+    letters = re.findall(r'id="item-\w+"[^>]*><b>(\w+)</b>', page)
+    assert letters == list("ABCDEFGHIJ")[: len(parents)]
+    # The stylesheet has each colour, and no other.
+    css = (Path(overview.__file__).parent / "templates" / "board.css").read_text(encoding="utf-8")
+    assert re.findall(r"^\.c(\d+) ", css, re.MULTILINE) == [
+        str(number) for number in range(1, STREAM_COLOURS + 1)
+    ]
+
+
+async def test_floor_shows_a_run_on_neither_an_issue_nor_a_pull_request(
+    settings: ServerSettings, store: Store, conn: psycopg.Connection
+) -> None:
+    held = await held_page(store, conn)
+    incident = stations_of(await page_of(settings, store, FLOOR))["incident"]
+    assert list(crates_of(incident)) == [held.id]
+    assert "idle" not in incident
+    # An alert has no page to lead to.
+    assert "href=" not in incident
+
+
 async def test_a_stored_status_that_does_not_read_as_one_does_not_cost_the_page(
     settings: ServerSettings, store: Store
 ) -> None:
@@ -2067,6 +2242,13 @@ async def test_text_an_agent_wrote_is_escaped(settings: ServerSettings, store: S
     # A chunk's text is on the line as the next one, and in the list.
     for text in ("Press", "Oil", "Pick", "till", "Next is 1: Sell", "<li>1. Sell"):
         assert f"{text} {ESCAPED}" in streams
+    await store.lift_pause(OPERATOR)
+    await work_on(store, 104)
+    floor = await page_of(settings, store, FLOOR)
+    # The title of the item a stage works on, and of its work stream.
+    for text in ("Oil", "Press"):
+        assert f"{text} {ESCAPED}" in floor
+    await store.set_pause(OPERATOR, f"Stop {HOSTILE}")
     issues_page = await page_of(settings, store, ISSUES)
     assert f"Press {ESCAPED}" in issues_page
     assert f"for {ESCAPED}" in issues_page
@@ -2102,6 +2284,11 @@ async def test_an_empty_store_shows_pages_that_say_so(
     assert "No issue snapshot yet" in await page_of(settings, store, ISSUES)
     page = await page_of(settings, store, STREAMS)
     assert "<h1>No open stream</h1>" in page
+    assert "No issue snapshot yet" in page
+    page = await page_of(settings, store, FLOOR)
+    assert "Running: no runs going, 0 queued." in page
+    assert "<h2>Waiting on you: 0</h2>" in page
+    assert "No item here is in a work stream." in page
     assert "No issue snapshot yet" in page
 
     page = await page_of(settings, store, FACTORY)

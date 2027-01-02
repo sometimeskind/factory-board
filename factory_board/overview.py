@@ -15,6 +15,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import IntEnum
+from typing import Any, cast
 
 from fastmcp.exceptions import ToolError
 from pydantic import ValidationError
@@ -134,6 +135,19 @@ _HOLDER_TAGS = {
     Holder.DATE: "Date",
 }
 
+# Floor's machines: the line an issue goes down, and every other stage beside it, so none is
+# ever left out. `merge` is no stage: the merge script takes its items, with no claim.
+_LINE = (
+    StageKind.ASSESS,
+    StageKind.PLAN,
+    StageKind.WORK,
+    StageKind.REVIEW,
+    StageKind.DEPLOY_CHECK,
+)
+_BESIDE = tuple(kind for kind in StageKind if kind not in (*_LINE, StageKind.MERGE))
+# How many stream colours the stylesheet has (`.c1` and on).
+STREAM_COLOURS = 7
+
 
 @dataclass(frozen=True)
 class About:
@@ -193,6 +207,11 @@ class OperatorEntry:
     def by_hand(self) -> bool:
         """Whether it is a step by hand, which ends in one of three ways."""
         return self.kind not in _KIND_HEADINGS
+
+    @property
+    def doable(self) -> bool:
+        """Whether it can be done now: it is neither deferred nor waiting on another item."""
+        return self.deferred_until is None and not self.waiting_on
 
 
 @dataclass(frozen=True)
@@ -426,6 +445,64 @@ class Factory:
 
 
 @dataclass(frozen=True)
+class Mark:
+    """How Floor tells the items of one work stream from the others."""
+
+    # No two streams on the page share a letter. They may share a colour, when there are more
+    # of them than colours.
+    letter: str
+    # From 1 to STREAM_COLOURS.
+    colour: int
+    # The stream's issue, and its title; None when the snapshot does not hold it.
+    about: About
+    title: str | None
+
+
+@dataclass(frozen=True)
+class Crate:
+    """An item as Floor shows it."""
+
+    id: str
+    about: About
+    # The title of the issue it is for; None when that is not known or not in the snapshot.
+    title: str | None
+    # None for an item of no work stream.
+    mark: Mark | None
+    urgent: bool
+
+
+@dataclass(frozen=True)
+class Job:
+    """A run on Floor: its item, and its claim as the factory's page has it."""
+
+    crate: Crate
+    seat: Seat
+
+
+@dataclass(frozen=True)
+class Station:
+    """A stage on Floor. With no job it is idle."""
+
+    stage: str
+    # One a run: a normal and an urgent one may go side by side.
+    jobs: tuple[Job, ...]
+    # The items a run may be started on now, in the order the dispatcher takes them.
+    queue: tuple[Crate, ...]
+
+
+@dataclass(frozen=True)
+class Floor:
+    """What each stage works on and has queued, and what waits on the operator."""
+
+    line: tuple[Station, ...]
+    beside: tuple[Station, ...]
+    # The operator's items that can be done now, in You's order but for the kinds.
+    tray: tuple[Crate, ...]
+    # The work streams of all these items, by their letters.
+    marks: tuple[Mark, ...]
+
+
+@dataclass(frozen=True)
 class Overview:
     """The pages' data, and when it was read."""
 
@@ -445,6 +522,7 @@ class Overview:
     grants: tuple[Grant, ...]
     issues: IssueSnapshot
     factory: Factory
+    floor: Floor
 
     @property
     def decisions(self) -> int:
@@ -497,16 +575,27 @@ def _issue(item: Item) -> tuple[str, int] | None:
 
 
 def _issues(item: Item) -> tuple[tuple[str, int], ...]:
-    """The issues an operator's item names: its subject's and its ticket's, each once."""
+    """The issues an item names: its subject's, its ticket's when it is an operator's, and the
+    ones a `deploy-check` lists, each once."""
     named = [_issue(item)]
-    try:
-        ticket = Ticket.model_validate(item.fields.get("ticket"))
-    except ValidationError:
-        # None, or fields that do not fit the item's kind any more.
-        pass
-    else:
+    listed = item.fields.get("issues")
+    entries = cast(list[Any], listed) if isinstance(listed, list) else []
+    for entry in (item.fields.get("ticket"), *entries):
+        try:
+            ticket = Ticket.model_validate(entry)
+        except ValidationError:
+            # None, or fields that do not fit the item's kind any more.
+            continue
         named.append((ticket.repo, ticket.number))
     return tuple(dict.fromkeys(issue for issue in named if issue is not None))
+
+
+def _pr(item: Item) -> tuple[str, int] | None:
+    """The pull request an item is about, by its repo and number."""
+    subject = item.subject
+    if subject is None or subject.type != SubjectType.PR.value or subject.repo is None:
+        return None
+    return subject.repo, int(subject.ref)
 
 
 def _issue_about(repo: str, number: int) -> About:
@@ -783,6 +872,69 @@ def _lines(
     return tuple(lines)
 
 
+def _letter(place: int) -> str:
+    """The letter of the stream at this place, from 0: A to Z, then A2 and on."""
+    turn, letter = divmod(place, 26)
+    return chr(ord("A") + letter) + (str(turn + 1) if turn else "")
+
+
+def _floor(
+    snapshot: IssueSnapshot,
+    running: Sequence[tuple[Seat, Item]],
+    queue: Sequence[Item],
+    tray: Sequence[Item],
+    opened_for: Mapping[tuple[str, int], tuple[str, int]],
+) -> Floor:
+    """Floor, with the items of one work stream marked alike. `opened_for` has the issue that
+    a pull request was opened for."""
+    issues = {(issue.repo, issue.number): issue for issue in _flat(snapshot.issues)}
+
+    def named(item: Item) -> tuple[tuple[str, int], ...]:
+        """The issues it is for, the one its pull request was opened for first."""
+        pr = _pr(item)
+        opened = None if pr is None else opened_for.get(pr)
+        return _issues(item) if opened is None else (opened, *_issues(item))
+
+    def stream_of(item: Item) -> tuple[str, int] | None:
+        streams = (_stream_of(issues.get(key)) for key in named(item))
+        return next((stream for stream in streams if stream is not None), None)
+
+    items = [*(item for _, item in running), *queue, *tray]
+    marks: dict[tuple[str, int], Mark] = {}
+    for key in sorted({stream for stream in map(stream_of, items) if stream is not None}):
+        issue = issues.get(key)
+        marks[key] = Mark(
+            letter=_letter(len(marks)),
+            colour=len(marks) % STREAM_COLOURS + 1,
+            about=_issue_about(*key),
+            title=None if issue is None else issue.title,
+        )
+
+    def crate(item: Item) -> Crate:
+        stream = stream_of(item)
+        return Crate(
+            id=item.id,
+            about=_about(item),
+            title=next((issues[key].title for key in named(item) if key in issues), None),
+            mark=None if stream is None else marks[stream],
+            urgent=item.urgent,
+        )
+
+    def station(stage: str) -> Station:
+        return Station(
+            stage=stage,
+            jobs=tuple(Job(crate(item), seat) for seat, item in running if seat.stage == stage),
+            queue=tuple(crate(item) for item in queue if item.kind == stage),
+        )
+
+    return Floor(
+        line=tuple(station(kind.value) for kind in _LINE),
+        beside=tuple(station(kind.value) for kind in _BESIDE),
+        tray=tuple(crate(item) for item in tray),
+        marks=tuple(marks.values()),
+    )
+
+
 def _queue_entry(item: Item, now: datetime) -> QueueEntry:
     return QueueEntry(
         id=item.id,
@@ -872,7 +1024,7 @@ def _ready(queue: Sequence[QueueEntry]) -> tuple[Ready, ...]:
 
 
 def _waiting(items: Sequence[OperatorEntry]) -> Waiting:
-    now = [item for item in items if item.deferred_until is None and not item.waiting_on]
+    now = [item for item in items if item.doable]
     return Waiting(
         open=len(items),
         now=len(now),
@@ -916,6 +1068,7 @@ async def _factory(
     caller: Caller,
     now: datetime,
     operator: Sequence[OperatorEntry],
+    running: Sequence[tuple[Claim, Item]],
     queue: Sequence[QueueEntry],
 ) -> Factory:
     snapshot = await store.tick_status(caller)
@@ -924,14 +1077,9 @@ async def _factory(
     if snapshot is not None and status is not None:
         # By the run, not the seat: the seat may have another run since the pass.
         progress = {seat.run: _progress(seat, snapshot.pass_at) for seat in status.seats or ()}
-    seats: list[Seat] = []
-    for claim in await store.running_claims(caller):
-        # A few at most, one a seat.
-        item = await store.get_item(caller, claim.item_id)
-        seats.append(_seat(claim, item, progress.get(claim.run), now))
     return Factory(
         pause=await store.pause_state(caller),
-        seats=tuple(seats),
+        seats=tuple(_seat(claim, item, progress.get(claim.run), now) for claim, item in running),
         tick=None if snapshot is None else _tick(snapshot, status),
         ready=_ready(queue),
         waiting=_waiting(operator),
@@ -948,15 +1096,27 @@ async def read(store: Store, caller: Caller, now: datetime) -> Overview:
     entries = [_operator_entry(item, now) for item in items if item.assignee == "operator"]
     # The store lists the waiting items last; the deferred ones go after them.
     entries.sort(key=lambda entry: entry.deferred_until is not None)
-    queue = [_queue_entry(entry.item, now) for entry in await store.list_claimable(caller)]
+    queued = [entry.item for entry in await store.list_claimable(caller)]
+    queue = [_queue_entry(item, now) for item in queued]
+    # A few at most, one a seat.
+    running = [
+        (claim, await store.get_item(caller, claim.item_id))
+        for claim in await store.running_claims(caller)
+    ]
     issues = await store.issue_snapshot(caller)
-    factory = await _factory(store, caller, now, entries, queue)
+    factory = await _factory(store, caller, now, entries, running, queue)
     elsewhere = {entry.id for entry in queue} | {seat.item_id for seat in factory.seats}
     resting = [
         _queue_entry(item, now)
         for item in items
         if item.assignee != "operator" and item.id not in elsewhere
     ]
+
+    going = [item for _, item in running]
+    doable = {entry.id for entry in entries if entry.doable}
+    tray = [item for item in items if item.id in doable]
+    prs = {pr for pr in map(_pr, [*going, *queued, *tray]) if pr is not None}
+    opened_for = await store.issues_of_prs(caller, sorted(prs))
     return Overview(
         read_at=now,
         groups=_groups(entries),
@@ -967,6 +1127,9 @@ async def read(store: Store, caller: Caller, now: datetime) -> Overview:
         grants=tuple(await store.standing_grants(caller)),
         issues=issues,
         factory=factory,
+        floor=_floor(
+            issues, list(zip(factory.seats, going, strict=True)), queued, tray, opened_for
+        ),
     )
 
 
