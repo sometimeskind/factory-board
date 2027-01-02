@@ -13,7 +13,7 @@ It is one task beside the server, started only when the Operations room is confi
   nothing was.
 - **A message is done with once.** The database keeps how far the room is read. It moves past a
   message in the transaction that queues what the room is told of it
-  (migrations/0062_operations_answers.sql). A reader that stopped between the answer and that
+  (migrations/0063_operations_answers.sql). A reader that stopped between the answer and that
   comes to the message again, finds the decision answered so, and says that.
 """
 
