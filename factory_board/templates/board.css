@@ -109,6 +109,36 @@ pre {
   white-space: pre-wrap;
 }
 
+/* What changes something: each verb is a form with a button that a thumb can hit. */
+.verbs { display: grid; gap: 12px; margin-top: 14px; }
+.verbs p { margin: 0; }
+label { display: block; font-size: 14px; font-weight: 600; }
+textarea, input:not([type="hidden"]) {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  margin: 4px 0 8px;
+  padding: 10px;
+  border: 1px solid var(--dim);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 400;
+}
+button {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 16px;
+  border: 1px solid var(--link);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--link);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 /* Streams: an issue's title, and under it what holds it up. */
 .stream summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .top, .why { display: flex; gap: 8px; align-items: baseline; }
@@ -124,3 +154,4 @@ article { padding: 14px 0; border-bottom: 1px solid var(--line); }
 .options li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .options li:has(.recommended) { border-color: var(--link); }
 .recommended { margin-top: 4px; color: var(--link); font-size: 14px; }
+.asks { margin-top: 4px; color: var(--dim); font-size: 14px; }

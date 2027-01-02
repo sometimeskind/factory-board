@@ -663,12 +663,13 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         "SELECT proname FROM pg_proc WHERE prosecdef AND pronamespace = 'public'::regnamespace "
         "ORDER BY proname"
     ).fetchall()
-    # Twenty are triggers' functions, which nobody can call (the cascade, below, the three of
-    # the claims, the nine of the board's own, the incident timeline's close entry, the two
+    # Twenty-three are triggers' functions, which nobody can call (the cascade, below, the three
+    # of the claims, the nine of the board's own, the incident timeline's close entry, the two
     # of a retried page's decision, test_incident_backoff.py, the one that tells the operator
     # an incident's pause stands, test_pause_lift.py, the one that writes a serious
-    # incident's report, test_incident_report.py, and the two of an incident's postmortem,
-    # test_incident_postmortem.py); the
+    # incident's report, test_incident_report.py, the two of an incident's postmortem,
+    # test_incident_postmortem.py, and the three that post the factory's stops,
+    # test_operations_stops.py); the
     # claims' own are pinned in test_claims_sql.py and the board's in
     # test_board_triggers_sql.py (the wait facts' wake among them) and, for the bug-seen wake,
     # test_bug_seen_wake_sql.py, and for
@@ -690,6 +691,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("claim_item",),
         ("claims_end_on_close",),
         ("claims_post_close",),
+        ("claims_post_gate_open",),
         ("close_for_fact",),
         ("expire_claims",),
         ("fold_page",),
@@ -723,6 +725,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("merge_assess_trigger",),
         ("open_approver",),
         ("pause_for_incident",),
+        ("pause_post",),
         ("record_alert_lead",),
         ("record_gateway_grant",),
         ("record_gateway_refusal",),
@@ -738,6 +741,7 @@ def test_the_head_sha_function_is_for_agents_and_processes_only(
         ("set_pr_head_sha",),
         ("supersede_decision",),
         ("take_runs",),
+        ("tick_status_post_gate",),
         ("withdraw_approver",),
     ]
 

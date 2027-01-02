@@ -394,6 +394,17 @@ async def test_a_run_s_decision_keeps_its_recommended_option(board: Board) -> No
     assert mine["fields"] == RUN_DECISION | advice
 
 
+async def test_a_run_s_decision_keeps_the_labels_of_the_facts_it_asks_for(board: Board) -> None:
+    # homelab#4899.
+    run, _, _ = await running(board)
+    asking = RUN_DECISION | {"fact_labels": [{"option": 2, "label": "what you saw"}]}
+    mine = (await board.call(run, "create_item", item=asking))["item"]
+    got = await board.call(AS_OPERATOR, "get_item", item_id=mine["id"])
+    (listed,) = (await board.call(AS_OPERATOR, "list_items"))["items"]
+    for entry in (mine, got, listed):
+        assert (entry["id"], entry["fields"]) == (mine["id"], asking)
+
+
 async def test_a_run_writes_only_the_kinds_its_stage_may(board: Board) -> None:
     run, _, _ = await running(board)
     session = {"kind": "session", "ticket": TICKET, "summary": "Look.", "prompt": "Look at it."}

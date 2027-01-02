@@ -43,7 +43,7 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
     from factory_board.listener import Listener
     from factory_board.matrix import client_for
     from factory_board.rooms import RoomSender
-    from factory_board.server import build_server
+    from factory_board.server import Verbs, build_server
     from factory_board.store import Caller, Store, Tier, make_pool
     from factory_board.web import add_pages
 
@@ -68,19 +68,21 @@ async def serve(database_url: str, settings: ServerSettings) -> None:
             store = Store(
                 pool,
                 matrix=settings.matrix is not None,
+                operations=settings.matrix is not None and settings.matrix.operations is not None,
                 operator=f"human:{settings.operator}",
             )
             auth, static = build_auth(settings, postgres_store(proxy_pool), store.run_for_token)
+            gateway = settings.gateway_token_sha256 is not None
             mcp = build_server(
                 store,
                 identity_resolver(settings.operator_group, static, settings.test_operator),
                 settings.operator,
                 auth=auth,
-                gateway=settings.gateway_token_sha256 is not None,
+                gateway=gateway,
                 revision=settings.revision,
             )
             # The overview page, beside the MCP: 404 until FACTORY_BOARD_SESSION_KEY is set.
-            add_pages(mcp, settings, partial(overview.read, store))
+            add_pages(mcp, settings, partial(overview.read, store), Verbs(store, gateway))
             # A plain socket on "::" also accepts IPv4.
             start_http_server(settings.metrics_port, addr="::")
             background = [asyncio.create_task(refresh(store))]
