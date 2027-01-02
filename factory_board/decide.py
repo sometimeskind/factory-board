@@ -158,8 +158,8 @@ def _checked(typed: Typed, entry: OperatorEntry | None) -> Answer:
 
 
 def lines_of(typed: Sequence[Typed], overview: Overview) -> tuple[Line, ...]:
-    """The review: every decision that was not left blank, with the answer that would be sent for it or why
-    there is none."""
+    """The review: every decision that was not left blank, with the answer that would be sent for
+    it or why there is none."""
     entries = {entry.id: entry for stream in overview.streams for entry in stream.decisions}
     lines: list[Line] = []
     for one in typed:
